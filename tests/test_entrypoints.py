@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -126,6 +127,7 @@ def _check_clean_venv_console_scripts(
 ) -> None:
     source = stage_packaging_source(Path(__file__).resolve().parents[1], tmp_path / "source")
     venv_dir = tmp_path / "entrypoint-venv"
+    install_report = tmp_path / "install-report.json"
     _, pip = create_venv_with_pip(venv_dir)
     pip_env = {**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
 
@@ -144,12 +146,19 @@ def _check_clean_venv_console_scripts(
             "--no-deps",
             "--no-build-isolation",
             "--no-cache-dir",
+            "--report",
+            str(install_report),
             str(source),
         ],
         env=pip_env,
         check=True,
         cwd=tmp_path,
     )
+
+    # Check the source pip actually used for the build so a return to building
+    # in the shared checkout fails even when there is no concurrent build.
+    (installed,) = json.loads(install_report.read_text(encoding="utf-8"))["install"]
+    assert installed["download_info"]["url"] == (tmp_path / "source").as_uri()
 
     pa = _console_script_path(venv_dir, "pa")
     dashboard = _console_script_path(venv_dir, "pa-dashboard")
