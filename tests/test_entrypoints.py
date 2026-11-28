@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 import subprocess
 import tomllib
-import venv
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import Callable
 
 import pytest
+
+from tests.conftest import create_venv_with_pip
 
 
 def _load_scripts() -> dict[str, str]:
@@ -128,29 +129,27 @@ def test_console_scripts_work_in_clean_venv(
 ) -> None:
     source = stage_packaging_source(Path(__file__).resolve().parents[1], tmp_path / "source")
     venv_dir = tmp_path / "entrypoint-venv"
-    venv.EnvBuilder(with_pip=True).create(venv_dir)
-    python = _venv_python(venv_dir)
+    _, pip = create_venv_with_pip(venv_dir)
+    pip_env = {**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
 
     # Install setuptools first (not included by default in Python 3.12+ venvs)
     # This is required for --no-build-isolation to work
     subprocess.run(
-        [str(python), "-m", "pip", "install", "--quiet", "setuptools"],
-        env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+        [*pip, "install", "--quiet", "setuptools"],
+        env=pip_env,
         check=True,
     )
 
     subprocess.run(
         [
-            str(python),
-            "-m",
-            "pip",
+            *pip,
             "install",
             "--no-deps",
             "--no-build-isolation",
             "--no-cache-dir",
             str(source),
         ],
-        env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+        env=pip_env,
         check=True,
         cwd=tmp_path,
     )
