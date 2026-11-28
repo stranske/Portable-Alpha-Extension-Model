@@ -131,10 +131,10 @@ def _check_clean_venv_console_scripts(
     _, pip = create_venv_with_pip(venv_dir)
     pip_env = {**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
 
-    # Install setuptools first (not included by default in Python 3.12+ venvs)
-    # This is required for --no-build-isolation to work
+    # With build isolation disabled, the test must supply the declared build requirements.
+    build_system = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
     subprocess.run(
-        [*pip, "install", "--quiet", "setuptools"],
+        [*pip, "install", "--quiet", *build_system["build-system"]["requires"]],
         env=pip_env,
         check=True,
     )
@@ -145,6 +145,7 @@ def _check_clean_venv_console_scripts(
             "install",
             "--no-deps",
             "--no-build-isolation",
+            "--check-build-dependencies",
             "--no-cache-dir",
             "--report",
             str(install_report),
