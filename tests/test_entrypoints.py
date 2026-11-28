@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
 import os
+import signal
 import subprocess
 import tomllib
 import venv
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 import pytest
+
+from tests.conftest import create_venv_with_pip
 
 
 def _load_scripts() -> dict[str, str]:
@@ -75,12 +80,6 @@ def test_console_scripts_installed_metadata() -> None:
         assert scripts.get(name) == target
 
 
-def _venv_python(venv_dir: Path) -> Path:
-    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-    exe = "python.exe" if os.name == "nt" else "python"
-    return bin_dir / exe
-
-
 def _console_script_path(venv_dir: Path, name: str) -> Path:
     bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
     candidates = [
@@ -123,40 +122,71 @@ def test_packaging_sources_do_not_share_build_artifacts(
     assert not (origin / "build").exists()
 
 
-def test_console_scripts_work_in_clean_venv(
+def _check_clean_venv_console_scripts(
     tmp_path: Path, stage_packaging_source: Callable[[Path, Path], Path]
 ) -> None:
     source = stage_packaging_source(Path(__file__).resolve().parents[1], tmp_path / "source")
     venv_dir = tmp_path / "entrypoint-venv"
-    venv.EnvBuilder(with_pip=True).create(venv_dir)
-    python = _venv_python(venv_dir)
+    install_report = tmp_path / "install-report.json"
+    _, pip = create_venv_with_pip(venv_dir)
+    pip_env = {**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
 
-    # Install setuptools first (not included by default in Python 3.12+ venvs)
-    # This is required for --no-build-isolation to work
+    # With build isolation disabled, the test must supply the declared build requirements.
+    build_system = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
     subprocess.run(
-        [str(python), "-m", "pip", "install", "--quiet", "setuptools"],
-        env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+        [*pip, "install", "--quiet", *build_system["build-system"]["requires"]],
+        env=pip_env,
         check=True,
     )
 
     subprocess.run(
         [
-            str(python),
-            "-m",
-            "pip",
+            *pip,
             "install",
             "--no-deps",
             "--no-build-isolation",
+            "--check-build-dependencies",
             "--no-cache-dir",
+            "--report",
+            str(install_report),
             str(source),
         ],
-        env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+        env=pip_env,
         check=True,
         cwd=tmp_path,
     )
+
+    # Check the source pip actually used for the build so a return to building
+    # in the shared checkout fails even when there is no concurrent build.
+    (installed,) = json.loads(install_report.read_text(encoding="utf-8"))["install"]
+    assert installed["download_info"]["url"] == (tmp_path / "source").as_uri()
 
     pa = _console_script_path(venv_dir, "pa")
     dashboard = _console_script_path(venv_dir, "pa-dashboard")
     probe_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     subprocess.run([str(pa), "--help"], check=True, cwd=tmp_path, env=probe_env)
     subprocess.run([str(dashboard), "--help"], check=True, cwd=tmp_path, env=probe_env)
+
+
+def test_console_scripts_work_in_clean_venv(
+    tmp_path: Path, stage_packaging_source: Callable[[Path, Path], Path]
+) -> None:
+    _check_clean_venv_console_scripts(tmp_path, stage_packaging_source)
+
+
+def test_console_scripts_work_after_ensurepip_aborts(
+    tmp_path: Path,
+    stage_packaging_source: Callable[[Path, Path], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    venv_dir = tmp_path / "entrypoint-venv"
+    incomplete_install = venv_dir / "incomplete-ensurepip"
+
+    def abort_ensurepip(_builder: venv.EnvBuilder, context: SimpleNamespace) -> None:
+        assert Path(context.env_dir) == venv_dir
+        incomplete_install.touch()
+        raise subprocess.CalledProcessError(-signal.SIGABRT, ["ensurepip"])
+
+    monkeypatch.setattr(venv.EnvBuilder, "_setup_pip", abort_ensurepip)
+    _check_clean_venv_console_scripts(tmp_path, stage_packaging_source)
+    assert not incomplete_install.exists()

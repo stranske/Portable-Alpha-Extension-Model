@@ -5,10 +5,13 @@ Rather than manually manipulating sys.path and sys.modules in individual test fi
 tests should use these shared utilities or rely on proper PYTHONPATH setup.
 """
 
+import os
 import runpy
 import shutil
 import socket
+import subprocess
 import sys
+import venv
 from pathlib import Path
 from typing import Any, Callable, Dict
 
@@ -26,6 +29,33 @@ PACKAGING_IGNORED_NAMES = (
     ".venv",
     "venv",
 )
+
+
+def venv_python(venv_dir: Path) -> Path:
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    exe = "python.exe" if os.name == "nt" else "python"
+    return bin_dir / exe
+
+
+def create_venv_with_pip(venv_dir: Path) -> tuple[Path, list[str]]:
+    """Create a fresh virtualenv and return its interpreter plus a pip argv prefix.
+
+    Hosted acceptance runners on some macOS builds see ``ensurepip`` die with
+    SIGABRT when creating nested test venvs. Fall back to seeding pip from the
+    launching interpreter, matching ``scripts/runner_lib/acceptance_gate.py``.
+    """
+    try:
+        venv.EnvBuilder(with_pip=True).create(venv_dir)
+        python = venv_python(venv_dir)
+        return python, [str(python), "-m", "pip"]
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(venv_dir, ignore_errors=True)
+        subprocess.run(
+            [sys.executable, "-m", "venv", "--without-pip", str(venv_dir)],
+            check=True,
+        )
+        python = venv_python(venv_dir)
+        return python, [sys.executable, "-m", "pip", "--python", str(python)]
 
 
 @pytest.fixture
