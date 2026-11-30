@@ -553,6 +553,32 @@ def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_
     assert socket_connect_guard[0] == []
 
 
+@pytest.mark.parametrize(("requested_count", "applied_count"), [(10_000, 10_000), (10_001, 100)])
+def test_config_chat_real_page_apply_simulation_limit(
+    monkeypatch, socket_connect_guard, requested_count: int, applied_count: int
+) -> None:
+    app = _offline_wizard_app(monkeypatch)
+    app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] = {
+        "patch": {"set": {"n_simulations": requested_count}},
+    }
+
+    app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
+
+    assert not app.exception
+    assert app.session_state["wizard_config"].n_simulations == applied_count
+    simulation_input = next(
+        widget for widget in app.number_input if widget.label == "Number of Simulations"
+    )
+    assert simulation_input.value == applied_count
+    if requested_count == applied_count:
+        assert any("Config changes applied" in str(message.value) for message in app.success)
+    else:
+        assert any(
+            "n_simulations must be at most 10,000" in str(error.value) for error in app.error
+        )
+    assert socket_connect_guard[0] == []
+
+
 def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
     monkeypatch, socket_connect_guard
 ) -> None:

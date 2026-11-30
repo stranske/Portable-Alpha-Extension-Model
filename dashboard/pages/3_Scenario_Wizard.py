@@ -53,6 +53,7 @@ from pa_core.validators import calculate_margin_requirement, load_margin_schedul
 from pa_core.viz import frontier as frontier_viz
 from pa_core.wizard.session_state import restore_wizard_session_snapshot
 from pa_core.wizard_schema import (
+    MAX_WIZARD_SIMULATIONS,
     AnalysisMode,
     DefaultConfigView,
     RiskMetric,
@@ -912,7 +913,7 @@ def _render_step_1_analysis_mode(config: Any) -> Any:
         config.n_simulations = st.number_input(
             "Number of Simulations",
             min_value=100,
-            max_value=10000,
+            max_value=MAX_WIZARD_SIMULATIONS,
             value=max(int(config.n_simulations), 100),
             step=100,
             help="More simulations provide more accurate results but take longer",
