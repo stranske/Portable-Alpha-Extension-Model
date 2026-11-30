@@ -261,15 +261,15 @@ def test_wizard_initial_provider_honors_environment_and_tracing_only_has_no_clie
 
         # runpy returns the globals mapping used by the builder.
         module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = factory
-        invoke, provider, _, missing_extra = module["_build_config_chat_llm_invoke"]()
+        invoke, provider, _, unavailable_reason = module["_build_config_chat_llm_invoke"]()
         assert invoke is not None
         assert provider == "anthropic"
-        assert missing_extra is False
+        assert unavailable_reason is None
         assert captured[-1].credentials["api_key"] == "synthetic-anthropic"
         env.clear()
         env["LANGSMITH_API_KEY"] = "synthetic-tracing"
-        invoke, _, _, missing_extra = module["_build_config_chat_llm_invoke"]()
-        assert missing_extra is False
+        invoke, _, _, unavailable_reason = module["_build_config_chat_llm_invoke"]()
+        assert unavailable_reason == "missing_key"
         assert invoke is None
         assert len(captured) == 1
         assert socket_connect_guard[0] == []
@@ -285,7 +285,7 @@ def test_config_chat_missing_extra_explains_offline_fallback(monkeypatch) -> Non
         config = get_default_config(AnalysisMode.RETURNS)
         config.n_simulations = 1000
         st.session_state["wizard_config"] = config
-        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-openai"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-openai"
 
         globals_ = module["_build_config_chat_llm_invoke"].__globals__
 
@@ -303,7 +303,7 @@ def test_config_chat_missing_extra_explains_offline_fallback(monkeypatch) -> Non
         _assert_missing_extra_install_contract(preview)
 
         panel_fake = _ConfigChatPanelFakeStreamlit(
-            button_values={"wizard_config_chat_preview_button": True},
+            button_values={"wizard_config_chat_preview_btn": True},
             session_state={"wizard_config_chat_instruction": _CONFIG_CHAT_INSTRUCTION},
         )
         monkeypatch.setattr(config_chat_module, "st", panel_fake)
@@ -352,7 +352,7 @@ def test_config_chat_missing_extra_explains_offline_fallback(monkeypatch) -> Non
             unknown_output_keys=[],
             trace_url=None,
         )
-        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-openai"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-openai"
 
         configured = module["_preview_config_chat_instruction"](
             _CONFIG_CHAT_MISSING_EXTRA_VERIFICATION["instruction"]
@@ -392,7 +392,7 @@ def test_config_chat_heuristic_boundary_pins_missing_extra_labeling() -> None:
         assert with_missing.summary == without_missing.summary
 
         st.session_state["wizard_config"] = config
-        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-openai"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-openai"
         globals_ = module["_build_config_chat_llm_invoke"].__globals__
 
         def _raise_missing_extra(*_args, **_kwargs) -> None:
@@ -435,7 +435,7 @@ def test_config_chat_missing_extra_same_fixture_deliberate_break_readback(monkey
         module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
         config = get_default_config(AnalysisMode.RETURNS)
         st.session_state["wizard_config"] = config
-        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-openai"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-openai"
 
         globals_ = module["_build_config_chat_llm_invoke"].__globals__
 
@@ -467,7 +467,7 @@ def test_config_chat_missing_extra_same_fixture_deliberate_break_readback(monkey
 def test_audit_reproduces_config_chat_unscoped_override_without_network(
     monkeypatch, socket_connect_guard
 ):
-    """Characterize the reported, unfixed gap; do not declare provider isolation."""
+    """Assert Config Chat isolates API keys per provider and discards legacy unscoped state."""
     import sys
     from types import SimpleNamespace
     from dashboard.components import llm_settings
@@ -483,12 +483,36 @@ def test_audit_reproduces_config_chat_unscoped_override_without_network(
         module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = lambda config: (
             captured.append(config)
         )
+
+        # Legacy unscoped slot must be discarded and never sent to any provider.
         st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-audit-openai"
         for provider in ("openai", "anthropic"):
             st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
-            module["_build_config_chat_llm_invoke"]()
-        assert [c.provider_name for c in captured] == ["openai", "anthropic"]
-        assert [c.credentials["api_key"] for c in captured] == ["synthetic-audit-openai"] * 2
+            invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
+            assert invoke is None
+            assert resolved_provider == provider
+            assert reason == "missing_key"
+            assert module["_CONFIG_CHAT_API_KEY_KEY"] not in st.session_state
+        assert captured == []
+
+        # Provider-scoped OpenAI key must never be sent after switching to Anthropic.
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-audit-openai"
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = "openai"
+        invoke_openai, provider_openai, _, reason_openai = module["_build_config_chat_llm_invoke"]()
+        assert invoke_openai is not None
+        assert provider_openai == "openai"
+        assert reason_openai is None
+
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = "anthropic"
+        invoke_anthropic, provider_anthropic, _, reason_anthropic = module[
+            "_build_config_chat_llm_invoke"
+        ]()
+        assert invoke_anthropic is None
+        assert provider_anthropic == "anthropic"
+        assert reason_anthropic == "missing_key"
+
+        assert [c.provider_name for c in captured] == ["openai"]
+        assert [c.credentials["api_key"] for c in captured] == ["synthetic-audit-openai"]
         assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()
@@ -628,4 +652,247 @@ def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
 
     assert app.session_state["wizard_config"] == config_before
     assert {key: app.session_state[key] for key in widget_keys} == widgets_before
+    assert socket_connect_guard[0] == []
+
+
+def test_config_chat_missing_key_and_construction_failed_notices(
+    monkeypatch, socket_connect_guard
+) -> None:
+    """With langchain available, missing keys and failed client builds surface distinct notices."""
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=object)
+    )
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        st.session_state["wizard_config"] = config
+
+        # 1. Missing key -> missing_key flag + key notice, no network or create_llm calls.
+        created: list[Any] = []
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = created.append
+        preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
+        assert created == []
+        assert preview["patch"]["set"]["n_simulations"] == 5000
+        assert "missing_key" in preview["risk_flags"]
+        assert "missing_extra" not in preview["risk_flags"]
+        assert preview["install_notice"] is None
+        assert preview["llm_notice"] == module["_CONFIG_CHAT_MISSING_KEY_NOTICE"]
+
+        panel_fake = _ConfigChatPanelFakeStreamlit(
+            button_values={"wizard_config_chat_preview_btn": True},
+            session_state={"wizard_config_chat_instruction": _CONFIG_CHAT_INSTRUCTION},
+        )
+        monkeypatch.setattr(config_chat_module, "st", panel_fake)
+        config_chat_module.render_config_chat_panel(
+            on_preview=module["_preview_config_chat_instruction"],
+            key_prefix="wizard",
+        )
+        assert any(
+            kind == "info" and module["_CONFIG_CHAT_MISSING_KEY_NOTICE"] in message
+            for kind, message in panel_fake.messages
+        )
+        assert any(
+            kind == "warning" and "missing_key" in message for kind, message in panel_fake.messages
+        )
+
+        # 2. Client construction failure -> llm_unavailable flag + static notice, never leaks exc.
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-fail-key"
+
+        def _fail_create(_config: Any) -> Any:
+            raise RuntimeError("provider rejected synthetic-fail-key")
+
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = _fail_create
+        failed_preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
+        assert "llm_unavailable" in failed_preview["risk_flags"]
+        assert failed_preview["install_notice"] is None
+        assert failed_preview["llm_notice"] == module["_CONFIG_CHAT_UNAVAILABLE_NOTICE"]
+        serialized_failed = repr(failed_preview)
+        assert "synthetic-fail-key" not in serialized_failed
+        assert "provider rejected" not in serialized_failed
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
+def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
+    monkeypatch, socket_connect_guard, tmp_path
+) -> None:
+    """AppTest exercises Config Chat LLM Settings widgets, provider switching, and secret hygiene."""
+    import json
+
+    from streamlit.testing.v1 import AppTest
+
+    import pa_core.llm as pa_llm
+
+    class _FakePrompt:
+        @staticmethod
+        def from_messages(_messages: Any) -> "_FakePrompt":
+            return _FakePrompt()
+
+        def __or__(self, client: Any) -> Any:
+            return client
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=_FakePrompt)
+    )
+
+    captured_configs: list[Any] = []
+    downloads: list[str] = []
+
+    def _recording_create_llm(provider_config: Any) -> Any:
+        captured_configs.append(provider_config)
+        return SimpleNamespace(
+            invoke=lambda _prompt: SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "patch": {"set": {"n_simulations": 5000}},
+                        "summary": f"Provider {provider_config.provider_name} patch accepted.",
+                        "risk_flags": [],
+                    }
+                )
+            )
+        )
+
+    def _capture_download_button(label: str, data: Any, *args: Any, **kwargs: Any) -> bool:
+        downloads.append(str(data))
+        return False
+
+    monkeypatch.setattr(pa_llm, "create_llm", _recording_create_llm)
+    monkeypatch.setattr(st, "download_button", _capture_download_button)
+
+    openai_key = "synthetic-wizard-openai-key"
+    anthropic_key = "synthetic-wizard-anthropic-key"
+    azure_key = "synthetic-wizard-azure-key"
+    all_keys = (openai_key, anthropic_key, azure_key)
+
+    app = AppTest.from_file(_WIZARD_PAGE_PATH)
+    app.session_state["wizard_step"] = 5
+    app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
+    app = app.run(timeout=60)
+    assert not app.exception
+
+    # Enter OpenAI key & model through rendered Config Chat widgets and preview.
+    app.text_input(key="wizard_config_chat_api_key::openai").input(openai_key).run(timeout=60)
+    app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
+    app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION).run(
+        timeout=60
+    )
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 1
+    assert captured_configs[-1].provider_name == "openai"
+    assert captured_configs[-1].model_name == "gpt-4o-mini"
+    assert captured_configs[-1].credentials["api_key"] == openai_key
+    assert "azure_endpoint" not in captured_configs[-1].credentials
+    assert "api_version" not in captured_configs[-1].credentials
+
+    # Apply preview so a history snapshot is recorded.
+    app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
+    assert not app.exception
+    assert len(app.session_state["wizard_config_chat_history"]) == 1
+
+    # Switch to Anthropic: OpenAI key must not carry over or reach create_llm.
+    app = app.selectbox(key="wizard_config_chat_provider").select("anthropic").run(timeout=60)
+    assert not app.exception
+    assert app.text_input(key="wizard_config_chat_api_key::anthropic").value == ""
+
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 1
+    missing_key_preview = app.session_state["wizard_config_chat_preview"]
+    assert "missing_key" in missing_key_preview["risk_flags"]
+    assert missing_key_preview["llm_notice"]
+    assert any("API key" in item.value for item in app.info)
+
+    # Enter an Anthropic key through the rendered widget and verify it reaches create_llm.
+    app.text_input(key="wizard_config_chat_api_key::anthropic").input(anthropic_key).run(timeout=60)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 2
+    assert captured_configs[-1].provider_name == "anthropic"
+    assert captured_configs[-1].credentials["api_key"] == anthropic_key
+    assert "azure_endpoint" not in captured_configs[-1].credentials
+
+    # Switch to Azure OpenAI: Azure endpoint and API version inputs appear and are forwarded.
+    app = app.selectbox(key="wizard_config_chat_provider").select("azure_openai").run(timeout=60)
+    assert not app.exception
+    app.text_input(key="wizard_config_chat_api_key::azure_openai").input(azure_key).run(timeout=60)
+    app.text_input(key="wizard_config_chat_base_url").input(
+        "https://wizard-azure.example.invalid"
+    ).run(timeout=60)
+    app.text_input(key="wizard_config_chat_api_version").input("2025-01-01").run(timeout=60)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 3
+    assert captured_configs[-1].provider_name == "azure_openai"
+    assert captured_configs[-1].credentials["api_key"] == azure_key
+    assert captured_configs[-1].credentials["azure_endpoint"] == (
+        "https://wizard-azure.example.invalid"
+    )
+    assert captured_configs[-1].credentials["api_version"] == "2025-01-01"
+
+    # Switch back to OpenAI: saved OpenAI override returns, Azure fields disappear and are not sent.
+    app = app.selectbox(key="wizard_config_chat_provider").select("openai").run(timeout=60)
+    assert not app.exception
+    assert app.text_input(key="wizard_config_chat_api_key::openai").value == openai_key
+    assert not any(widget.key == "wizard_config_chat_base_url" for widget in app.text_input)
+    assert not any(widget.key == "wizard_config_chat_api_version" for widget in app.text_input)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 4
+    assert captured_configs[-1].provider_name == "openai"
+    assert captured_configs[-1].credentials["api_key"] == openai_key
+    assert "azure_endpoint" not in captured_configs[-1].credentials
+    assert "api_version" not in captured_configs[-1].credentials
+    assert "base_url" not in captured_configs[-1].client_kwargs
+
+    # Switch back to Azure OpenAI (Azure -> OpenAI -> Azure round trip): saved Azure key,
+    # endpoint, and API version must be restored without re-entry and forwarded to create_llm.
+    app = app.selectbox(key="wizard_config_chat_provider").select("azure_openai").run(timeout=60)
+    assert not app.exception
+    assert app.text_input(key="wizard_config_chat_api_key::azure_openai").value == azure_key
+    assert (
+        app.text_input(key="wizard_config_chat_base_url").value
+        == "https://wizard-azure.example.invalid"
+    )
+    assert app.text_input(key="wizard_config_chat_api_version").value == "2025-01-01"
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 5
+    assert captured_configs[-1].provider_name == "azure_openai"
+    assert captured_configs[-1].credentials["api_key"] == azure_key
+    assert captured_configs[-1].credentials["azure_endpoint"] == (
+        "https://wizard-azure.example.invalid"
+    )
+    assert captured_configs[-1].credentials["api_version"] == "2025-01-01"
+
+    # Trigger Wizard YAML download and assert no entered key appears in any persisted/exported sink.
+    download_trigger = next(btn for btn in app.button if btn.label == "💾 Download YAML")
+    app = download_trigger.click().run(timeout=60)
+    assert not app.exception
+    assert downloads, "expected Download YAML button to emit a configuration download"
+
+    fleet_text = fleet_path.read_text(encoding="utf-8")
+    assert fleet_text.strip(), "expected run_config_patch_chain to write fleet NDJSON records"
+    preview_text = repr(app.session_state["wizard_config_chat_preview"])
+    history_text = repr(app.session_state["wizard_config_chat_history"])
+    rendered_text = "\n".join(
+        item.value
+        for group in (app.info, app.warning, app.error, app.markdown, app.code, app.caption)
+        for item in group
+    )
+    download_text = "\n".join(downloads)
+    for secret in all_keys:
+        assert secret not in preview_text
+        assert secret not in history_text
+        assert secret not in fleet_text
+        assert secret not in download_text
+        assert secret not in rendered_text
+
     assert socket_connect_guard[0] == []
