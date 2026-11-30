@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import runpy
 import sys
 from types import SimpleNamespace
@@ -486,6 +487,62 @@ def test_audit_reproduces_config_chat_unscoped_override_without_network(
             module["_build_config_chat_llm_invoke"]()
         assert [c.provider_name for c in captured] == ["openai", "anthropic"]
         assert [c.credentials["api_key"] for c in captured] == ["synthetic-audit-openai"] * 2
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
+def test_config_chat_preview_through_wizard_builder_carries_trace_url(
+    monkeypatch, fake_langsmith_run, socket_connect_guard
+) -> None:
+    class Prompt:
+        @staticmethod
+        def from_messages(messages):
+            return Prompt()
+
+        def __or__(self, client):
+            return client
+
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=Prompt)
+    )
+
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "synthetic-openai"
+
+        def _invoke_stub(_payload):
+            assert fake_langsmith_run.active is fake_langsmith_run.run
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "patch": {"set": {"n_simulations": 5000}},
+                        "summary": "Increase simulations to 5000.",
+                        "risk_flags": [],
+                    }
+                )
+            )
+
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = (
+            lambda _provider_config: SimpleNamespace(invoke=_invoke_stub)
+        )
+
+        preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
+
+        assert preview["trace_url"] == fake_langsmith_run.run.url
+        assert preview["patch"]["set"]["n_simulations"] == 5000
+        assert preview["summary"] == "Increase simulations to 5000."
+        assert len(recorded) == 1
+        assert recorded[0].trace_id == fake_langsmith_run.run.id
+        assert recorded[0].trace_url == fake_langsmith_run.run.url
+        assert fake_langsmith_run.active is None
         assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()
