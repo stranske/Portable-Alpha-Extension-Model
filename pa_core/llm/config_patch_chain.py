@@ -29,13 +29,16 @@ from pa_core.llm.langsmith_fleet import (
 logger = logging.getLogger(__name__)
 
 _langsmith_tracing_context: Callable[..., Any] | None
+_resolve_trace_reference: Callable[[Any], tuple[str | None, str | None]] | None
 _resolve_trace_url: Callable[[Any], str | None] | None
 
 try:
     from pa_core.llm.tracing import langsmith_tracing_context as _langsmith_tracing_context
+    from pa_core.llm.tracing import resolve_trace_reference as _resolve_trace_reference
     from pa_core.llm.tracing import resolve_trace_url as _resolve_trace_url
 except ImportError:  # pragma: no cover - defensive import fallback
     _langsmith_tracing_context = None
+    _resolve_trace_reference = None
     _resolve_trace_url = None
 
 _DEFAULT_SAFETY_RULES: tuple[str, ...] = (
@@ -160,6 +163,7 @@ def run_config_patch_chain(
 
     prompt = build_config_patch_prompt(current_config=current_config, instruction=instruction)
 
+    trace_id: str | None = None
     trace_url: str | None = None
     started = time.perf_counter()
     status = "success"
@@ -180,6 +184,7 @@ def run_config_patch_chain(
                     operation="config-patch",
                     provider=provider_name,
                     model=model_name,
+                    trace_id=trace_id,
                     trace_url=trace_url,
                     latency_ms=int((time.perf_counter() - started) * 1000),
                     status=record_status if os.getenv("LANGSMITH_API_KEY") else "no_secret",
@@ -202,16 +207,20 @@ def run_config_patch_chain(
 
     if _langsmith_enabled() and _langsmith_tracing_context is not None:
         tracing_context = _langsmith_tracing_context(
+            name="config-patch",
             project_name="portable-alpha-config-chat",
             tags=("wizard", "config-chat"),
             metadata={"provider": provider_name or "unknown", "model": model_name or "unknown"},
         )
     else:
         tracing_context = nullcontext()
+    run: Any = None
     try:
-        with tracing_context:
+        with tracing_context as run:
             raw_output = invoke_llm(prompt)
     except Exception as exc:
+        if _langsmith_enabled() and run is not None:
+            trace_id, trace_url = _resolve_run_trace(run)
         status = "error"
         error_category = type(exc).__name__
         emit_fleet_record(
@@ -223,7 +232,10 @@ def run_config_patch_chain(
 
     normalized_output, extracted_trace_url = _split_trace_metadata(raw_output)
     if _langsmith_enabled():
-        trace_url = extracted_trace_url
+        if run is not None:
+            trace_id, trace_url = _resolve_run_trace(run)
+        if trace_url is None:
+            trace_url = extracted_trace_url
     result = parse_chain_output(normalized_output)
     if result.status == "rejected":
         status = "validation_failed"
@@ -292,6 +304,20 @@ def _build_validation_error(exc: ConfigPatchValidationError) -> dict[str, Any]:
 
 def _langsmith_enabled() -> bool:
     return _langsmith_tracing_context is not None and bool(os.getenv("LANGSMITH_API_KEY"))
+
+
+def _resolve_run_trace(run: Any) -> tuple[str | None, str | None]:
+    if run is None:
+        return None, None
+    if _resolve_trace_reference is not None:
+        return _resolve_trace_reference(run)
+    if _resolve_trace_url is None:
+        return None, None
+    try:
+        return None, _resolve_trace_url(run)
+    except Exception:
+        logger.warning("Unable to resolve LangSmith trace URL", exc_info=False)
+        return None, None
 
 
 def _split_trace_metadata(raw_output: Any) -> tuple[str | Mapping[str, Any], str | None]:
