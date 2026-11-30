@@ -408,24 +408,35 @@ def render_llm_settings_expander(
             key=model_key,
         )
         if include_azure_fields and current_provider == "azure_openai":
+            base_url_saved_key = f"{base_url_key}::saved"
+            api_version_saved_key = f"{api_version_key}::saved"
             if base_url_key not in st_ui.session_state:
-                st_ui.session_state[base_url_key] = default_base_url() or ""
+                if base_url_saved_key in st_ui.session_state:
+                    st_ui.session_state[base_url_key] = st_ui.session_state[base_url_saved_key]
+                else:
+                    st_ui.session_state[base_url_key] = default_base_url() or ""
             if api_version_key not in st_ui.session_state:
-                st_ui.session_state[api_version_key] = default_api_version() or ""
-            base_url = str(
-                st_ui.text_input(
-                    "Azure endpoint",
-                    value="",
-                    key=base_url_key,
-                )
-            ).strip()
-            api_version = str(
-                st_ui.text_input(
-                    "Azure API version",
-                    value="",
-                    key=api_version_key,
-                )
-            ).strip()
+                if api_version_saved_key in st_ui.session_state:
+                    st_ui.session_state[api_version_key] = st_ui.session_state[
+                        api_version_saved_key
+                    ]
+                else:
+                    st_ui.session_state[api_version_key] = default_api_version() or ""
+            raw_base_url = st_ui.text_input(
+                "Azure endpoint",
+                value="",
+                key=base_url_key,
+            )
+            raw_api_version = st_ui.text_input(
+                "Azure API version",
+                value="",
+                key=api_version_key,
+            )
+            # Streamlit removes unrendered widget keys; these keys are not widgets.
+            st_ui.session_state[base_url_saved_key] = raw_base_url
+            st_ui.session_state[api_version_saved_key] = raw_api_version
+            base_url = str(raw_base_url or "").strip()
+            api_version = str(raw_api_version or "").strip()
 
     return {
         "provider": current_provider,

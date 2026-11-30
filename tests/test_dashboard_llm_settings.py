@@ -786,3 +786,88 @@ def test_audit_dashboard_resolver_entrypoint_inventory_is_complete():
         "dashboard/components/comparison_llm.py",
         "dashboard/pages/3_Scenario_Wizard.py",
     }, "Update the provider settings audit when a dashboard resolver caller changes"
+
+
+def test_render_llm_settings_expander_preserves_azure_fields_across_provider_switches(
+    monkeypatch,
+) -> None:
+    """Azure endpoint and API version survive widget cleanup across Azure -> OpenAI -> Azure."""
+    from contextlib import nullcontext
+    from dashboard.components import llm_settings
+
+    secrets = {
+        "PA_LLM_BASE_URL": "https://env-default.example.invalid",
+        "PA_LLM_API_VERSION": "2024-02-01",
+    }
+    monkeypatch.setattr(llm_settings, "read_secret", secrets.get)
+
+    class _FakeStreamlit:
+        def __init__(self) -> None:
+            self.session_state: dict[str, str] = {}
+
+        def expander(self, _label: str, expanded: bool = False):
+            return nullcontext()
+
+        def selectbox(self, _label: str, options: list[str], index: int, key: str) -> str:
+            self.session_state.setdefault(key, options[index])
+            return self.session_state[key]
+
+        def text_input(
+            self,
+            _label: str,
+            value: str = "",
+            key: str = "",
+            type: str | None = None,
+            help: str | None = None,
+        ) -> str:
+            self.session_state.setdefault(key, value)
+            return self.session_state[key]
+
+    fake_st = _FakeStreamlit()
+
+    # Select Azure: initializes from environment defaults on first visit.
+    fake_st.session_state["wizard_config_chat_provider"] = "azure_openai"
+    first = llm_settings.render_llm_settings_expander(
+        key_prefix="wizard_config_chat",
+        include_azure_fields=True,
+        st_module=fake_st,
+    )
+    assert first["base_url"] == "https://env-default.example.invalid"
+    assert first["api_version"] == "2024-02-01"
+
+    # User enters explicit Azure endpoint and API version overrides.
+    fake_st.session_state["wizard_config_chat_base_url"] = "https://custom-azure.example.invalid"
+    fake_st.session_state["wizard_config_chat_api_version"] = "2025-01-01"
+    updated = llm_settings.render_llm_settings_expander(
+        key_prefix="wizard_config_chat",
+        include_azure_fields=True,
+        st_module=fake_st,
+    )
+    assert updated["base_url"] == "https://custom-azure.example.invalid"
+    assert updated["api_version"] == "2025-01-01"
+
+    # Switch to OpenAI: simulate Streamlit removing unrendered Azure widget keys.
+    fake_st.session_state["wizard_config_chat_provider"] = "openai"
+    fake_st.session_state.pop("wizard_config_chat_base_url", None)
+    fake_st.session_state.pop("wizard_config_chat_api_version", None)
+    openai_settings = llm_settings.render_llm_settings_expander(
+        key_prefix="wizard_config_chat",
+        include_azure_fields=True,
+        st_module=fake_st,
+    )
+    assert openai_settings["base_url"] == ""
+    assert openai_settings["api_version"] == ""
+
+    # Switch back to Azure: saved overrides must be restored instead of env defaults.
+    fake_st.session_state["wizard_config_chat_provider"] = "azure_openai"
+    restored = llm_settings.render_llm_settings_expander(
+        key_prefix="wizard_config_chat",
+        include_azure_fields=True,
+        st_module=fake_st,
+    )
+    assert restored["base_url"] == "https://custom-azure.example.invalid"
+    assert restored["api_version"] == "2025-01-01"
+    assert fake_st.session_state["wizard_config_chat_base_url"] == (
+        "https://custom-azure.example.invalid"
+    )
+    assert fake_st.session_state["wizard_config_chat_api_version"] == "2025-01-01"

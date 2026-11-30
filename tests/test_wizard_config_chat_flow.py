@@ -719,6 +719,26 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert "api_version" not in captured_configs[-1].credentials
     assert "base_url" not in captured_configs[-1].client_kwargs
 
+    # Switch back to Azure OpenAI (Azure -> OpenAI -> Azure round trip): saved Azure key,
+    # endpoint, and API version must be restored without re-entry and forwarded to create_llm.
+    app = app.selectbox(key="wizard_config_chat_provider").select("azure_openai").run(timeout=60)
+    assert not app.exception
+    assert app.text_input(key="wizard_config_chat_api_key::azure_openai").value == azure_key
+    assert (
+        app.text_input(key="wizard_config_chat_base_url").value
+        == "https://wizard-azure.example.invalid"
+    )
+    assert app.text_input(key="wizard_config_chat_api_version").value == "2025-01-01"
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    assert len(captured_configs) == 5
+    assert captured_configs[-1].provider_name == "azure_openai"
+    assert captured_configs[-1].credentials["api_key"] == azure_key
+    assert captured_configs[-1].credentials["azure_endpoint"] == (
+        "https://wizard-azure.example.invalid"
+    )
+    assert captured_configs[-1].credentials["api_version"] == "2025-01-01"
+
     # Trigger Wizard YAML download and assert no entered key appears in any persisted/exported sink.
     download_trigger = next(btn for btn in app.button if btn.label == "💾 Download YAML")
     app = download_trigger.click().run(timeout=60)
