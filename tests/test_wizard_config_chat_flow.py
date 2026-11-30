@@ -557,16 +557,27 @@ def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
     monkeypatch, socket_connect_guard
 ) -> None:
     """Apply+Validate on the real Wizard page must reject a patch that fails validation."""
-    # Step 2 instantiates the capital widgets whose session-state mirrors must survive.
     app = _offline_wizard_app(monkeypatch, step=2)
     config_before = deepcopy(app.session_state["wizard_config"])
-    total_capital_before = app.session_state["wizard_total_fund_capital"]
+    widget_keys = (
+        "wizard_total_fund_capital",
+        "wizard_external_pa_capital",
+        "wizard_active_ext_capital",
+        "wizard_internal_pa_capital",
+        "wizard_w_beta_h",
+        "wizard_theta_extpa",
+        "wizard_active_share",
+    )
+    widgets_before = {key: app.session_state[key] for key in widget_keys}
 
     app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] = {
         "patch": {
-            # rho_h_e outside [-0.999, 0.999] fails round-trip validation; n_simulations
-            # would show a partial apply.
-            "set": {"n_simulations": 5000, "rho_h_e": 5.0},
+            # The invalid correlation must also prevent the valid changes from taking effect.
+            "set": {
+                "n_simulations": 5000,
+                "total_fund_capital": widgets_before["wizard_total_fund_capital"] + 100.0,
+                "rho_h_e": 5.0,
+            },
             "merge": {},
             "remove": [],
         },
@@ -576,9 +587,6 @@ def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
     assert not app.exception
     assert any("Validation failed" in str(error.value) for error in app.error)
 
-    config_after = app.session_state["wizard_config"]
-    assert config_after.n_simulations == config_before.n_simulations != 5000
-    assert config_after.rho_h_e == config_before.rho_h_e
-    assert config_after.total_fund_capital == config_before.total_fund_capital
-    assert app.session_state["wizard_total_fund_capital"] == total_capital_before
+    assert app.session_state["wizard_config"] == config_before
+    assert {key: app.session_state[key] for key in widget_keys} == widgets_before
     assert socket_connect_guard[0] == []
