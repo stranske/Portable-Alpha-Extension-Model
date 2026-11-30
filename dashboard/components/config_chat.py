@@ -43,7 +43,7 @@ def render_config_chat_panel(
 
     col_preview, col_apply, col_apply_validate, col_revert = st.columns(4)
     with col_preview:
-        preview_clicked = st.button("Preview", key=f"{key_prefix}_config_chat_preview")
+        preview_clicked = st.button("Preview", key=f"{key_prefix}_config_chat_preview_btn")
     with col_apply:
         apply_clicked = st.button("Apply", key=f"{key_prefix}_config_chat_apply")
     with col_apply_validate:
@@ -180,9 +180,9 @@ def _render_preview(preview: Any) -> None:
     if summary:
         st.markdown(f"**Summary:** {summary}")
 
-    install_notice = preview.get("install_notice")
-    if isinstance(install_notice, str) and install_notice.strip():
-        st.info(install_notice.strip())
+    notice = preview.get("install_notice") or preview.get("llm_notice")
+    if isinstance(notice, str) and notice.strip():
+        st.info(notice.strip())
 
     risk_flags = preview.get("risk_flags")
     if isinstance(risk_flags, list) and risk_flags:
