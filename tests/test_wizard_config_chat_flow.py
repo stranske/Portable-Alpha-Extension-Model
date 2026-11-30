@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import runpy
 import sys
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -300,7 +302,7 @@ def test_config_chat_missing_extra_explains_offline_fallback(monkeypatch) -> Non
         _assert_missing_extra_install_contract(preview)
 
         panel_fake = _ConfigChatPanelFakeStreamlit(
-            button_values={"wizard_config_chat_preview": True},
+            button_values={"wizard_config_chat_preview_button": True},
             session_state={"wizard_config_chat_instruction": _CONFIG_CHAT_INSTRUCTION},
         )
         monkeypatch.setattr(config_chat_module, "st", panel_fake)
@@ -489,3 +491,94 @@ def test_audit_reproduces_config_chat_unscoped_override_without_network(
         assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()
+
+
+_WIZARD_PAGE_PATH = str(
+    Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py"
+)
+_CONFIG_CHAT_PAYLOAD_KEY = "wizard_config_chat_preview"
+_PROVIDER_KEY_ENV_NAMES = ("PA_STREAMLIT_API_KEY", "OPENAI_API_KEY", "CLAUDE_API_STRANSKE")
+
+
+def _offline_wizard_app(monkeypatch, *, step: int = 1):
+    from streamlit.testing.v1 import AppTest
+
+    for name in _PROVIDER_KEY_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    app = AppTest.from_file(_WIZARD_PAGE_PATH)
+    app.session_state["wizard_step"] = step
+    app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
+    app = app.run(timeout=60)
+    assert not app.exception
+    return app
+
+
+def _rendered_code(app) -> str:
+    return "\n".join(str(block.value) for block in app.code)
+
+
+def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_guard) -> None:
+    """Preview → rerun → Apply → Revert on the real Wizard page (issue #2557).
+
+    Deliberate-break check: giving the Preview button the payload key
+    ``wizard_config_chat_preview`` again makes Streamlit reject the payload write,
+    so this test fails on ``app.exception`` / the missing mapping preview.
+    """
+    app = _offline_wizard_app(monkeypatch)
+    assert app.session_state["wizard_config"].n_simulations == 100
+
+    app.text_area(key="wizard_config_chat_instruction").set_value(_CONFIG_CHAT_INSTRUCTION)
+    # Locate by label so a key regression surfaces as the payload collision, not a lookup miss.
+    preview_button = next(button for button in app.button if button.label == "Preview")
+    app = preview_button.click().run(timeout=60)
+    assert not app.exception
+    preview = app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]
+    assert isinstance(preview, dict)
+    assert preview["patch"]["set"]["n_simulations"] == 5000
+    assert "n_simulations" in _rendered_code(app)
+    assert app.session_state["wizard_config"].n_simulations == 100
+
+    app = app.run(timeout=60)
+    assert not app.exception
+    assert isinstance(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY], dict)
+    assert app.session_state["wizard_config"].n_simulations == 100
+
+    app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
+    assert not app.exception
+    assert app.session_state["wizard_config"].n_simulations == 5000
+
+    app = app.button(key="wizard_config_chat_revert").click().run(timeout=60)
+    assert not app.exception
+    assert app.session_state["wizard_config"].n_simulations == 100
+    assert socket_connect_guard[0] == []
+
+
+def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
+    monkeypatch, socket_connect_guard
+) -> None:
+    """Apply+Validate on the real Wizard page must reject a patch that fails validation."""
+    # Step 2 instantiates the capital widgets whose session-state mirrors must survive.
+    app = _offline_wizard_app(monkeypatch, step=2)
+    config_before = deepcopy(app.session_state["wizard_config"])
+    total_capital_before = app.session_state["wizard_total_fund_capital"]
+
+    app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] = {
+        "patch": {
+            # rho_h_e outside [-0.999, 0.999] fails round-trip validation; n_simulations
+            # would show a partial apply.
+            "set": {"n_simulations": 5000, "rho_h_e": 5.0},
+            "merge": {},
+            "remove": [],
+        },
+        "summary": "Synthetic invalid patch.",
+    }
+    app = app.button(key="wizard_config_chat_apply_validate").click().run(timeout=60)
+    assert not app.exception
+    assert any("Validation failed" in str(error.value) for error in app.error)
+
+    config_after = app.session_state["wizard_config"]
+    assert config_after.n_simulations == config_before.n_simulations != 5000
+    assert config_after.rho_h_e == config_before.rho_h_e
+    assert config_after.total_fund_capital == config_before.total_fund_capital
+    assert app.session_state["wizard_total_fund_capital"] == total_capital_before
+    assert socket_connect_guard[0] == []

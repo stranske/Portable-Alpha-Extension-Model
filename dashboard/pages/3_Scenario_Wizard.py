@@ -2213,13 +2213,15 @@ def main() -> None:
 
     # Main wizard interface
     current_step = st.session_state.wizard_step
-    config = st.session_state.wizard_config
 
     if current_step != 5:
         st.session_state.pop(_WIZARD_RUN_REQUESTED_KEY, None)
 
     with st.sidebar.expander("💬 Config Chat", expanded=False):
         _render_config_chat_sidebar()
+
+    # Read after Config Chat so an Apply/Revert in this run is not overwritten by a stale copy.
+    config = st.session_state.wizard_config
 
     _render_progress_bar(current_step)
 

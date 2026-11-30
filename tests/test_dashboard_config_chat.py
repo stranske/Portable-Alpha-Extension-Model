@@ -66,7 +66,7 @@ class FakeStreamlit:
 
 def test_render_config_chat_preview_populates_session_and_renders_diff(monkeypatch) -> None:
     fake_st = FakeStreamlit(
-        button_values={"wizard_config_chat_preview": True},
+        button_values={"wizard_config_chat_preview_button": True},
         session_state={"wizard_config_chat_instruction": "increase simulations to 5000"},
     )
     monkeypatch.setattr(config_chat_module, "st", fake_st)
@@ -131,7 +131,7 @@ def test_render_config_chat_apply_and_apply_validate_call_handler(monkeypatch) -
 def test_render_config_chat_preview_surfaces_install_notice(monkeypatch) -> None:
     install_notice = "LLM features unavailable. Install .[llm] to enable Config Chat."
     fake_st = FakeStreamlit(
-        button_values={"wizard_config_chat_preview": True},
+        button_values={"wizard_config_chat_preview_button": True},
         session_state={"wizard_config_chat_instruction": "increase simulations to 5000"},
     )
     monkeypatch.setattr(config_chat_module, "st", fake_st)

@@ -43,7 +43,7 @@ def render_config_chat_panel(
 
     col_preview, col_apply, col_apply_validate, col_revert = st.columns(4)
     with col_preview:
-        preview_clicked = st.button("Preview", key=f"{key_prefix}_config_chat_preview")
+        preview_clicked = st.button("Preview", key=f"{key_prefix}_config_chat_preview_button")
     with col_apply:
         apply_clicked = st.button("Apply", key=f"{key_prefix}_config_chat_apply")
     with col_apply_validate:
