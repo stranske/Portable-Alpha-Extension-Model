@@ -512,8 +512,18 @@ def _offline_wizard_app(monkeypatch, *, step: int = 1):
     return app
 
 
-def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_guard) -> None:
-    """Preview → rerun → Apply → Revert on the real Wizard page (issue #2557).
+@pytest.mark.parametrize(
+    ("apply_button_key", "success_message"),
+    [
+        ("wizard_config_chat_apply", "Config changes applied."),
+        ("wizard_config_chat_apply_validate", "Config changes applied and validated."),
+    ],
+    ids=["apply", "apply-validate"],
+)
+def test_config_chat_real_page_preview_apply_revert(
+    monkeypatch, socket_connect_guard, apply_button_key: str, success_message: str
+) -> None:
+    """Preview, rerun, apply, and revert on the real Wizard page (issue #2557).
 
     Deliberate-break check: giving the Preview button the payload key
     ``wizard_config_chat_preview`` again makes Streamlit reject the payload write,
@@ -544,8 +554,9 @@ def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_
     assert unified_diff in [block.value for block in app.code]
     assert app.session_state["wizard_config"] == config_before
 
-    app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
+    app = app.button(key=apply_button_key).click().run(timeout=60)
     assert not app.exception
+    assert success_message in [message.value for message in app.success]
     assert app.session_state["wizard_config"].n_simulations == 5000
 
     app = app.button(key="wizard_config_chat_revert").click().run(timeout=60)
