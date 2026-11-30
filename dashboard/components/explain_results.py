@@ -13,7 +13,7 @@ import streamlit as st
 
 from dashboard.components.llm_settings import (
     default_api_key,
-    default_provider,
+    render_llm_settings_expander,
     resolve_api_key_input,
     resolve_llm_provider_config,
 )
@@ -127,44 +127,15 @@ def render_explain_results_panel(
         help="Use this to steer what the explanation should focus on.",
     )
 
-    with st.expander("LLM Settings", expanded=False):
-        provider_options = ["openai", "anthropic", "azure_openai"]
-        provider_default = str(st.session_state.get(_PROVIDER_KEY, default_provider())).lower()
-        if provider_default not in provider_options:
-            provider_default = "openai"
-
-        st.selectbox(
-            "Provider",
-            provider_options,
-            index=provider_options.index(provider_default),
-            key=_PROVIDER_KEY,
-        )
-
-        current_provider = str(st.session_state.get(_PROVIDER_KEY, provider_default)).lower()
-        api_key_key = f"{_API_KEY_KEY}::{current_provider}"
-        # Legacy unscoped keys have no trustworthy provider binding.
-        st.session_state.pop(_API_KEY_KEY, None)
-        saved_key = f"{api_key_key}::saved"
-        if api_key_key not in st.session_state:
-            st.session_state[api_key_key] = st.session_state.get(saved_key, "")
-        override = st.text_input(
-            "API Key",
-            value="",
-            key=api_key_key,
-            type="password",
-            help="Enter a literal key or an environment variable name.",
-        )
-        # Streamlit removes unrendered widget keys; this key is not a widget.
-        st.session_state[saved_key] = override
-        st.text_input(
-            "Model (optional)",
-            value=st.session_state.get(_MODEL_KEY, ""),
-            key=_MODEL_KEY,
-        )
+    settings = render_llm_settings_expander(
+        key_prefix="explain_results",
+        st_module=st,
+    )
 
     questions = st.session_state.get(_QUESTIONS_KEY) or DEFAULT_QUESTIONS
-    provider = str(st.session_state.get(_PROVIDER_KEY, default_provider())).lower()
-    model = str(st.session_state.get(_MODEL_KEY, "")).strip()
+    provider = settings["provider"]
+    model = settings["model"]
+    api_key_key = f"{_API_KEY_KEY}::{provider}"
 
     cache = _cache_bucket()
     payload_fingerprint = _payload_fingerprint(summary_df, manifest)

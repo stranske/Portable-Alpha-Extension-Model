@@ -23,6 +23,7 @@ from dashboard.components.config_chat import render_config_chat_panel
 from dashboard.components.llm_settings import (
     default_api_key,
     default_provider,
+    render_llm_settings_expander,
     resolve_api_key_input,
     resolve_llm_provider_config,
 )
@@ -75,11 +76,25 @@ _CONFIG_CHAT_HISTORY_KEY = "wizard_config_chat_history"
 _CONFIG_CHAT_PROVIDER_KEY = "wizard_config_chat_provider"
 _CONFIG_CHAT_MODEL_KEY = "wizard_config_chat_model"
 _CONFIG_CHAT_API_KEY_KEY = "wizard_config_chat_api_key"
+_CONFIG_CHAT_BASE_URL_KEY = "wizard_config_chat_base_url"
+_CONFIG_CHAT_API_VERSION_KEY = "wizard_config_chat_api_version"
 _CONFIG_CHAT_PREVIEW_KEY = "wizard_config_chat_preview"
 _CONFIG_CHAT_PREVIEW_PATCH_KEY = "preview_patch"
 _CONFIG_CHAT_PREVIEW_UNIFIED_DIFF_KEY = "preview_unified_diff"
 _CONFIG_CHAT_PREVIEW_SIDEBYSIDE_DIFF_KEY = "preview_sidebyside_diff"
 _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enable Config Chat."
+_CONFIG_CHAT_MISSING_KEY_NOTICE = (
+    "LLM API key not configured. Enter a key in LLM Settings or set the provider "
+    "environment variable; using offline heuristic parsing."
+)
+_CONFIG_CHAT_UNAVAILABLE_NOTICE = (
+    "LLM client could not be initialized. Check LLM Settings; using offline heuristic parsing."
+)
+_CONFIG_CHAT_UNAVAILABLE_REASON_MAP: dict[str, tuple[str, str]] = {
+    "missing_extra": ("missing_extra", _CONFIG_CHAT_INSTALL_NOTICE),
+    "missing_key": ("missing_key", _CONFIG_CHAT_MISSING_KEY_NOTICE),
+    "construction_failed": ("llm_unavailable", _CONFIG_CHAT_UNAVAILABLE_NOTICE),
+}
 _WIZARD_RUN_REQUESTED_KEY = "wizard_run_requested"
 _DEFAULT_EXTERNAL_PA_SHARE = 0.02
 _DEFAULT_ACTIVE_EXT_SHARE = 0.02
@@ -271,12 +286,17 @@ def _heuristic_config_patch_result(
     rejected_patch_keys: list[str] | None = None,
     rejected_patch_paths: list[str] | None = None,
     missing_optional_dependency: bool = False,
+    unavailable_reason: str | None = None,
 ) -> ConfigPatchChainResult:
     text = instruction.strip().lower()
     set_ops: dict[str, Any] = {}
     risk_flags: list[str] = []
-    if missing_optional_dependency:
-        risk_flags.append("missing_extra")
+    effective_reason = unavailable_reason
+    if effective_reason is None and missing_optional_dependency:
+        effective_reason = "missing_extra"
+    if effective_reason in _CONFIG_CHAT_UNAVAILABLE_REASON_MAP:
+        risk_flag, _ = _CONFIG_CHAT_UNAVAILABLE_REASON_MAP[effective_reason]
+        risk_flags.append(risk_flag)
 
     simulations_match = re.search(r"(?:simulations?|n_simulations)\D+(\d+)", text)
     if simulations_match:
@@ -317,29 +337,40 @@ def _build_config_chat_llm_invoke() -> tuple[
     Callable[[str], str] | None,
     str | None,
     str | None,
-    bool,
+    str | None,
 ]:
     provider = (
         str(st.session_state.get(_CONFIG_CHAT_PROVIDER_KEY, default_provider())).strip().lower()
     )
     model = str(st.session_state.get(_CONFIG_CHAT_MODEL_KEY, "")).strip() or None
-    raw_key = st.session_state.get(_CONFIG_CHAT_API_KEY_KEY)
+    st.session_state.pop(_CONFIG_CHAT_API_KEY_KEY, None)
+    api_key_key = f"{_CONFIG_CHAT_API_KEY_KEY}::{provider}"
+    raw_key = st.session_state.get(api_key_key)
     resolved_key = resolve_api_key_input(raw_key) or default_api_key(provider)
     if not resolved_key:
-        return None, provider, model, False
+        return None, provider, model, "missing_key"
+
+    resolve_kwargs: dict[str, Any] = {
+        "provider": provider,
+        "model": model,
+        "api_key": resolved_key,
+    }
+    if provider == "azure_openai":
+        base_url = str(st.session_state.get(_CONFIG_CHAT_BASE_URL_KEY, "")).strip() or None
+        api_version = str(st.session_state.get(_CONFIG_CHAT_API_VERSION_KEY, "")).strip() or None
+        if base_url is not None:
+            resolve_kwargs["base_url"] = base_url
+        if api_version is not None:
+            resolve_kwargs["api_version"] = api_version
 
     try:
-        provider_config = resolve_llm_provider_config(
-            provider=provider,
-            model=model,
-            api_key=resolved_key,
-        )
+        provider_config = resolve_llm_provider_config(**resolve_kwargs)
         llm = create_llm(provider_config)
         from langchain_core.prompts import ChatPromptTemplate
     except ModuleNotFoundError:
-        return None, provider, model, True
+        return None, provider, model, "missing_extra"
     except Exception:
-        return None, provider, model, False
+        return None, provider, model, "construction_failed"
 
     def _invoke(prompt: str) -> str:
         chain = ChatPromptTemplate.from_messages([("system", "{prompt}")]) | llm
@@ -347,7 +378,7 @@ def _build_config_chat_llm_invoke() -> tuple[
         content = getattr(response, "content", None)
         return str(content or response)
 
-    return _invoke, provider_config.provider_name, provider_config.model_name, False
+    return _invoke, provider_config.provider_name, provider_config.model_name, None
 
 
 def _run_config_chat_instruction(
@@ -355,12 +386,16 @@ def _run_config_chat_instruction(
     *,
     config: DefaultConfigView,
 ) -> ConfigPatchChainResult:
-    invoke_llm, provider, model, missing_optional_dependency = _build_config_chat_llm_invoke()
+    invoke_llm, provider, model, unavailable_reason = _build_config_chat_llm_invoke()
     if invoke_llm is None:
+        if isinstance(unavailable_reason, bool):
+            reason: str | None = "missing_extra" if unavailable_reason else None
+        else:
+            reason = unavailable_reason
         return _heuristic_config_patch_result(
             instruction,
             config=config,
-            missing_optional_dependency=missing_optional_dependency,
+            unavailable_reason=reason,
         )
 
     try:
@@ -423,6 +458,12 @@ def _preview_config_chat_instruction(instruction: str) -> dict[str, Any]:
         risk_flags.append("round_trip_validation_failed")
 
     install_notice = _CONFIG_CHAT_INSTALL_NOTICE if "missing_extra" in risk_flags else None
+    llm_notice: str | None = install_notice
+    if llm_notice is None:
+        for flag, notice in _CONFIG_CHAT_UNAVAILABLE_REASON_MAP.values():
+            if flag in risk_flags:
+                llm_notice = notice
+                break
 
     return {
         "patch": {
@@ -442,6 +483,7 @@ def _preview_config_chat_instruction(instruction: str) -> dict[str, Any]:
         "before_text": before_text,
         "after_text": after_text,
         "install_notice": install_notice,
+        "llm_notice": llm_notice,
     }
 
 
@@ -543,6 +585,11 @@ def _revert_config_chat_change() -> tuple[bool, str]:
 
 
 def _render_config_chat_sidebar() -> None:
+    render_llm_settings_expander(
+        key_prefix="wizard_config_chat",
+        include_azure_fields=True,
+        st_module=st,
+    )
     render_config_chat_panel(
         on_preview=_preview_config_chat_instruction,
         on_apply=_apply_config_chat_preview,
