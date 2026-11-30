@@ -440,3 +440,49 @@ def test_config_chat_trace_exit_failure_preserves_patch_and_error_fleet_record(
     assert recorded[1].trace_url == fake_langsmith_run.run.url
     assert fake_langsmith_run.active is None
     assert socket_connect_guard[0] == []
+
+
+def test_config_chat_run_url_takes_precedence_and_falls_back_to_output_url(
+    monkeypatch, fake_langsmith_run, socket_connect_guard
+) -> None:
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+
+    output_url = "https://smith.langchain.com/r/output-fallback-url"
+    payload = {
+        "patch": {"set": {"n_simulations": 5000}},
+        "summary": "Updated n_simulations.",
+        "risk_flags": [],
+        "trace_url": output_url,
+    }
+
+    result_with_run_url = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: dict(payload),
+    )
+
+    assert result_with_run_url.status == "accepted"
+    assert result_with_run_url.trace_url == fake_langsmith_run.run.url
+    assert len(recorded) == 1
+    assert recorded[0].trace_id == fake_langsmith_run.run.id
+    assert recorded[0].trace_url == fake_langsmith_run.run.url
+
+    monkeypatch.setattr(fake_langsmith_run.run, "url", None)
+
+    result_with_fallback = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: dict(payload),
+    )
+
+    assert result_with_fallback.status == "accepted"
+    assert result_with_fallback.trace_url == output_url
+    assert len(recorded) == 2
+    assert recorded[1].trace_id == fake_langsmith_run.run.id
+    assert recorded[1].trace_url == output_url
+    assert socket_connect_guard[0] == []
