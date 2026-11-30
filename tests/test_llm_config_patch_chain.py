@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from contextlib import nullcontext
 
 import pytest
@@ -229,6 +231,10 @@ def test_run_config_patch_chain_includes_trace_url_when_langsmith_enabled(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "pa_core.llm.config_patch_chain._langsmith_tracing_context", lambda **_: nullcontext()
+    )
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
 
     class _CallbackRun:
         def get_run_url(self) -> str:
@@ -251,6 +257,7 @@ def test_run_config_patch_chain_includes_trace_url_when_langsmith_enabled(
 
 def test_run_config_patch_chain_has_no_trace_url_when_langsmith_disabled(monkeypatch) -> None:
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
 
     result = run_config_patch_chain(
         current_config={"n_simulations": 1000},
@@ -269,6 +276,10 @@ def test_run_config_patch_chain_has_no_trace_url_when_callback_metadata_missing(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "pa_core.llm.config_patch_chain._langsmith_tracing_context", lambda **_: nullcontext()
+    )
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
 
     result = run_config_patch_chain(
         current_config={"n_simulations": 1000},
@@ -289,6 +300,7 @@ def test_run_config_patch_chain_skips_tracing_when_helpers_unavailable(
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_tracing_context", None)
     monkeypatch.setattr("pa_core.llm.config_patch_chain._resolve_trace_url", None)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
 
     result = run_config_patch_chain(
         current_config={"n_simulations": 1000},
@@ -302,3 +314,175 @@ def test_run_config_patch_chain_skips_tracing_when_helpers_unavailable(
     )
 
     assert result.trace_url is None
+
+
+def test_config_chat_string_output_carries_created_run_identity(
+    monkeypatch, fake_langsmith_run, socket_connect_guard
+) -> None:
+    recorded = []
+    active_during_invoke = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+
+    def invoke_llm(_prompt: str) -> str:
+        active_during_invoke.append(fake_langsmith_run.active)
+        return json.dumps(
+            {
+                "patch": {"set": {"n_simulations": 5000}},
+                "summary": "Updated n_simulations.",
+                "risk_flags": [],
+            }
+        )
+
+    result = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=invoke_llm,
+    )
+
+    assert result.status == "accepted"
+    assert result.patch.set["n_simulations"] == 5000
+    assert result.trace_url == fake_langsmith_run.run.url
+    assert fake_langsmith_run.run.id in result.trace_url
+    assert len(recorded) == 1
+    assert recorded[0].trace_url == fake_langsmith_run.run.url
+    assert recorded[0].trace_id == fake_langsmith_run.run.id
+    assert fake_langsmith_run.run.id in recorded[0].trace_url
+    assert active_during_invoke == [fake_langsmith_run.run]
+    assert fake_langsmith_run.active is None
+    assert fake_langsmith_run.calls[0]["name"] == "config-patch"
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize("mode", ["missing-sdk", "no-key", "enter-failure"])
+def test_config_chat_string_output_trace_controls_preserve_patch(
+    monkeypatch, fake_langsmith_run, socket_connect_guard, mode: str
+) -> None:
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+
+    if mode == "missing-sdk":
+        monkeypatch.setitem(sys.modules, "langsmith", None)
+    elif mode == "no-key":
+        monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    else:
+        fake_langsmith_run.fail_on = "enter"
+
+    result = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: json.dumps(
+            {
+                "patch": {"set": {"n_simulations": 5000}},
+                "summary": "Updated n_simulations.",
+                "risk_flags": [],
+            }
+        ),
+    )
+
+    assert result.status == "accepted"
+    assert result.patch.set["n_simulations"] == 5000
+    assert result.trace_url is None
+    assert len(recorded) == 1
+    assert recorded[0].trace_url is None
+    assert recorded[0].trace_id is None
+    if mode == "no-key":
+        assert recorded[0].status == "no_secret"
+    assert socket_connect_guard[0] == []
+
+
+def test_config_chat_trace_exit_failure_preserves_patch_and_error_fleet_record(
+    monkeypatch, fake_langsmith_run, socket_connect_guard
+) -> None:
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+    fake_langsmith_run.fail_on = "exit"
+
+    result = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: json.dumps(
+            {
+                "patch": {"set": {"n_simulations": 5000}},
+                "summary": "Updated n_simulations.",
+                "risk_flags": [],
+            }
+        ),
+    )
+
+    assert result.status == "accepted"
+    assert result.patch.set["n_simulations"] == 5000
+    assert result.trace_url == fake_langsmith_run.run.url
+    assert len(recorded) == 1
+    assert recorded[0].status == "success"
+    assert recorded[0].trace_id == fake_langsmith_run.run.id
+    assert recorded[0].trace_url == fake_langsmith_run.run.url
+
+    with pytest.raises(RuntimeError, match="model error"):
+        run_config_patch_chain(
+            current_config={"n_simulations": 1000},
+            instruction="increase simulations to 5000",
+            provider_name="openai",
+            model_name="gpt-4o-mini",
+            invoke_llm=lambda _prompt: (_ for _ in ()).throw(RuntimeError("model error")),
+        )
+
+    assert len(recorded) == 2
+    assert recorded[1].status == "error"
+    assert recorded[1].error_category == "RuntimeError"
+    assert recorded[1].validation_status == "failed"
+    assert recorded[1].trace_id == fake_langsmith_run.run.id
+    assert recorded[1].trace_url == fake_langsmith_run.run.url
+    assert fake_langsmith_run.active is None
+    assert socket_connect_guard[0] == []
+
+
+def test_config_chat_run_url_takes_precedence_and_falls_back_to_output_url(
+    monkeypatch, fake_langsmith_run, socket_connect_guard
+) -> None:
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+
+    output_url = "https://smith.langchain.com/r/output-fallback-url"
+    payload = {
+        "patch": {"set": {"n_simulations": 5000}},
+        "summary": "Updated n_simulations.",
+        "risk_flags": [],
+        "trace_url": output_url,
+    }
+
+    result_with_run_url = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: dict(payload),
+    )
+
+    assert result_with_run_url.status == "accepted"
+    assert result_with_run_url.trace_url == fake_langsmith_run.run.url
+    assert len(recorded) == 1
+    assert recorded[0].trace_id == fake_langsmith_run.run.id
+    assert recorded[0].trace_url == fake_langsmith_run.run.url
+
+    monkeypatch.setattr(fake_langsmith_run.run, "url", None)
+
+    result_with_fallback = run_config_patch_chain(
+        current_config={"n_simulations": 1000},
+        instruction="increase simulations to 5000",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+        invoke_llm=lambda _prompt: dict(payload),
+    )
+
+    assert result_with_fallback.status == "accepted"
+    assert result_with_fallback.trace_url == output_url
+    assert len(recorded) == 2
+    assert recorded[1].trace_id == fake_langsmith_run.run.id
+    assert recorded[1].trace_url == output_url
+    assert socket_connect_guard[0] == []

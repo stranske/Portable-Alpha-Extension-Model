@@ -179,7 +179,7 @@ def _restore_viz_theme_globals():
 @pytest.fixture
 def fake_langsmith_run(monkeypatch):
     """Exercise the real tracing helper against an offline created-run SDK double."""
-    from contextlib import contextmanager
+    from contextlib import contextmanager, nullcontext
     from types import SimpleNamespace
 
     run = SimpleNamespace(
@@ -202,7 +202,14 @@ def fake_langsmith_run(monkeypatch):
                 raise RuntimeError("synthetic telemetry exit failure")
 
     monkeypatch.setitem(
-        sys.modules, "langsmith", SimpleNamespace(run_helpers=SimpleNamespace(trace=trace))
+        sys.modules,
+        "langsmith",
+        SimpleNamespace(
+            run_helpers=SimpleNamespace(
+                trace=trace,
+                tracing_context=lambda **_kwargs: nullcontext(),
+            )
+        ),
     )
     monkeypatch.setenv("LANGSMITH_API_KEY", "offline-sdk-double")
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
