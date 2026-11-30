@@ -606,7 +606,7 @@ def _credential_boundary_findings(source: str) -> list[str]:
 
 def test_credential_audit_guard_matches_only_documented_existing_gap() -> None:
     root = Path(__file__).resolve().parents[1]
-    allowed = {"dashboard/pages/3_Scenario_Wizard.py": ["config-chat-unscoped-key"]}
+    allowed: dict[str, list[str]] = {}
     paths = [
         "dashboard/components/explain_results.py",
         "dashboard/components/comparison_llm.py",
@@ -617,9 +617,8 @@ def test_credential_audit_guard_matches_only_documented_existing_gap() -> None:
     for relative in paths:
         actual = _credential_boundary_findings((root / relative).read_text(encoding="utf-8"))
         assert sorted(actual) == allowed.get(relative, []), (relative, actual)
-    # Preserve multiplicity: a second read in the same file must fail this equality.
-    # The sole allowed gap is reproduced offline and has a scoped, unpublished
-    # proposal in docs/llm-credential-isolation-audit.md; no broad path exemption.
+    # Preserve multiplicity: any unscoped key read or raw provider exception log
+    # in these modules must fail this equality; no allow-list entries remain.
 
 
 @pytest.mark.parametrize(

@@ -72,6 +72,7 @@ _ENV_VAR_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 # ---------------------------------------------------------------------------
 
 DEFAULT_PROVIDER = "openai"
+_PROVIDER_OPTIONS: tuple[str, ...] = ("openai", "anthropic", "azure_openai")
 
 
 def default_provider() -> str:
@@ -324,6 +325,117 @@ def resolve_llm_provider_config(
     )
 
 
+# ---------------------------------------------------------------------------
+# Shared Streamlit expander widget helper
+# ---------------------------------------------------------------------------
+
+
+def render_llm_settings_expander(
+    *,
+    key_prefix: str,
+    include_azure_fields: bool = False,
+    expanded: bool = False,
+    st_module: Any | None = None,
+) -> dict[str, str]:
+    """Render provider-scoped LLM Settings widgets inside a Streamlit expander.
+
+    Parameters
+    ----------
+    key_prefix
+        Prefix used for session-state widget keys (e.g. ``"explain_results"``
+        or ``"wizard_config_chat"``).
+    include_azure_fields
+        When ``True``, render Azure endpoint and API version inputs while
+        ``azure_openai`` is selected.
+    expanded
+        Initial expanded state for the expander container.
+    st_module
+        Optional Streamlit module or test stub to render against.
+
+    Returns
+    -------
+    dict[str, str]
+        Selected ``provider``, ``model``, provider-scoped ``api_key_key``,
+        and (when ``include_azure_fields`` and ``azure_openai`` are active)
+        ``base_url`` and ``api_version``.
+    """
+    if st_module is None:
+        import streamlit as st_ui
+    else:
+        st_ui = st_module
+
+    provider_key = f"{key_prefix}_provider"
+    api_key_base_key = f"{key_prefix}_api_key"
+    model_key = f"{key_prefix}_model"
+    base_url_key = f"{key_prefix}_base_url"
+    api_version_key = f"{key_prefix}_api_version"
+
+    provider_options = list(_PROVIDER_OPTIONS)
+    base_url = ""
+    api_version = ""
+
+    with st_ui.expander("LLM Settings", expanded=expanded):
+        provider_default = str(st_ui.session_state.get(provider_key, default_provider())).lower()
+        if provider_default not in provider_options:
+            provider_default = "openai"
+
+        st_ui.selectbox(
+            "Provider",
+            provider_options,
+            index=provider_options.index(provider_default),
+            key=provider_key,
+        )
+
+        current_provider = str(st_ui.session_state.get(provider_key, provider_default)).lower()
+        api_key_key = f"{api_key_base_key}::{current_provider}"
+        # Legacy unscoped keys have no trustworthy provider binding.
+        st_ui.session_state.pop(api_key_base_key, None)
+        saved_key = f"{api_key_key}::saved"
+        if api_key_key not in st_ui.session_state:
+            st_ui.session_state[api_key_key] = st_ui.session_state.get(saved_key, "")
+        override = st_ui.text_input(
+            "API Key",
+            value="",
+            key=api_key_key,
+            type="password",
+            help="Enter a literal key or an environment variable name.",
+        )
+        # Streamlit removes unrendered widget keys; this key is not a widget.
+        st_ui.session_state[saved_key] = override
+        st_ui.text_input(
+            "Model (optional)",
+            value=st_ui.session_state.get(model_key, ""),
+            key=model_key,
+        )
+        if include_azure_fields and current_provider == "azure_openai":
+            if base_url_key not in st_ui.session_state:
+                st_ui.session_state[base_url_key] = default_base_url() or ""
+            if api_version_key not in st_ui.session_state:
+                st_ui.session_state[api_version_key] = default_api_version() or ""
+            base_url = str(
+                st_ui.text_input(
+                    "Azure endpoint",
+                    value="",
+                    key=base_url_key,
+                )
+            ).strip()
+            api_version = str(
+                st_ui.text_input(
+                    "Azure API version",
+                    value="",
+                    key=api_version_key,
+                )
+            ).strip()
+
+    return {
+        "provider": current_provider,
+        "model": str(st_ui.session_state.get(model_key, "")).strip(),
+        "api_key_key": api_key_key,
+        "base_url": base_url,
+        "api_version": api_version,
+    }
+
+
 __all__ = [
     "ENV_BASE_URL",
     "ENV_API_VERSION",
@@ -342,6 +454,7 @@ __all__ = [
     "default_provider",
     "default_streamlit_api_key",
     "read_secret",
+    "render_llm_settings_expander",
     "resolve_api_key_input",
     "resolve_llm_provider_config",
     "sanitize_api_key",
