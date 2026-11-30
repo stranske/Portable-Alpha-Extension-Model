@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, MutableMapping
 import yaml
 
 from pa_core.config import load_config
-from pa_core.wizard_schema import AnalysisMode, RiskMetric
+from pa_core.wizard_schema import MAX_WIZARD_SIMULATIONS, AnalysisMode, RiskMetric
 
 _PATCH_KEYS: tuple[str, str, str] = ("set", "merge", "remove")
 
@@ -366,6 +366,11 @@ def _validate_value_for_key(key: str, value: Any) -> None:
     }:
         if isinstance(value, bool) or not isinstance(value, int):
             raise ConfigPatchValidationError(f"field '{key}' must be an int")
+        if key == "n_simulations" and value > MAX_WIZARD_SIMULATIONS:
+            raise ConfigPatchValidationError(
+                f"n_simulations must be at most {MAX_WIZARD_SIMULATIONS:,}",
+                field_name=key,
+            )
         return
 
     if key in {

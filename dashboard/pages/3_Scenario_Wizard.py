@@ -54,6 +54,7 @@ from pa_core.validators import calculate_margin_requirement, load_margin_schedul
 from pa_core.viz import frontier as frontier_viz
 from pa_core.wizard.session_state import restore_wizard_session_snapshot
 from pa_core.wizard_schema import (
+    MAX_WIZARD_SIMULATIONS,
     AnalysisMode,
     DefaultConfigView,
     RiskMetric,
@@ -959,7 +960,7 @@ def _render_step_1_analysis_mode(config: Any) -> Any:
         config.n_simulations = st.number_input(
             "Number of Simulations",
             min_value=100,
-            max_value=10000,
+            max_value=MAX_WIZARD_SIMULATIONS,
             value=max(int(config.n_simulations), 100),
             step=100,
             help="More simulations provide more accurate results but take longer",
@@ -2260,13 +2261,15 @@ def main() -> None:
 
     # Main wizard interface
     current_step = st.session_state.wizard_step
-    config = st.session_state.wizard_config
 
     if current_step != 5:
         st.session_state.pop(_WIZARD_RUN_REQUESTED_KEY, None)
 
     with st.sidebar.expander("💬 Config Chat", expanded=False):
         _render_config_chat_sidebar()
+
+    # Read after Config Chat so an Apply/Revert in this run is not overwritten by a stale copy.
+    config = st.session_state.wizard_config
 
     _render_progress_bar(current_step)
 

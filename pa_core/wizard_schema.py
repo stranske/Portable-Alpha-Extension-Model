@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 
 from .config import ModelConfig
 
+MAX_WIZARD_SIMULATIONS = 10_000
+
 # Module-level constants for names and descriptions
 ANALYSIS_MODE_DESCRIPTIONS = {
     "capital": """Capital Allocation Analysis
@@ -153,7 +155,7 @@ class WizardScenarioConfig(BaseModel):  # Minimal placeholder for UI wiring
         default=AnalysisMode.RETURNS, description="Analysis mode for parameter sweep"
     )
     n_simulations: int = Field(
-        default=1000, ge=100, le=10000, description="Number of Monte Carlo trials"
+        default=1000, ge=100, le=MAX_WIZARD_SIMULATIONS, description="Number of Monte Carlo trials"
     )
     n_months: int = Field(default=12, ge=1, le=60, description="Months in each simulation run")
 

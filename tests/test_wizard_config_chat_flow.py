@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import runpy
 import sys
+from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +12,7 @@ import pytest
 import streamlit as st
 
 import dashboard.components.config_chat as config_chat_module
+from dashboard.components import llm_settings
 from pa_core.llm.config_patch import validate_patch_dict
 from pa_core.llm.config_patch_chain import ConfigPatchChainResult
 from pa_core.wizard_schema import AnalysisMode, get_default_config
@@ -516,6 +519,143 @@ def test_audit_reproduces_config_chat_unscoped_override_without_network(
         st.session_state.clear()
 
 
+_WIZARD_PAGE_PATH = str(
+    Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py"
+)
+_CONFIG_CHAT_PAYLOAD_KEY = "wizard_config_chat_preview"
+
+
+def _offline_wizard_app(monkeypatch, *, step: int = 1):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(llm_settings, "default_api_key", lambda provider=None: None)
+    app = AppTest.from_file(_WIZARD_PAGE_PATH)
+    app.session_state["wizard_step"] = step
+    app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
+    app = app.run(timeout=60)
+    assert not app.exception
+    return app
+
+
+@pytest.mark.parametrize(
+    ("apply_button_key", "success_message"),
+    [
+        ("wizard_config_chat_apply", "Config changes applied."),
+        ("wizard_config_chat_apply_validate", "Config changes applied and validated."),
+    ],
+    ids=["apply", "apply-validate"],
+)
+def test_config_chat_real_page_preview_apply_revert(
+    monkeypatch, socket_connect_guard, apply_button_key: str, success_message: str
+) -> None:
+    """Preview, rerun, apply, and revert on the real Wizard page (issue #2557).
+
+    Deliberate-break check: giving the Preview button the payload key
+    ``wizard_config_chat_preview`` again makes Streamlit reject the payload write,
+    so this test fails on ``app.exception`` / the missing mapping preview.
+    """
+    app = _offline_wizard_app(monkeypatch)
+    config_before = deepcopy(app.session_state["wizard_config"])
+    assert config_before.n_simulations == 100
+
+    app.text_area(key="wizard_config_chat_instruction").set_value(_CONFIG_CHAT_INSTRUCTION)
+    # Locate by label so a key regression surfaces as the payload collision, not a lookup miss.
+    preview_button = next(button for button in app.button if button.label == "Preview")
+    app = preview_button.click().run(timeout=60)
+    assert not app.exception
+    preview = deepcopy(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY])
+    assert isinstance(preview, dict)
+    assert preview["patch"]["set"]["n_simulations"] == 5000
+    unified_diff = preview["unified_diff"].rstrip()
+    diff_lines = unified_diff.splitlines()
+    assert "-n_simulations: 100" in diff_lines
+    assert "+n_simulations: 5000" in diff_lines
+    assert unified_diff in [block.value for block in app.code]
+    assert app.session_state["wizard_config"] == config_before
+
+    app = app.run(timeout=60)
+    assert not app.exception
+    assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] == preview
+    assert unified_diff in [block.value for block in app.code]
+    assert app.session_state["wizard_config"] == config_before
+
+    app = app.button(key=apply_button_key).click().run(timeout=60)
+    assert not app.exception
+    assert success_message in [message.value for message in app.success]
+    assert app.session_state["wizard_config"].n_simulations == 5000
+
+    app = app.button(key="wizard_config_chat_revert").click().run(timeout=60)
+    assert not app.exception
+    assert app.session_state["wizard_config"] == config_before
+    assert _CONFIG_CHAT_PAYLOAD_KEY not in app.session_state
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(("requested_count", "applied_count"), [(10_000, 10_000), (10_001, 100)])
+def test_config_chat_real_page_apply_simulation_limit(
+    monkeypatch, socket_connect_guard, requested_count: int, applied_count: int
+) -> None:
+    app = _offline_wizard_app(monkeypatch)
+    app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] = {
+        "patch": {"set": {"n_simulations": requested_count}},
+    }
+
+    app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
+
+    assert not app.exception
+    assert app.session_state["wizard_config"].n_simulations == applied_count
+    simulation_input = next(
+        widget for widget in app.number_input if widget.label == "Number of Simulations"
+    )
+    assert simulation_input.value == applied_count
+    if requested_count == applied_count:
+        assert any("Config changes applied" in str(message.value) for message in app.success)
+    else:
+        assert any(
+            "n_simulations must be at most 10,000" in str(error.value) for error in app.error
+        )
+    assert socket_connect_guard[0] == []
+
+
+def test_config_chat_real_page_apply_validate_rejects_invalid_patch(
+    monkeypatch, socket_connect_guard
+) -> None:
+    """Apply+Validate on the real Wizard page must reject a patch that fails validation."""
+    app = _offline_wizard_app(monkeypatch, step=2)
+    config_before = deepcopy(app.session_state["wizard_config"])
+    widget_keys = (
+        "wizard_total_fund_capital",
+        "wizard_external_pa_capital",
+        "wizard_active_ext_capital",
+        "wizard_internal_pa_capital",
+        "wizard_w_beta_h",
+        "wizard_theta_extpa",
+        "wizard_active_share",
+    )
+    widgets_before = {key: app.session_state[key] for key in widget_keys}
+
+    app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] = {
+        "patch": {
+            # The invalid correlation must also prevent the valid changes from taking effect.
+            "set": {
+                "n_simulations": 5000,
+                "total_fund_capital": widgets_before["wizard_total_fund_capital"] + 100.0,
+                "rho_h_e": 5.0,
+            },
+            "merge": {},
+            "remove": [],
+        },
+        "summary": "Synthetic invalid patch.",
+    }
+    app = app.button(key="wizard_config_chat_apply_validate").click().run(timeout=60)
+    assert not app.exception
+    assert any("Validation failed" in str(error.value) for error in app.error)
+
+    assert app.session_state["wizard_config"] == config_before
+    assert {key: app.session_state[key] for key in widget_keys} == widgets_before
+    assert socket_connect_guard[0] == []
+
+
 def test_config_chat_preview_through_wizard_builder_carries_trace_url(
     monkeypatch, fake_langsmith_run, socket_connect_guard
 ) -> None:
@@ -577,8 +717,6 @@ def test_config_chat_missing_key_and_construction_failed_notices(
     monkeypatch, socket_connect_guard
 ) -> None:
     """With langchain available, missing keys and failed client builds surface distinct notices."""
-    from dashboard.components import llm_settings
-
     monkeypatch.setitem(
         sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=object)
     )
@@ -641,12 +779,9 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     monkeypatch, socket_connect_guard, tmp_path
 ) -> None:
     """AppTest exercises Config Chat LLM Settings widgets, provider switching, and secret hygiene."""
-    from pathlib import Path
-
     from streamlit.testing.v1 import AppTest
 
     import pa_core.llm as pa_llm
-    from dashboard.components import llm_settings
 
     class _FakePrompt:
         @staticmethod
@@ -687,15 +822,12 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     monkeypatch.setattr(pa_llm, "create_llm", _recording_create_llm)
     monkeypatch.setattr(st, "download_button", _capture_download_button)
 
-    wizard_page = (
-        Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py"
-    )
     openai_key = "synthetic-wizard-openai-key"
     anthropic_key = "synthetic-wizard-anthropic-key"
     azure_key = "synthetic-wizard-azure-key"
     all_keys = (openai_key, anthropic_key, azure_key)
 
-    app = AppTest.from_file(str(wizard_page))
+    app = AppTest.from_file(_WIZARD_PAGE_PATH)
     app.session_state["wizard_step"] = 5
     app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
     app = app.run(timeout=60)
