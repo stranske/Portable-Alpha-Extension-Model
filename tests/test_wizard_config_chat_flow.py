@@ -11,6 +11,7 @@ import pytest
 import streamlit as st
 
 import dashboard.components.config_chat as config_chat_module
+from dashboard.components import llm_settings
 from pa_core.llm.config_patch import validate_patch_dict
 from pa_core.llm.config_patch_chain import ConfigPatchChainResult
 from pa_core.wizard_schema import AnalysisMode, get_default_config
@@ -497,24 +498,18 @@ _WIZARD_PAGE_PATH = str(
     Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py"
 )
 _CONFIG_CHAT_PAYLOAD_KEY = "wizard_config_chat_preview"
-_PROVIDER_KEY_ENV_NAMES = ("PA_STREAMLIT_API_KEY", "OPENAI_API_KEY", "CLAUDE_API_STRANSKE")
 
 
 def _offline_wizard_app(monkeypatch, *, step: int = 1):
     from streamlit.testing.v1 import AppTest
 
-    for name in _PROVIDER_KEY_ENV_NAMES:
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(llm_settings, "default_api_key", lambda provider=None: None)
     app = AppTest.from_file(_WIZARD_PAGE_PATH)
     app.session_state["wizard_step"] = step
     app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
     app = app.run(timeout=60)
     assert not app.exception
     return app
-
-
-def _rendered_code(app) -> str:
-    return "\n".join(str(block.value) for block in app.code)
 
 
 def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_guard) -> None:
@@ -525,23 +520,29 @@ def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_
     so this test fails on ``app.exception`` / the missing mapping preview.
     """
     app = _offline_wizard_app(monkeypatch)
-    assert app.session_state["wizard_config"].n_simulations == 100
+    config_before = deepcopy(app.session_state["wizard_config"])
+    assert config_before.n_simulations == 100
 
     app.text_area(key="wizard_config_chat_instruction").set_value(_CONFIG_CHAT_INSTRUCTION)
     # Locate by label so a key regression surfaces as the payload collision, not a lookup miss.
     preview_button = next(button for button in app.button if button.label == "Preview")
     app = preview_button.click().run(timeout=60)
     assert not app.exception
-    preview = app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]
+    preview = deepcopy(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY])
     assert isinstance(preview, dict)
     assert preview["patch"]["set"]["n_simulations"] == 5000
-    assert "n_simulations" in _rendered_code(app)
-    assert app.session_state["wizard_config"].n_simulations == 100
+    unified_diff = preview["unified_diff"].rstrip()
+    diff_lines = unified_diff.splitlines()
+    assert "-n_simulations: 100" in diff_lines
+    assert "+n_simulations: 5000" in diff_lines
+    assert unified_diff in [block.value for block in app.code]
+    assert app.session_state["wizard_config"] == config_before
 
     app = app.run(timeout=60)
     assert not app.exception
-    assert isinstance(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY], dict)
-    assert app.session_state["wizard_config"].n_simulations == 100
+    assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY] == preview
+    assert unified_diff in [block.value for block in app.code]
+    assert app.session_state["wizard_config"] == config_before
 
     app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
     assert not app.exception
@@ -549,7 +550,8 @@ def test_config_chat_real_page_preview_apply_revert(monkeypatch, socket_connect_
 
     app = app.button(key="wizard_config_chat_revert").click().run(timeout=60)
     assert not app.exception
-    assert app.session_state["wizard_config"].n_simulations == 100
+    assert app.session_state["wizard_config"] == config_before
+    assert _CONFIG_CHAT_PAYLOAD_KEY not in app.session_state
     assert socket_connect_guard[0] == []
 
 
