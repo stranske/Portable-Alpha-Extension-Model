@@ -2,19 +2,19 @@
 #    uv pip compile pyproject.toml --extra=app --extra=parquet --extra=llm --extra=dev --extra=docs --extra=build --extra=notebook --extra=all --universal --output-file=requirements.lock
 aiohappyeyeballs==2.7.1
     # via aiohttp
-aiohttp==3.14.3
+aiohttp==3.14.5
     # via langchain-community
 aiosignal==1.4.0
     # via aiohttp
 alabaster==1.0.0
     # via sphinx
-altair==6.2.2
+altair==6.3.0
     # via streamlit
 annotated-types==0.8.0
     # via pydantic
-anthropic==0.120.0
+anthropic==2.15.0
     # via langchain-anthropic
-anyio==4.14.2
+anyio==4.16.0
     # via
     #   anthropic
     #   httpx
@@ -24,26 +24,26 @@ anyio==4.14.2
     #   openai
     #   starlette
     #   streamlit
-appnope==0.1.4 ; sys_platform == 'darwin'
+appnope==1.0.0 ; sys_platform == 'darwin'
     # via ipykernel
 argon2-cffi==25.1.0
     # via jupyter-server
-argon2-cffi-bindings==25.1.0
+argon2-cffi-bindings==26.2.0
     # via argon2-cffi
 arrow==1.4.0
     # via isoduration
-ast-serialize==0.12.1
+ast-serialize==0.13.1
     # via mypy
 asttokens==3.0.2
     # via stack-data
-async-lru==2.3.0
+async-lru==2.4.0
     # via jupyterlab
 attrs==26.1.0
     # via
     #   aiohttp
     #   jsonschema
     #   referencing
-babel==2.18.0
+babel==2.19.0
     # via
     #   jupyterlab-server
     #   sphinx
@@ -55,12 +55,8 @@ black==26.10.1
     # via portable-alpha-extension-model (pyproject.toml)
 bleach==6.4.0
     # via nbconvert
-blinker==1.9.0
-    # via streamlit
-build==1.5.0
+build==1.6.1
     # via portable-alpha-extension-model (pyproject.toml)
-cachetools==7.1.6
-    # via streamlit
 certifi==2026.11.20
     # via
     #   httpcore
@@ -68,20 +64,20 @@ certifi==2026.11.20
     #   langchain-core
     #   langchain-openai
     #   requests
-cffi==2.1.0
+cffi==2.1.1
     # via
     #   argon2-cffi-bindings
     #   cryptography
     #   pyzmq
 cfgv==3.5.0
     # via pre-commit
-charset-normalizer==3.4.9
+charset-normalizer==3.5.3
     # via
     #   docformatter
     #   requests
-choreographer==1.3.0
+choreographer==1.4.0
     # via kaleido
-click==8.4.2
+click==8.5.1
     # via
     #   black
     #   streamlit
@@ -90,11 +86,9 @@ colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
     # via
     #   bandit
     #   build
-    #   click
     #   ipython
     #   pytest
     #   sphinx
-    #   tqdm
 comm==0.2.3
     # via
     #   ipykernel
@@ -103,21 +97,16 @@ coverage==7.17.4
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   pytest-cov
-cryptography==49.0.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
+cryptography==50.0.2 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
     # via secretstorage
-debugpy==1.8.21
+debugpy==1.8.22
     # via ipykernel
-decorator==5.3.1
-    # via ipython
 defusedxml==0.7.1
     # via nbconvert
-distlib==0.4.3
+distlib==0.4.4
     # via virtualenv
 distro==1.9.0
-    # via
-    #   anthropic
-    #   langsmith
-    #   openai
+    # via langsmith
 docformatter==1.7.8
     # via portable-alpha-extension-model (pyproject.toml)
 docstring-parser==0.18.0
@@ -132,28 +121,22 @@ et-xmlfile==2.0.0
     # via openpyxl
 execnet==2.1.2
     # via pytest-xdist
-executing==2.2.1
+executing==2.3.0
     # via stack-data
-fastjsonschema==2.22.0
+fastjsonschema==2.22.3
     # via nbformat
-filelock==3.32.0
+filelock==4.3.2
     # via
     #   python-discovery
     #   virtualenv
-flake8==7.3.0
+flake8==7.5.0
     # via portable-alpha-extension-model (pyproject.toml)
-fqdn==1.5.1
+fqdn==1.6.0
     # via jsonschema
 frozenlist==1.8.0
     # via
     #   aiohttp
     #   aiosignal
-gitdb==4.0.12
-    # via gitpython
-gitpython==3.1.57
-    # via streamlit
-greenlet==3.5.4 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'
-    # via sqlalchemy
 h11==0.16.0
     # via
     #   httpcore
@@ -163,28 +146,27 @@ httpcore==1.0.9
     # via httpx
 httpcore2==2.17.0 ; sys_platform != 'emscripten'
     # via httpx2
-httptools==0.8.0
-    # via streamlit
-httpx==0.28.1
+httpx==0.29.0
     # via
-    #   anthropic
     #   jupyterlab
     #   langchain-core
     #   langgraph-sdk
-    #   openai
 httpx-sse==0.4.3
     # via langchain-community
 httpx2==2.17.0
-    # via langsmith
+    # via
+    #   anthropic
+    #   langsmith
+    #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-hypothesis==6.161.5
+hypothesis==6.170.27
     # via portable-alpha-extension-model (pyproject.toml)
 id==1.6.1
     # via twine
-identify==2.6.19
+identify==2.6.20
     # via pre-commit
-idna==3.18
+idna==3.20
     # via
     #   anyio
     #   httpx
@@ -192,16 +174,16 @@ idna==3.18
     #   jsonschema
     #   requests
     #   yarl
-imagesize==2.0.0
+imagesize==2.0.1
     # via sphinx
-iniconfig==2.3.0
+iniconfig==2.3.1
     # via pytest
-ipykernel==7.3.0
+ipykernel==7.4.0
     # via
     #   jupyter
     #   jupyter-console
     #   jupyterlab
-ipython==9.15.0
+ipython==9.19.1
     # via
     #   ipykernel
     #   ipywidgets
@@ -210,7 +192,7 @@ ipython-genutils==0.2.0
     # via jupyter-contrib-nbextensions
 ipython-pygments-lexers==1.1.1
     # via ipython
-ipywidgets==8.1.8
+ipywidgets==8.1.9
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   jupyter
@@ -226,7 +208,7 @@ jaraco-context==6.1.2 ; platform_machine != 'ppc64le' and platform_machine != 's
     # via keyring
 jaraco-functools==4.6.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via keyring
-jedi==0.20.0
+jedi==0.20.1
     # via ipython
 jeepney==0.9.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
     # via
@@ -242,15 +224,15 @@ jinja2==3.1.6
     #   nbsphinx
     #   pydeck
     #   sphinx
-jiter==0.16.0
+jiter==0.19.0
     # via
     #   anthropic
     #   openai
-json5==0.15.0
+json5==0.17.3
     # via jupyterlab-server
-jsonpatch==1.33
+jsonpatch==1.48
     # via langchain-core
-jsonpointer==3.1.1
+jsonpointer==3.12
     # via
     #   jsonpatch
     #   jsonschema
@@ -264,11 +246,11 @@ jsonschema-specifications==2025.9.1
     # via jsonschema
 jupyter==1.1.1
     # via portable-alpha-extension-model (pyproject.toml)
-jupyter-builder==1.1.1
+jupyter-builder==1.3.1
     # via
     #   jupyterlab
     #   notebook
-jupyter-client==8.9.1
+jupyter-client==8.10.0
     # via
     #   ipykernel
     #   jupyter-console
@@ -304,7 +286,7 @@ jupyter-lsp==2.3.1
     # via jupyterlab
 jupyter-nbextensions-configurator==0.6.4
     # via jupyter-contrib-nbextensions
-jupyter-server==2.20.0
+jupyter-server==2.21.1
     # via
     #   jupyter-lsp
     #   jupyter-nbextensions-configurator
@@ -314,20 +296,20 @@ jupyter-server==2.20.0
     #   notebook-shim
 jupyter-server-terminals==0.5.4
     # via jupyter-server
-jupyterlab==4.6.2
+jupyterlab==4.6.6
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   jupyter
     #   notebook
 jupyterlab-pygments==0.3.0
     # via nbconvert
-jupyterlab-server==2.28.0
+jupyterlab-server==2.28.1
     # via
     #   jupyterlab
     #   notebook
-jupyterlab-widgets==3.0.16
+jupyterlab-widgets==3.0.17
     # via ipywidgets
-kaleido==1.3.0
+kaleido==1.5.2
     # via portable-alpha-extension-model (pyproject.toml)
 keyring==25.7.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via twine
@@ -335,7 +317,7 @@ langchain==1.5.2
     # via portable-alpha-extension-model (pyproject.toml)
 langchain-anthropic==1.7.13
     # via portable-alpha-extension-model (pyproject.toml)
-langchain-classic==1.0.8
+langchain-classic==1.1.0
     # via langchain-community
 langchain-community==0.4.2
     # via portable-alpha-extension-model (pyproject.toml)
@@ -358,7 +340,7 @@ langchain-protocol==0.0.22
     # via
     #   langchain-core
     #   langgraph-sdk
-langchain-text-splitters==1.1.2
+langchain-text-splitters==1.2.0
     # via langchain-classic
 langgraph==1.2.24
     # via langchain
@@ -378,19 +360,19 @@ langsmith==0.16.2
     #   langchain-core
 lark==1.3.1
     # via rfc3987-syntax
-librt==0.16.0 ; platform_python_implementation != 'PyPy'
+librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 logistro==2.0.1
     # via
     #   choreographer
     #   kaleido
-lxml==6.1.1
+lxml==6.2.1
     # via
     #   jupyter-contrib-nbextensions
     #   python-pptx
-markdown-it-py==4.2.0
+markdown-it-py==4.3.0
     # via rich
-markupsafe==3.0.3
+markupsafe==3.0.4
     # via
     #   jinja2
     #   nbconvert
@@ -402,36 +384,37 @@ mccabe==0.7.0
     # via flake8
 mdurl==0.1.2
     # via markdown-it-py
-mistune==3.3.4
+mistune==3.4.0
     # via nbconvert
-more-itertools==11.1.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
+more-itertools==11.2.1 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via
     #   jaraco-classes
     #   jaraco-functools
-multidict==6.7.1
+multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
 mypy==2.4.1
     # via portable-alpha-extension-model (pyproject.toml)
-mypy-extensions==1.1.0
+mypy-extensions==1.2.0
     # via
     #   black
     #   isort
+    #   librt
     #   mypy
-narwhals==2.24.0
+narwhals==2.30.0
     # via
     #   altair
     #   plotly
 nbclient==0.11.0
     # via nbconvert
-nbconvert==7.17.1
+nbconvert==7.17.2
     # via
     #   jupyter
     #   jupyter-contrib-nbextensions
     #   jupyter-server
     #   nbsphinx
-nbformat==5.10.4
+nbformat==5.11.1
     # via
     #   jupyter-server
     #   nbclient
@@ -439,13 +422,13 @@ nbformat==5.10.4
     #   nbsphinx
 nbsphinx==0.9.8
     # via portable-alpha-extension-model (pyproject.toml)
-nest-asyncio2==1.7.2
+nest-asyncio2==1.7.4
     # via ipykernel
-nh3==0.3.6
+nh3==0.3.8
     # via readme-renderer
-nodeenv==1.10.0
+nodeenv==1.12.0
     # via pre-commit
-notebook==7.6.1
+notebook==7.6.5
     # via
     #   jupyter
     #   jupyter-contrib-core
@@ -455,25 +438,26 @@ notebook-shim==0.2.4
     # via
     #   jupyterlab
     #   notebook
-numpy==2.5.1
+numpy==2.5.5
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   langchain-community
     #   pandas
     #   pydeck
     #   streamlit
-openai==2.48.0
+openai==3.61.0
     # via langchain-openai
 openpyxl==3.1.5
     # via portable-alpha-extension-model (pyproject.toml)
-orjson==3.11.9
+opentelemetry-api==1.45.2
+    # via anthropic
+orjson==3.13.0
     # via
-    #   kaleido
     #   langgraph-sdk
     #   langsmith
-ormsgpack==1.12.2
+ormsgpack==1.13.1
     # via langgraph-checkpoint
-packaging==26.2
+packaging==26.4
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   altair
@@ -493,7 +477,8 @@ packaging==26.2
     #   sphinx
     #   streamlit
     #   twine
-pandas==3.0.5
+    #   virtualenv
+pandas==3.1.2
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   streamlit
@@ -507,25 +492,24 @@ pathspec==1.1.1
     #   mypy
 pexpect==4.9.0 ; sys_platform != 'emscripten' and sys_platform != 'win32'
     # via ipython
-pillow==12.3.0
+pillow==13.0.0
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   python-pptx
     #   streamlit
-platformdirs==4.11.0
+platformdirs==4.14.9
     # via
     #   black
     #   choreographer
     #   jupyter-core
-    #   python-discovery
     #   virtualenv
 plotly==6.9.0
     # via portable-alpha-extension-model (pyproject.toml)
-pluggy==1.6.0
+pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
-pre-commit==4.6.1
+pre-commit==4.7.0
     # via portable-alpha-extension-model (pyproject.toml)
 prometheus-client==0.26.0
     # via jupyter-server
@@ -533,29 +517,27 @@ prompt-toolkit==3.0.53
     # via
     #   ipython
     #   jupyter-console
-propcache==0.5.2
+propcache==0.5.4
     # via
     #   aiohttp
     #   yarl
-protobuf==7.35.1
+protobuf==7.36.2
     # via streamlit
-psutil==7.2.2
-    # via
-    #   ipykernel
-    #   ipython
+psutil==7.2.2 ; sys_platform != 'android' and sys_platform != 'cygwin' and sys_platform != 'emscripten'
+    # via ipython
 ptyprocess==0.7.0 ; os_name != 'nt' or (sys_platform != 'emscripten' and sys_platform != 'win32')
     # via
     #   pexpect
     #   terminado
-pure-eval==0.2.3
+pure-eval==0.2.4
     # via stack-data
-pyarrow==25.0.0
+pyarrow==26.0.1
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   streamlit
-pycodestyle==2.14.0
+pycodestyle==2.15.0
     # via flake8
-pycparser==3.0 ; implementation_name != 'PyPy'
+pycparser==3.12 ; implementation_name != 'PyPy'
     # via cffi
 pydantic==2.14.4
     # via
@@ -571,13 +553,13 @@ pydantic==2.14.4
     #   pydantic-settings
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.14.2
+pydantic-settings==2.16.3
     # via langchain-community
 pydeck==0.9.3
     # via streamlit
-pyflakes==3.4.0
+pyflakes==4.1.0
     # via flake8
-pygments==2.20.0
+pygments==2.21.0
     # via
     #   ipython
     #   ipython-pygments-lexers
@@ -587,9 +569,9 @@ pygments==2.20.0
     #   readme-renderer
     #   rich
     #   sphinx
-pypdf==6.14.2
+pypdf==7.2.0
     # via portable-alpha-extension-model (pyproject.toml)
-pyproject-hooks==1.2.0
+pyproject-hooks==1.3.3
     # via build
 pytest==9.2.0
     # via
@@ -601,24 +583,24 @@ pytest==9.2.0
     #   pytest-xdist
 pytest-cov==7.1.0
     # via portable-alpha-extension-model (pyproject.toml)
-pytest-datadir==1.8.0
+pytest-datadir==1.9.0
     # via pytest-regressions
 pytest-regressions==2.11.0
     # via app-baseline-kit
 pytest-xdist==3.8.0
     # via portable-alpha-extension-model (pyproject.toml)
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
     # via
     #   arrow
     #   jupyter-client
     #   pandas
-python-discovery==1.5.0
+python-discovery==1.9.9
     # via virtualenv
-python-dotenv==1.2.2
+python-dotenv==1.2.4
     # via pydantic-settings
-python-json-logger==4.1.0
+python-json-logger==4.2.0
     # via jupyter-events
-python-multipart==0.0.32
+python-multipart==0.0.34
     # via streamlit
 python-pptx==1.0.2
     # via portable-alpha-extension-model (pyproject.toml)
@@ -626,12 +608,12 @@ pytokens==0.4.1
     # via black
 pywin32-ctypes==0.2.3 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'win32'
     # via keyring
-pywinpty==3.0.5 ; os_name == 'nt'
+pywinpty==3.1.2 ; os_name == 'nt'
     # via
     #   jupyter-server
     #   jupyter-server-terminals
     #   terminado
-pyyaml==6.0.3
+pyyaml==6.0.4
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   app-baseline-kit
@@ -643,20 +625,20 @@ pyyaml==6.0.3
     #   langchain-core
     #   pre-commit
     #   pytest-regressions
-pyzmq==27.1.0
+pyzmq==27.3.0
     # via
     #   ipykernel
     #   jupyter-client
     #   jupyter-console
     #   jupyter-server
-readme-renderer==45.0
+readme-renderer==46.0
     # via twine
 referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
     #   jupyter-events
-regex==2026.7.19
+regex==2026.11.30
     # via tiktoken
 requests==2.34.2
     # via
@@ -693,7 +675,7 @@ rich==15.0.0
     #   twine
 roman-numerals==4.1.0
     # via sphinx
-rpds-py==2026.6.3
+rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
@@ -701,18 +683,14 @@ ruff==0.17.6
     # via portable-alpha-extension-model (pyproject.toml)
 secretstorage==3.5.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
     # via keyring
-send2trash==2.1.0
+send2trash==2.2.0
     # via jupyter-server
-setuptools==83.0.0
+setuptools==84.2.1
     # via jupyter-contrib-core
-simplejson==4.1.1
+simplejson==4.3.0
     # via choreographer
 six==1.17.0
-    # via
-    #   python-dateutil
-    #   rfc3339-validator
-smmap==5.0.3
-    # via gitdb
+    # via rfc3339-validator
 sniffio==1.3.1
     # via
     #   anthropic
@@ -722,9 +700,9 @@ snowballstemmer==3.1.1
     # via sphinx
 sortedcontainers==2.4.0
     # via hypothesis
-soupsieve==2.9.1
+soupsieve==4.1.3
     # via beautifulsoup4
-sphinx==9.1.0
+sphinx==9.2.0
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   nbsphinx
@@ -740,40 +718,37 @@ sphinxcontrib-htmlhelp==2.1.0
     # via sphinx
 sphinxcontrib-jquery==4.1
     # via sphinx-rtd-theme
-sphinxcontrib-jsmath==1.0.1
+sphinxcontrib-jsmath==2.0.0
     # via sphinx
 sphinxcontrib-qthelp==2.0.0
     # via sphinx
 sphinxcontrib-serializinghtml==2.0.0
     # via sphinx
-sqlalchemy==2.0.51
+sqlalchemy==2.1.9
     # via
     #   langchain-classic
     #   langchain-community
 stack-data==0.6.3
     # via ipython
-starlette==1.3.1
+starlette==1.10.0
     # via streamlit
-stevedore==5.9.0
+stevedore==5.10.0
     # via bandit
-streamlit==1.59.1
+streamlit==1.67.0
     # via portable-alpha-extension-model (pyproject.toml)
-tenacity==9.1.4
+tenacity==9.2.1
     # via
     #   langchain-community
     #   langchain-core
-    #   streamlit
 terminado==0.18.1
     # via
     #   jupyter-server
     #   jupyter-server-terminals
-tiktoken==0.13.0
+tiktoken==0.14.0
     # via langchain-openai
 tinycss2==1.5.1
     # via bleach
-toml==0.10.2
-    # via streamlit
-tornado==6.5.7
+tornado==6.6.1
     # via
     #   ipykernel
     #   jupyter-client
@@ -784,9 +759,7 @@ tornado==6.5.7
     #   jupyterlab
     #   notebook
     #   terminado
-tqdm==4.69.1
-    # via openai
-traitlets==5.15.1
+traitlets==5.16.1
     # via
     #   ipykernel
     #   ipython
@@ -810,9 +783,9 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
     #   httpcore2
     #   httpx2
-twine==6.2.0
+twine==7.0.0
     # via portable-alpha-extension-model (pyproject.toml)
-types-pyyaml==6.0.12.20260724
+types-pyyaml==6.0.12.20261122
     # via portable-alpha-extension-model (pyproject.toml)
 typing-extensions==4.16.0
     # via
@@ -824,8 +797,10 @@ typing-extensions==4.16.0
     #   langsmith
     #   mypy
     #   openai
+    #   opentelemetry-api
     #   pydantic
     #   pydantic-core
+    #   pydantic-settings
     #   python-pptx
     #   sqlalchemy
     #   streamlit
@@ -834,53 +809,54 @@ typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-tzdata==2026.3
+tzdata==2026.6
     # via
     #   arrow
     #   pandas
+    #   python-dateutil
 uri-template==1.3.0
     # via jsonschema
-urllib3==2.7.0
+urllib3==2.8.0
     # via
     #   id
     #   requests
     #   twine
-uuid-utils==0.17.0
+uuid-utils==0.20.0
     # via
     #   langchain-core
     #   langsmith
-uvicorn==0.51.0
+uvicorn==0.55.0
     # via streamlit
-virtualenv==21.7.0
+virtualenv==21.15.14
     # via pre-commit
-watchdog==6.0.0 ; sys_platform != 'darwin'
+watchdog==7.1.1 ; sys_platform != 'darwin'
     # via streamlit
-wcwidth==0.8.2
+wcwidth==0.9.5
     # via prompt-toolkit
 webcolors==25.10.0
     # via jsonschema
-webencodings==0.5.1
+webencodings==0.6.1
     # via
     #   bleach
     #   tinycss2
-websocket-client==1.9.0
+websocket-client==1.9.2
     # via jupyter-server
-websockets==15.0.1
+websockets==17.4
     # via
     #   langgraph-sdk
     #   langsmith
     #   streamlit
-widgetsnbextension==4.0.15
+widgetsnbextension==4.0.16
     # via ipywidgets
-xlsxwriter==3.2.9
+xlsxwriter==3.3.5
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   python-pptx
-xxhash==3.8.1
+xxhash==4.1.0
     # via
     #   langgraph
     #   langsmith
-yarl==1.24.5
+yarl==1.25.1
     # via aiohttp
 zstandard==0.25.0
     # via langsmith
