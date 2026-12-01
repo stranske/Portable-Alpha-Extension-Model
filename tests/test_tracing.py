@@ -8,6 +8,19 @@ import importlib
 import pytest
 
 
+LIVE_TRACE_LANGSMITH_VERSION = "0.16.2"
+
+
+def _supports_live_trace_sdk(version: str) -> bool:
+    """Keep the opt-in acceptance gate tied to the reviewed optional-extra pin."""
+    return version == LIVE_TRACE_LANGSMITH_VERSION
+
+
+def test_live_trace_gate_accepts_reviewed_optional_extra_pin() -> None:
+    assert _supports_live_trace_sdk(LIVE_TRACE_LANGSMITH_VERSION)
+    assert not _supports_live_trace_sdk("0.10.15")
+
+
 def test_langsmith_tracing_context_without_as_executes_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -117,7 +130,7 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         version = importlib.metadata.version("langsmith")
     except ImportError:
         unknown("optional LangSmith SDK is unavailable")
-    if version != "0.10.15":
+    if not _supports_live_trace_sdk(version):
         unknown("installed SDK differs from the reviewed optional-extra pin")
 
     import pandas as pd

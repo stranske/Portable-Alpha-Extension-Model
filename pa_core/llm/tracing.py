@@ -83,10 +83,10 @@ def langsmith_tracing_context(
 
     When `LANGSMITH_API_KEY` is unset or empty, this is a no-op context manager.
     LangSmith SDK imports are deferred until context entry. The optional LLM
-    extra pins langsmith 0.10.15: run_helpers.trace(name, ...) enters an actual
+    extra pins langsmith 0.16.2: run_helpers.trace(name, ...) enters an actual
     RunTree and makes it the parent of nested traced invocations. Read its id
     and get_url(); tracing_context alone only sets context and yields no run.
-    SDK source: https://github.com/langchain-ai/langsmith-sdk/blob/v0.10.15/python/langsmith/run_helpers.py
+    SDK source: https://github.com/langchain-ai/langsmith-sdk/blob/v0.16.2/python/langsmith/run_helpers.py
     Local core-only environments may omit the SDK; then this yields None.
     """
 
