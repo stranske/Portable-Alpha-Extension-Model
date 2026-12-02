@@ -99,7 +99,7 @@ comm==0.2.3
     # via
     #   ipykernel
     #   ipywidgets
-coverage==7.17.4
+coverage==7.18.0
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   pytest-cov
@@ -816,6 +816,7 @@ types-pyyaml==6.0.12.20260724
     # via portable-alpha-extension-model (pyproject.toml)
 typing-extensions==4.16.0
     # via
+    #   altair
     #   anthropic
     #   beautifulsoup4
     #   jupyter-client
