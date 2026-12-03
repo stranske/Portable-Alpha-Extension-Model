@@ -126,14 +126,14 @@ jobs:
             "pytest==${PYTEST_VERSION}" "pytest-cov==${PYTEST_COV_VERSION}"
             "coverage==${COVERAGE_VERSION}" "pytest-xdist==${PYTEST_XDIST_VERSION}"
             -r "$GITHUB_WORKSPACE/$OVERRIDES")
-          printf '%q ' uv --python "$FIXTURE_PYTHON" pip install --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
-          uv --python "$FIXTURE_PYTHON" pip install --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
+          printf '%q ' uv pip install --python "$FIXTURE_PYTHON" --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
+          uv pip install --python "$FIXTURE_PYTHON" --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
 
       - name: Record and verify actual environment
         working-directory: ${{ env.CHECKOUT }}
         run: |
           set -euo pipefail
-          uv --python "$FIXTURE_PYTHON" pip freeze --system > "$RECEIPTS/environment-freeze.txt"
+          uv pip freeze --python "$FIXTURE_PYTHON" --system > "$RECEIPTS/environment-freeze.txt"
           {
             echo "Workflow Python:"
             python -VV
