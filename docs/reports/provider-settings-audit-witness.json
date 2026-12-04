@@ -1,4 +1,5 @@
 {
+  "historical_note": "Pre-#2559 capture only. Current Config Chat credential isolation is witnessed by tests/test_wizard_config_chat_flow.py (see provider-settings-isolation-audit.md).",
   "source_revision": "e1070935532bf1afc2f32ac9853a36fdd8b70c99",
   "source_file": "dashboard/pages/3_Scenario_Wizard.py",
   "source_sha256": "5ba0c81b79b74f8128ac57346918fa7bbbc15b58e7fcf202d3e875ecea1cde98",
@@ -10,6 +11,14 @@
     "anthropic"
   ],
   "same_unscoped_override_reused": true,
+  "superseded_by": [
+    "https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2559",
+    "https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564"
+  ],
+  "current_witness_tests": [
+    "tests/test_wizard_config_chat_flow.py::test_audit_reproduces_config_chat_unscoped_override_without_network",
+    "tests/test_wizard_config_chat_flow.py::test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs"
+  ],
   "client_factories_called": 2,
   "network_or_model_requests": 0,
   "existing_owner": "stranske/Portable-Alpha-Extension-Model#2365",

@@ -17,6 +17,13 @@ from pa_core.llm.config_patch import validate_patch_dict
 from pa_core.llm.config_patch_chain import ConfigPatchChainResult
 from pa_core.wizard_schema import AnalysisMode, get_default_config
 
+# Executable witness for provider-settings isolation audit (#2370 / issue #2570).
+# Supersedes the historical AST capture in docs/reports/provider-settings-audit-witness.json.
+_CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS = (
+    "test_audit_reproduces_config_chat_unscoped_override_without_network",
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+)
+
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
 _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enable Config Chat."
 # Pre-fix readback at e1ec34c8: configured credentials + missing optional deps still
@@ -155,6 +162,14 @@ def _assert_missing_extra_vs_configured_provider_contrast(
 def _mute_streamlit_ui(module: dict, monkeypatch) -> None:
     for name in ("success", "warning", "error", "caption", "markdown", "code", "info"):
         monkeypatch.setattr(module["st"], name, lambda *args, **kwargs: None)
+
+
+def test_config_chat_provider_isolation_witness_tests_registered() -> None:
+    """Isolation audit (#2370) cites these tests; keep names aligned with the report."""
+    current_module = sys.modules[__name__]
+    for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
+        assert hasattr(current_module, name), name
+        assert callable(getattr(current_module, name))
 
 
 def test_preview_generates_diff_without_mutating_live_config(monkeypatch) -> None:
