@@ -1,7 +1,8 @@
 # Dashboard provider settings audit (#2370)
 
-Inspected source: `e1070935532bf1afc2f32ac9853a36fdd8b70c99` (2026-10-19).
-**Config Chat disposition refreshed** for provider-scoped settings ([#2559](https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2559), [#2564](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564)) on 2026-12-04; see the dated historical note under Config Chat evidence below.
+**Original #2370 inventory baseline:** inspected `e1070935532bf1afc2f32ac9853a36fdd8b70c99` on 2026-10-19 for Explain/Compare/resolver matrix freshness. That revision date does **not** state current Config Chat credential disposition.
+
+**Config Chat disposition (current):** provider-scoped settings ([#2559](https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2559), [#2564](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564)) as of 2026-12-04. Pre-#2559 unscoped-key behavior is isolated under [Historical observation](#historical-observation-2026-10-19-pre-2559) in Config Chat evidence below; executable tests under [Current witness](#current-witness-executable-tests) are authoritative for today's behavior.
 
 This is an offline construction/payload audit. No live model request, provider
 account check, endpoint-compatibility claim, default-model change or production
@@ -72,6 +73,10 @@ UI/provider switching is covered by the Wizard flow tests named above.
   production repairs, per the source acceptance boundary.
 
 ## Config Chat isolation evidence
+
+### Current disposition (2026-12-04, post-#2564)
+
+Provider-scoped typed/saved API keys (`wizard_config_chat_api_key::{provider}`), legacy unscoped `wizard_config_chat_api_key` discarded before read, Azure endpoint/API version widgets only for `azure_openai`, and widget-driven provider switching are **current** behavior per #2559/#2564. The inventory row above and the executable witness tests below describe this disposition only; they do not restate the pre-#2559 finding.
 
 ### Historical observation (2026-10-19, pre-#2559)
 

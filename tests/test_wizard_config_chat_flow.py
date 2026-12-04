@@ -259,7 +259,18 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
     assert "_build_config_chat_llm_invoke" in audit_text
     assert "::{provider}" in audit_text
     assert "Historical observation (2026-10-19" in audit_text
+    assert "Current disposition (2026-12-04" in audit_text
+    assert "Original #2370 inventory baseline" in audit_text
     assert "Current witness (executable tests)" in audit_text
+
+    evidence_block = audit_text.split("## Config Chat isolation evidence", 1)[1]
+    pre_historical = evidence_block.split("### Historical observation", 1)[0]
+    assert "same_unscoped_override_reused" not in pre_historical
+    historical_only = evidence_block.split("### Historical observation", 1)[1].split(
+        "### Current witness (executable tests)", 1
+    )[0]
+    assert "same_unscoped_override_reused" in historical_only
+    assert "superseded" in historical_only.lower()
     assert "### Remaining live endpoint behavior (unverified locally)" in audit_text
     assert "docs/llm-credential-isolation-audit.md" in audit_text
     assert "provider-settings-audit-witness.json" in audit_text
