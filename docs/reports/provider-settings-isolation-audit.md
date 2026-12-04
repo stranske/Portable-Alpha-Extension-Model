@@ -1,6 +1,9 @@
 # Dashboard provider settings audit (#2370)
 
-Inspected source: `e1070935532bf1afc2f32ac9853a36fdd8b70c99` (2026-10-19).
+**Original #2370 inventory baseline:** inspected `e1070935532bf1afc2f32ac9853a36fdd8b70c99` on 2026-10-19 for Explain/Compare/resolver matrix freshness. That revision date does **not** state current Config Chat credential disposition.
+
+**Config Chat disposition (current):** provider-scoped settings ([#2559](https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2559), [#2564](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564)) as of 2026-12-04. Pre-#2559 unscoped-key behavior is isolated under [Historical observation](#historical-observation-2026-10-19-pre-2559) in Config Chat evidence below; executable tests under [Current witness](#current-witness-executable-tests) are authoritative for today's behavior.
+
 This is an offline construction/payload audit. No live model request, provider
 account check, endpoint-compatibility claim, default-model change or production
 repair is included. The executable matrix uses synthetic keys and denies DNS,
@@ -18,7 +21,7 @@ construction for OpenAI, Anthropic and Azure OpenAI is in
 | --- | --- | --- | --- |
 | `dashboard/components/explain_results.py:render_explain_results_panel` | provider selector; provider-scoped typed/saved key; legacy unscoped key removed; shared resolver defaults | model override; resolver environment endpoint/version/org | Existing `test_provider_defaults_switches_and_secret_free_exports` executes the panel and real downstream config boundary with recording factory; includes OpenAI, Anthropic and explicit-key Azure switches. Source #2366 owns credential behavior. Offline construction supported below; no remote compatibility claim. |
 | `dashboard/components/comparison_llm.py:render_comparison_llm_panel` | selector scoped by run; typed/saved key scoped by run AND provider; legacy run-only key removed | model scoped by run; Azure endpoint/version widgets scoped by run and passed only for Azure | Existing `test_comparison_provider_defaults_switches_and_secret_free_exports` plus `test_render_comparison_llm_panel_passes_azure_provider_config` and `test_comparison_panel_ignores_stale_azure_fields_for_openai`. Source #2366 owns credential behavior. Non-Azure stale Azure widget values are ignored. |
-| `dashboard/pages/3_Scenario_Wizard.py:_build_config_chat_llm_invoke` | provider selector; `_CONFIG_CHAT_API_KEY_KEY` is one unscoped key | common model override; shared resolver environment options | Exact helper probe confirms an existing typed synthetic OpenAI key is reused after switching to Anthropic. See witness JSON and reproduction below. This is an unresolved instance already in #2365's Config Chat scope; no duplicate issue or bundled fix. Full rendered-page transitions and remote invocation remain UNKNOWN. |
+| `dashboard/pages/3_Scenario_Wizard.py:_build_config_chat_llm_invoke` | provider selector via `_render_config_chat_sidebar` / `render_llm_settings_expander` (`wizard_config_chat` prefix); typed/saved key scoped as `f"{_CONFIG_CHAT_API_KEY_KEY}::{provider}"`; legacy unscoped `_CONFIG_CHAT_API_KEY_KEY` popped before read | shared model override (`wizard_config_chat_model`); Azure endpoint/API version widgets passed only for `azure_openai`; otherwise shared resolver environment options | **Resolved** ([#2559](https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2559), [#2564](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564)). Executable witness: `tests/test_wizard_config_chat_flow.py` (`test_audit_reproduces_config_chat_unscoped_override_without_network`, `test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs`, `test_config_chat_wizard_session_keys_match_llm_settings_contract`; registered in `docs/reports/provider-settings-audit-witness.json`) covers helper legacy-unscoped discard, session-key contract, widget-driven provider switching, and secret-free preview/history/fleet/YAML outputs (offline AppTest). Live remote requests, endpoint compatibility across providers, malicious exception metadata, trace payloads, and browser operation remain **unverified** (aligned with `docs/llm-credential-isolation-audit.md`). |
 | `dashboard/components/llm_settings.py:resolve_llm_provider_config` | explicit key/name → explicit `PA_STREAMLIT_API_KEY` override → OpenAI or Anthropic provider-specific key | provider-specific packaging below | Executed resolver and real SDK constructor matrix, tracing-only refusal and repeated OpenAI/Anthropic/OpenAI switch test. |
 
 The global `PA_STREAMLIT_API_KEY` is an explicit shared override by the current
@@ -28,8 +31,9 @@ dashboard. It needs an explicit key/shared override plus endpoint and API
 version. Lack of automatic Azure fallback is intentional, not a missing-key
 compatibility PASS. Optional model strings and global endpoint overrides can
 still be inappropriate for a remote provider; local construction cannot decide
-that. The common Config Chat model state is observed statically, not proven
-compatible across remote providers.
+that. Config Chat keeps one shared model widget across provider switches; offline
+tests prove credential isolation per provider, not that a chosen model string is
+valid for every remote endpoint.
 
 ## Supported provider settings matrix
 
@@ -48,7 +52,8 @@ Tracing-only credentials refuse all three providers before construction and do
 not appear in errors. Resolver switching has no sticky provider key. Existing
 missing-endpoint/version tests retain safe Azure refusal evidence. Existing
 panel switch/export tests supply UI-boundary evidence for Explain/Compare;
-the constructor matrix alone is not represented as full UI coverage.
+the constructor matrix alone is not represented as full UI coverage; Config Chat
+UI/provider switching is covered by the Wizard flow tests named above.
 
 ## Known ownership and remaining work
 
@@ -59,59 +64,51 @@ the constructor matrix alone is not represented as full UI coverage.
   unsupported Anthropic organization payload and supported provider options.
   Current resolver strips Anthropic organization; real SDK matrix verifies it.
 - Prior credential audit [#2365](https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2365):
-  owns the already-declared Config Chat unscoped-key path, log/fleet/export
-  inventory and source-to-sink residuals. This audit supplies the exact helper
-  witness; it does not declare that broader audit complete or create a new owner.
+  owned the historical Config Chat unscoped-key path (pre-#2559). Provider-scoped
+  Config Chat settings are **resolved** in #2559/#2564; residual log/fleet/export
+  and exception-metadata boundaries stay in `docs/llm-credential-isolation-audit.md`.
 - This #2370 delivery adds the finite option/provider matrix and inventory
   freshness guard. No additional unowned instance was established. Additional
   discoveries require a scoped proposal/human decision before issue filing or
   production repairs, per the source acceptance boundary.
 
-## Reproduce the limited Config Chat witness
+## Config Chat isolation evidence
 
-`provider-settings-audit-witness.json` binds the file bytes, exact source head,
-function, selected providers and observed reuse. It executes the exact extracted
-helper, real settings resolver and a recording factory, with synthetic session
-state. It does not execute the top-level page, invoke the returned closure or
-assert that an abnormal page exit is a passing compatibility test.
+### Current disposition (2026-12-04, post-#2564)
 
-```python
-import ast
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Callable
-from unittest.mock import patch
-from dashboard.components import llm_settings as settings
+Provider-scoped typed/saved API keys (`wizard_config_chat_api_key::{provider}`), legacy unscoped `wizard_config_chat_api_key` discarded before read, Azure endpoint/API version widgets only for `azure_openai`, and widget-driven provider switching are **current** behavior per #2559/#2564. The inventory row above and the executable witness tests below describe this disposition only; they do not restate the pre-#2559 finding.
 
-path = Path("dashboard/pages/3_Scenario_Wizard.py")
-tree = ast.parse(path.read_text())
-fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-          and n.name == "_build_config_chat_llm_invoke")
-keys = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
-        if isinstance(n, ast.Assign) and len(n.targets) == 1
-        and isinstance(n.targets[0], ast.Name)
-        and n.targets[0].id in {"_CONFIG_CHAT_PROVIDER_KEY",
-            "_CONFIG_CHAT_MODEL_KEY", "_CONFIG_CHAT_API_KEY_KEY"}}
-state = {keys["_CONFIG_CHAT_PROVIDER_KEY"]: "openai",
-         keys["_CONFIG_CHAT_API_KEY_KEY"]: "audit-synthetic-override"}
-seen = []
-def factory(config):
-    seen.append(config)
-    return SimpleNamespace()
-ns = dict(keys, Callable=Callable, st=SimpleNamespace(session_state=state),
-          default_provider=settings.default_provider,
-          resolve_api_key_input=settings.resolve_api_key_input,
-          default_api_key=settings.default_api_key,
-          resolve_llm_provider_config=settings.resolve_llm_provider_config,
-          create_llm=factory)
-exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"), ns)
-with patch.object(settings, "read_secret", lambda name: None):
-    assert callable(ns[fn.name]()[0])
-    state[keys["_CONFIG_CHAT_PROVIDER_KEY"]] = "anthropic"
-    assert callable(ns[fn.name]()[0])
-assert [c.provider_name for c in seen] == ["openai", "anthropic"]
-assert seen[0].credentials["api_key"] == seen[1].credentials["api_key"]
-```
+### Historical observation (2026-10-19, pre-#2559)
+
+`docs/reports/provider-settings-audit-witness.json` captured the then-current helper
+at `e107093` and recorded `same_unscoped_override_reused: true` when a single
+unscoped `wizard_config_chat_api_key` session value was reused after switching
+from OpenAI to Anthropic. That disposition is **superseded**; it is retained only
+as a dated artifact, not as current behavior.
+
+### Current witness (executable tests)
+
+Provider-scoped typed/saved keys and legacy unscoped cleanup are exercised by:
+
+- `tests/test_wizard_config_chat_flow.py::test_audit_reproduces_config_chat_unscoped_override_without_network` — direct `_build_config_chat_llm_invoke` probes discard legacy unscoped keys, isolate provider-scoped credentials across OpenAI/Anthropic switches, use recording `create_llm`, and deny network via `socket_connect_guard`
+- `tests/test_wizard_config_chat_flow.py::test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs` — offline Wizard `AppTest` across OpenAI, Anthropic, and Azure widget paths with secret-free preview, history, fleet NDJSON, and YAML download outputs
+- `tests/test_wizard_config_chat_flow.py::test_config_chat_wizard_session_keys_match_llm_settings_contract` — asserts `wizard_config_chat_*` session keys match `render_llm_settings_expander` and that `_build_config_chat_llm_invoke` drops the legacy unscoped api key before read
+
+Focused command (record results in the PR):
+
+`pytest -q tests/test_wizard_config_chat_flow.py -m "not slow" --cov=dashboard.components.llm_settings --cov=dashboard.components.config_chat --cov-report=term-missing`
+
+### Remaining live endpoint behavior (unverified locally)
+
+Aligned with `docs/llm-credential-isolation-audit.md` (Config Chat row and
+invocation-error / tracing inventory rows). Local evidence does **not** verify:
+live remote model requests or successful remote responses; endpoint
+compatibility across provider accounts; malicious exception attributes;
+LangSmith/trace URL contents; third-party SDK logging; trace payloads; or
+browser operation. Those boundaries sit outside this offline matrix.
+Config Chat does not prove that a shared model override or resolver environment
+endpoint is accepted by a live provider account. Residual boundaries match the
+#2365 disposition table and are not re-audited here.
 
 ## Validation and its limits
 

@@ -17,6 +17,57 @@ from pa_core.llm.config_patch import validate_patch_dict
 from pa_core.llm.config_patch_chain import ConfigPatchChainResult
 from pa_core.wizard_schema import AnalysisMode, get_default_config
 
+# Executable witness for provider-settings isolation audit (#2370 / issue #2570).
+# Supersedes the historical AST capture in docs/reports/provider-settings-audit-witness.json.
+_CONFIG_CHAT_WITNESS_MODULE = "tests/test_wizard_config_chat_flow.py"
+_CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS = (
+    "test_audit_reproduces_config_chat_unscoped_override_without_network",
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract",
+)
+# Phrases the isolation audit must attribute to each executable witness case.
+_CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS: dict[str, tuple[str, ...]] = {
+    "test_audit_reproduces_config_chat_unscoped_override_without_network": (
+        "legacy unscoped",
+        "provider-scoped",
+        "socket_connect_guard",
+        "recording `create_llm`",
+    ),
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs": (
+        "offline Wizard `AppTest`",
+        "OpenAI, Anthropic, and Azure",
+        "secret-free",
+        "fleet NDJSON",
+        "YAML download",
+    ),
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract": (
+        "wizard_config_chat_*",
+        "render_llm_settings_expander",
+        "legacy unscoped api key",
+    ),
+}
+_CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
+    "wizard_config_chat",
+    "::{provider}",
+    "legacy unscoped",
+    "Azure endpoint/API version widgets passed only for `azure_openai`",
+    "test_audit_reproduces_config_chat_unscoped_override_without_network",
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract",
+    "secret-free",
+    "widget-driven provider switching",
+)
+# Live-endpoint boundaries the isolation report must name outside executable witnesses.
+_CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS = (
+    "live remote model requests",
+    "endpoint compatibility across provider accounts",
+    "malicious exception attributes",
+    "LangSmith/trace URL contents",
+    "third-party SDK logging",
+    "trace payloads",
+    "browser operation",
+)
+
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
 _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enable Config Chat."
 # Pre-fix readback at e1ec34c8: configured credentials + missing optional deps still
@@ -155,6 +206,132 @@ def _assert_missing_extra_vs_configured_provider_contrast(
 def _mute_streamlit_ui(module: dict, monkeypatch) -> None:
     for name in ("success", "warning", "error", "caption", "markdown", "code", "info"):
         monkeypatch.setattr(module["st"], name, lambda *args, **kwargs: None)
+
+
+def test_config_chat_provider_isolation_witness_tests_registered() -> None:
+    """Isolation audit (#2370) cites these tests; keep names aligned with the report."""
+    current_module = sys.modules[__name__]
+    for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
+        assert hasattr(current_module, name), name
+        assert callable(getattr(current_module, name))
+
+
+def test_config_chat_provider_isolation_witness_artifact_aligned() -> None:
+    """Stale AST witness JSON must list the same executable cases as this module."""
+    witness_path = (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "reports"
+        / "provider-settings-audit-witness.json"
+    )
+    payload = json.loads(witness_path.read_text(encoding="utf-8"))
+    listed = payload.get("current_witness_tests", [])
+    expected = [
+        f"{_CONFIG_CHAT_WITNESS_MODULE}::{name}"
+        for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS
+    ]
+    assert listed == expected, (listed, expected)
+    assert payload.get("same_unscoped_override_reused") is True
+    assert "superseded_by" in payload
+
+
+def test_provider_settings_isolation_audit_documents_config_chat_witness() -> None:
+    """Acceptance lock: audit report cites witness tests, history, and endpoint caveats."""
+    repo_root = Path(__file__).resolve().parents[1]
+    audit_text = (
+        repo_root / "docs" / "reports" / "provider-settings-isolation-audit.md"
+    ).read_text(encoding="utf-8")
+    llm_audit_text = (repo_root / "docs" / "llm-credential-isolation-audit.md").read_text(
+        encoding="utf-8"
+    )
+
+    witness_section = audit_text.split("### Current witness (executable tests)", 1)[1].split(
+        "### Remaining live endpoint behavior", 1
+    )[0]
+    config_chat_row = next(
+        line
+        for line in audit_text.splitlines()
+        if "_build_config_chat_llm_invoke" in line and line.strip().startswith("|")
+    )
+    for marker in _CONFIG_CHAT_INVENTORY_ROW_MARKERS:
+        assert marker in config_chat_row, marker
+
+    for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
+        assert name in audit_text, name
+        bullet = next(
+            line
+            for line in witness_section.splitlines()
+            if name in line and line.strip().startswith("-")
+        )
+        for marker in _CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS[name]:
+            assert marker in bullet, (name, marker, bullet)
+
+    assert "_build_config_chat_llm_invoke" in audit_text
+    assert "::{provider}" in audit_text
+    assert "Historical observation (2026-10-19" in audit_text
+    assert "Current disposition (2026-12-04" in audit_text
+    assert "Original #2370 inventory baseline" in audit_text
+    assert "Current witness (executable tests)" in audit_text
+
+    evidence_block = audit_text.split("## Config Chat isolation evidence", 1)[1]
+    pre_historical = evidence_block.split("### Historical observation", 1)[0]
+    assert "same_unscoped_override_reused" not in pre_historical
+    historical_only = evidence_block.split("### Historical observation", 1)[1].split(
+        "### Current witness (executable tests)", 1
+    )[0]
+    assert "same_unscoped_override_reused" in historical_only
+    assert "superseded" in historical_only.lower()
+    assert "### Remaining live endpoint behavior (unverified locally)" in audit_text
+    assert "docs/llm-credential-isolation-audit.md" in audit_text
+    assert "provider-settings-audit-witness.json" in audit_text
+
+    live_endpoint_section = audit_text.split(
+        "### Remaining live endpoint behavior (unverified locally)", 1
+    )[1].split("## Validation and its limits", 1)[0]
+    normalized_live_endpoint = " ".join(live_endpoint_section.split())
+    for phrase in _CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS:
+        assert phrase in normalized_live_endpoint, phrase
+    assert "Live remote" in config_chat_row
+    assert "unverified" in config_chat_row.lower()
+
+    assert "Remaining live endpoint behavior" in llm_audit_text
+    assert "provider-settings-isolation-audit.md" in llm_audit_text
+
+
+_CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"
+
+
+def test_config_chat_wizard_session_keys_match_llm_settings_contract() -> None:
+    """Cross-check provider-settings-isolation-audit.md against the wizard invoke path."""
+    module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+    prefix = _CONFIG_CHAT_LLM_SETTINGS_PREFIX
+
+    assert module["_CONFIG_CHAT_PROVIDER_KEY"] == f"{prefix}_provider"
+    assert module["_CONFIG_CHAT_MODEL_KEY"] == f"{prefix}_model"
+    assert module["_CONFIG_CHAT_API_KEY_KEY"] == f"{prefix}_api_key"
+    assert module["_CONFIG_CHAT_BASE_URL_KEY"] == f"{prefix}_base_url"
+    assert module["_CONFIG_CHAT_API_VERSION_KEY"] == f"{prefix}_api_version"
+
+    provider = "anthropic"
+    scoped_api_key = f"{module['_CONFIG_CHAT_API_KEY_KEY']}::{provider}"
+    assert scoped_api_key == f"{prefix}_api_key::{provider}"
+
+    saved_api_key = f"{scoped_api_key}::saved"
+    assert saved_api_key == f"{prefix}_api_key::{provider}::saved"
+
+    st.session_state.clear()
+    try:
+        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "legacy-unscoped"
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
+
+        invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
+
+        assert module["_CONFIG_CHAT_API_KEY_KEY"] not in st.session_state
+        assert invoke is None
+        assert resolved_provider == provider
+        assert reason == "missing_key"
+    finally:
+        st.session_state.clear()
 
 
 def test_preview_generates_diff_without_mutating_live_config(monkeypatch) -> None:
