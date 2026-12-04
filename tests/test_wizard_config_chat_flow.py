@@ -57,6 +57,16 @@ _CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
     "secret-free",
     "widget-driven provider switching",
 )
+# Live-endpoint boundaries the isolation report must name outside executable witnesses.
+_CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS = (
+    "live remote model requests",
+    "endpoint compatibility across provider accounts",
+    "malicious exception attributes",
+    "LangSmith/trace URL contents",
+    "third-party SDK logging",
+    "trace payloads",
+    "browser operation",
+)
 
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
 _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enable Config Chat."
@@ -275,16 +285,17 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
     assert "docs/llm-credential-isolation-audit.md" in audit_text
     assert "provider-settings-audit-witness.json" in audit_text
 
-    normalized_audit = " ".join(audit_text.split())
-    for phrase in (
-        "malicious exception attributes",
-        "LangSmith/trace URL contents",
-        "third-party SDK logging",
-        "browser operation",
-    ):
-        assert phrase in normalized_audit, phrase
+    live_endpoint_section = audit_text.split(
+        "### Remaining live endpoint behavior (unverified locally)", 1
+    )[1].split("## Validation and its limits", 1)[0]
+    normalized_live_endpoint = " ".join(live_endpoint_section.split())
+    for phrase in _CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS:
+        assert phrase in normalized_live_endpoint, phrase
+    assert "Live remote" in config_chat_row
+    assert "unverified" in config_chat_row.lower()
 
     assert "Remaining live endpoint behavior" in llm_audit_text
+    assert "provider-settings-isolation-audit.md" in llm_audit_text
 
 
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"

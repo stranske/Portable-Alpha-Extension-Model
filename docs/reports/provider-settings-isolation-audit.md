@@ -101,9 +101,11 @@ Focused command (record results in the PR):
 ### Remaining live endpoint behavior (unverified locally)
 
 Aligned with `docs/llm-credential-isolation-audit.md` (Config Chat row and
-invocation-error / tracing inventory rows): successful remote model responses,
-malicious exception attributes, LangSmith/trace URL contents, third-party SDK
-logging, trace payloads, and browser operation are outside this offline matrix.
+invocation-error / tracing inventory rows). Local evidence does **not** verify:
+live remote model requests or successful remote responses; endpoint
+compatibility across provider accounts; malicious exception attributes;
+LangSmith/trace URL contents; third-party SDK logging; trace payloads; or
+browser operation. Those boundaries sit outside this offline matrix.
 Config Chat does not prove that a shared model override or resolver environment
 endpoint is accepted by a live provider account. Residual boundaries match the
 #2365 disposition table and are not re-audited here.
