@@ -91,8 +91,11 @@ jobs:
           set -euo pipefail
           python -m pip install "uv==${UV_VERSION}"
           uv python install 3.12.15
-          FIXTURE_PYTHON=$(uv python find 3.12.15)
+          VENV_DIR="/tmp/issue2360-venv-${{ matrix.revision.label }}"
+          uv venv "$VENV_DIR" --python 3.12.15
+          FIXTURE_PYTHON="$VENV_DIR/bin/python"
           echo "FIXTURE_PYTHON=$FIXTURE_PYTHON" >> "$GITHUB_ENV"
+          echo "FIXTURE_BIN=$VENV_DIR/bin" >> "$GITHUB_ENV"
           echo "Provisioned fixture Python: $FIXTURE_PYTHON"
 
       - name: Verify interpreter versions
@@ -126,14 +129,14 @@ jobs:
             "pytest==${PYTEST_VERSION}" "pytest-cov==${PYTEST_COV_VERSION}"
             "coverage==${COVERAGE_VERSION}" "pytest-xdist==${PYTEST_XDIST_VERSION}"
             -r "$GITHUB_WORKSPACE/$OVERRIDES")
-          printf '%q ' uv pip install --python "$FIXTURE_PYTHON" --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
-          uv pip install --python "$FIXTURE_PYTHON" --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
+          printf '%q ' uv pip install --python "$FIXTURE_PYTHON" "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
+          uv pip install --python "$FIXTURE_PYTHON" "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
 
       - name: Record and verify actual environment
         working-directory: ${{ env.CHECKOUT }}
         run: |
           set -euo pipefail
-          uv pip freeze --python "$FIXTURE_PYTHON" --system > "$RECEIPTS/environment-freeze.txt"
+          uv pip freeze --python "$FIXTURE_PYTHON" > "$RECEIPTS/environment-freeze.txt"
           {
             echo "Workflow Python:"
             python -VV
@@ -184,6 +187,7 @@ jobs:
           PYTHONPATH: ${{ env.CHECKOUT }}
         run: |
           set -uo pipefail
+          export PATH="$FIXTURE_BIN:$PATH"
           args=(tests/ -m "not live_llm" --junitxml=pytest-junit.xml --cov --cov-config=pyproject.toml
             --cov-branch --cov-report=json:coverage.json --cov-report=term-missing -n auto --dist=loadgroup)
           printf '%q ' "$FIXTURE_PYTHON" -m pytest "${args[@]}" > "$RECEIPTS/command.txt"
