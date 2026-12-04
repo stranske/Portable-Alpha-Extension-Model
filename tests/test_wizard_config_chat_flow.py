@@ -301,8 +301,9 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"
 
 
-def test_config_chat_wizard_session_keys_match_llm_settings_contract() -> None:
+def test_config_chat_wizard_session_keys_match_llm_settings_contract(monkeypatch) -> None:
     """Cross-check provider-settings-isolation-audit.md against the wizard invoke path."""
+    monkeypatch.setattr(llm_settings, "read_secret", lambda name: None)
     module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
     prefix = _CONFIG_CHAT_LLM_SETTINGS_PREFIX
 
