@@ -193,6 +193,39 @@ def test_config_chat_provider_isolation_witness_artifact_aligned() -> None:
     assert "superseded_by" in payload
 
 
+def test_provider_settings_isolation_audit_documents_config_chat_witness() -> None:
+    """Acceptance lock: audit report cites witness tests, history, and endpoint caveats."""
+    repo_root = Path(__file__).resolve().parents[1]
+    audit_text = (
+        repo_root / "docs" / "reports" / "provider-settings-isolation-audit.md"
+    ).read_text(encoding="utf-8")
+    llm_audit_text = (repo_root / "docs" / "llm-credential-isolation-audit.md").read_text(
+        encoding="utf-8"
+    )
+
+    for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
+        assert name in audit_text, name
+
+    assert "_build_config_chat_llm_invoke" in audit_text
+    assert "::{provider}" in audit_text
+    assert "Historical observation (2026-10-19" in audit_text
+    assert "Current witness (executable tests)" in audit_text
+    assert "### Remaining live endpoint behavior (unverified locally)" in audit_text
+    assert "docs/llm-credential-isolation-audit.md" in audit_text
+    assert "provider-settings-audit-witness.json" in audit_text
+
+    normalized_audit = " ".join(audit_text.split())
+    for phrase in (
+        "malicious exception attributes",
+        "LangSmith/trace URL contents",
+        "third-party SDK logging",
+        "browser operation",
+    ):
+        assert phrase in normalized_audit, phrase
+
+    assert "Remaining live endpoint behavior" in llm_audit_text
+
+
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"
 
 
