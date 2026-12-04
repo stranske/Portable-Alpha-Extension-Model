@@ -25,6 +25,38 @@ _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS = (
     "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
     "test_config_chat_wizard_session_keys_match_llm_settings_contract",
 )
+# Phrases the isolation audit must attribute to each executable witness case.
+_CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS: dict[str, tuple[str, ...]] = {
+    "test_audit_reproduces_config_chat_unscoped_override_without_network": (
+        "legacy unscoped",
+        "provider-scoped",
+        "socket_connect_guard",
+        "recording `create_llm`",
+    ),
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs": (
+        "offline Wizard `AppTest`",
+        "OpenAI, Anthropic, and Azure",
+        "secret-free",
+        "fleet NDJSON",
+        "YAML download",
+    ),
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract": (
+        "wizard_config_chat_*",
+        "render_llm_settings_expander",
+        "legacy unscoped api key",
+    ),
+}
+_CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
+    "wizard_config_chat",
+    "::{provider}",
+    "legacy unscoped",
+    "Azure endpoint/API version widgets passed only for `azure_openai`",
+    "test_audit_reproduces_config_chat_unscoped_override_without_network",
+    "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract",
+    "secret-free",
+    "widget-driven provider switching",
+)
 
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
 _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enable Config Chat."
@@ -203,8 +235,26 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
         encoding="utf-8"
     )
 
+    witness_section = audit_text.split("### Current witness (executable tests)", 1)[1].split(
+        "### Remaining live endpoint behavior", 1
+    )[0]
+    config_chat_row = next(
+        line
+        for line in audit_text.splitlines()
+        if "_build_config_chat_llm_invoke" in line and line.strip().startswith("|")
+    )
+    for marker in _CONFIG_CHAT_INVENTORY_ROW_MARKERS:
+        assert marker in config_chat_row, marker
+
     for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
         assert name in audit_text, name
+        bullet = next(
+            line
+            for line in witness_section.splitlines()
+            if name in line and line.strip().startswith("-")
+        )
+        for marker in _CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS[name]:
+            assert marker in bullet, (name, marker, bullet)
 
     assert "_build_config_chat_llm_invoke" in audit_text
     assert "::{provider}" in audit_text
