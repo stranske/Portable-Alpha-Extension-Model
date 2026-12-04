@@ -19,9 +19,11 @@ from pa_core.wizard_schema import AnalysisMode, get_default_config
 
 # Executable witness for provider-settings isolation audit (#2370 / issue #2570).
 # Supersedes the historical AST capture in docs/reports/provider-settings-audit-witness.json.
+_CONFIG_CHAT_WITNESS_MODULE = "tests/test_wizard_config_chat_flow.py"
 _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS = (
     "test_audit_reproduces_config_chat_unscoped_override_without_network",
     "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+    "test_config_chat_wizard_session_keys_match_llm_settings_contract",
 )
 
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
@@ -170,6 +172,25 @@ def test_config_chat_provider_isolation_witness_tests_registered() -> None:
     for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
         assert hasattr(current_module, name), name
         assert callable(getattr(current_module, name))
+
+
+def test_config_chat_provider_isolation_witness_artifact_aligned() -> None:
+    """Stale AST witness JSON must list the same executable cases as this module."""
+    witness_path = (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "reports"
+        / "provider-settings-audit-witness.json"
+    )
+    payload = json.loads(witness_path.read_text(encoding="utf-8"))
+    listed = payload.get("current_witness_tests", [])
+    expected = [
+        f"{_CONFIG_CHAT_WITNESS_MODULE}::{name}"
+        for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS
+    ]
+    assert listed == expected, (listed, expected)
+    assert payload.get("same_unscoped_override_reused") is True
+    assert "superseded_by" in payload
 
 
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"

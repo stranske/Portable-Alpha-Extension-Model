@@ -17,7 +17,8 @@
   ],
   "current_witness_tests": [
     "tests/test_wizard_config_chat_flow.py::test_audit_reproduces_config_chat_unscoped_override_without_network",
-    "tests/test_wizard_config_chat_flow.py::test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs"
+    "tests/test_wizard_config_chat_flow.py::test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
+    "tests/test_wizard_config_chat_flow.py::test_config_chat_wizard_session_keys_match_llm_settings_contract"
   ],
   "client_factories_called": 2,
   "network_or_model_requests": 0,
