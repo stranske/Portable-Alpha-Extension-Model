@@ -87,10 +87,11 @@ Provider-scoped typed/saved keys and legacy unscoped cleanup are exercised by:
 
 - `tests/test_wizard_config_chat_flow.py::test_audit_reproduces_config_chat_unscoped_override_without_network` — direct helper probes with synthetic session state, recording `create_llm`, and `socket_connect_guard`
 - `tests/test_wizard_config_chat_flow.py::test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs` — offline Wizard `AppTest` across OpenAI, Anthropic, and Azure widget paths with secret-free preview, history, fleet NDJSON, and YAML download outputs
+- `tests/test_wizard_config_chat_flow.py::test_config_chat_wizard_session_keys_match_llm_settings_contract` — asserts `wizard_config_chat_*` session keys match `render_llm_settings_expander` and that `_build_config_chat_llm_invoke` drops the legacy unscoped api key before read
 
 Focused command (record results in the PR):
 
-`pytest -q tests/test_wizard_config_chat_flow.py -m "not slow"`
+`pytest -q tests/test_wizard_config_chat_flow.py -m "not slow" --cov=dashboard.components.llm_settings --cov=dashboard.components.config_chat --cov-report=term-missing`
 
 ### Remaining live endpoint behavior (unverified locally)
 

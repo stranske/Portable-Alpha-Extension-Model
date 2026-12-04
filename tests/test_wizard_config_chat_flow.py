@@ -172,6 +172,42 @@ def test_config_chat_provider_isolation_witness_tests_registered() -> None:
         assert callable(getattr(current_module, name))
 
 
+_CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"
+
+
+def test_config_chat_wizard_session_keys_match_llm_settings_contract() -> None:
+    """Cross-check provider-settings-isolation-audit.md against the wizard invoke path."""
+    module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+    prefix = _CONFIG_CHAT_LLM_SETTINGS_PREFIX
+
+    assert module["_CONFIG_CHAT_PROVIDER_KEY"] == f"{prefix}_provider"
+    assert module["_CONFIG_CHAT_MODEL_KEY"] == f"{prefix}_model"
+    assert module["_CONFIG_CHAT_API_KEY_KEY"] == f"{prefix}_api_key"
+    assert module["_CONFIG_CHAT_BASE_URL_KEY"] == f"{prefix}_base_url"
+    assert module["_CONFIG_CHAT_API_VERSION_KEY"] == f"{prefix}_api_version"
+
+    provider = "anthropic"
+    scoped_api_key = f"{module['_CONFIG_CHAT_API_KEY_KEY']}::{provider}"
+    assert scoped_api_key == f"{prefix}_api_key::{provider}"
+
+    saved_api_key = f"{scoped_api_key}::saved"
+    assert saved_api_key == f"{prefix}_api_key::{provider}::saved"
+
+    st.session_state.clear()
+    try:
+        st.session_state[module["_CONFIG_CHAT_API_KEY_KEY"]] = "legacy-unscoped"
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
+
+        invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
+
+        assert module["_CONFIG_CHAT_API_KEY_KEY"] not in st.session_state
+        assert invoke is None
+        assert resolved_provider == provider
+        assert reason == "missing_key"
+    finally:
+        st.session_state.clear()
+
+
 def test_preview_generates_diff_without_mutating_live_config(monkeypatch) -> None:
     st.session_state.clear()
     try:
