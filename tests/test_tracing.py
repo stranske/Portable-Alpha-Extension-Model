@@ -7,7 +7,6 @@ import importlib
 
 import pytest
 
-
 LIVE_TRACE_LANGSMITH_VERSION = "0.16.2"
 
 
