@@ -44,6 +44,8 @@ _CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS: dict[str, tuple[str, ...]] = {
         "wizard_config_chat_*",
         "render_llm_settings_expander",
         "legacy unscoped api key",
+        "typed/saved",
+        "::saved",
     ),
 }
 _CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
@@ -301,9 +303,14 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"
 
 
-def test_config_chat_wizard_session_keys_match_llm_settings_contract(monkeypatch) -> None:
+def test_config_chat_wizard_session_keys_match_llm_settings_contract(
+    monkeypatch, socket_connect_guard
+) -> None:
     """Cross-check provider-settings-isolation-audit.md against the wizard invoke path."""
     monkeypatch.setattr(llm_settings, "read_secret", lambda name: None)
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=object)
+    )
     module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
     prefix = _CONFIG_CHAT_LLM_SETTINGS_PREFIX
 
@@ -331,6 +338,27 @@ def test_config_chat_wizard_session_keys_match_llm_settings_contract(monkeypatch
         assert invoke is None
         assert resolved_provider == provider
         assert reason == "missing_key"
+
+        # Saved overrides live on `::{provider}::saved` (render_llm_settings_expander contract).
+        # _build_config_chat_llm_invoke reads only the provider-scoped typed slot.
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
+        st.session_state[saved_api_key] = "synthetic-saved-anthropic"
+        invoke_saved_only, _, _, reason_saved_only = module["_build_config_chat_llm_invoke"]()
+        assert invoke_saved_only is None
+        assert reason_saved_only == "missing_key"
+
+        captured: list[Any] = []
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = lambda config: (
+            captured.append(config)
+        )
+        st.session_state[scoped_api_key] = st.session_state[saved_api_key]
+        invoke_typed, resolved_provider, _, reason_typed = module["_build_config_chat_llm_invoke"]()
+        assert invoke_typed is not None
+        assert resolved_provider == provider
+        assert reason_typed is None
+        assert [c.provider_name for c in captured] == [provider]
+        assert [c.credentials["api_key"] for c in captured] == ["synthetic-saved-anthropic"]
+        assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()
 
