@@ -64,10 +64,25 @@ _CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS = (
     "live remote model requests",
     "endpoint compatibility across provider accounts",
     "malicious exception attributes",
+    "successful model echoes",
     "LangSmith/trace URL contents",
     "third-party SDK logging",
     "trace payloads",
+    "fleet-record failure paths",
+    "proposal B",
     "browser operation",
+)
+_CONFIG_CHAT_LIVE_ENDPOINT_2564_VERIFIED_MARKERS = (
+    "Verified offline only",
+    "#2564",
+    "socket_connect_guard",
+    "secret-free preview/history/fleet NDJSON/YAML",
+)
+_CONFIG_CHAT_LLM_AUDIT_INVENTORY_ROW_MARKERS = (
+    "Config Chat invocation error",
+    "FleetContext",
+    "LANGSMITH_API_KEY",
+    "provider-settings-isolation-audit.md",
 )
 
 _CONFIG_CHAT_INSTRUCTION = "increase simulations to 5000"
@@ -293,11 +308,16 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
     normalized_live_endpoint = " ".join(live_endpoint_section.split())
     for phrase in _CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS:
         assert phrase in normalized_live_endpoint, phrase
+    for phrase in _CONFIG_CHAT_LIVE_ENDPOINT_2564_VERIFIED_MARKERS:
+        assert phrase in normalized_live_endpoint, phrase
+    assert "mutually authoritative" in normalized_live_endpoint
     assert "Live remote" in config_chat_row
     assert "unverified" in config_chat_row.lower()
 
     assert "Remaining live endpoint behavior" in llm_audit_text
     assert "provider-settings-isolation-audit.md" in llm_audit_text
+    for phrase in _CONFIG_CHAT_LLM_AUDIT_INVENTORY_ROW_MARKERS:
+        assert phrase in llm_audit_text, phrase
 
 
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"

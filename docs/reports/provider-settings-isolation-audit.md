@@ -100,15 +100,29 @@ Focused command (record results in the PR):
 
 ### Remaining live endpoint behavior (unverified locally)
 
-Aligned with `docs/llm-credential-isolation-audit.md` (Config Chat row and
-invocation-error / tracing inventory rows). Local evidence does **not** verify:
-live remote model requests or successful remote responses; endpoint
-compatibility across provider accounts; malicious exception attributes;
-LangSmith/trace URL contents; third-party SDK logging; trace payloads; or
-browser operation. Those boundaries sit outside this offline matrix.
-Config Chat does not prove that a shared model override or resolver environment
-endpoint is accepted by a live provider account. Residual boundaries match the
-#2365 disposition table and are not re-audited here.
+Cross-reference `docs/llm-credential-isolation-audit.md` inventory rows for
+Config Chat invocation error → heuristic fallback and patch metadata;
+provider/model metadata → FleetContext → record file (proposal B telemetry
+boundary); and LANGSMITH_API_KEY → tracing context/SDK → remote trace reference.
+Those rows and this section are mutually authoritative for residual boundaries.
+
+**Verified offline only** ([#2564](https://github.com/stranske/Portable-Alpha-Extension-Model/pull/2564),
+witness tests in [Current witness](#current-witness-executable-tests)): provider-scoped
+typed/saved keys, legacy unscoped discard, widget-driven OpenAI/Anthropic/Azure
+switching, recording `create_llm` construction under `socket_connect_guard`, and
+secret-free preview/history/fleet NDJSON/YAML download outputs. That evidence is
+not live endpoint acceptance.
+
+Local evidence does **not** verify: live remote model requests or successful
+remote responses; endpoint compatibility across provider accounts; malicious
+exception attributes or successful model echoes in fallback paths;
+LangSmith/trace URL contents; third-party SDK logging or request interception;
+trace payloads or remote retention; fleet-record failure paths with
+`exc_info=True` (proposal B); or browser operation. Those boundaries sit outside
+this offline matrix. Config Chat does not prove that a shared model override or
+resolver environment endpoint is accepted by a live provider account. Residual
+boundaries match the named `#2365` inventory dispositions in
+`docs/llm-credential-isolation-audit.md` and are not re-audited here.
 
 ## Validation and its limits
 
