@@ -65,12 +65,15 @@ _CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
     "::{provider}",
     "::{provider}::saved",
     "legacy unscoped",
+    "legacy-unscoped discard",
+    "session-key contract",
     "Azure endpoint/API version widgets passed only for `azure_openai`",
     "test_audit_reproduces_config_chat_unscoped_override_without_network",
     "test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs",
     "test_config_chat_wizard_session_keys_match_llm_settings_contract",
     "secret-free",
     "widget-driven provider switching",
+    "preview/history/fleet/YAML",
 )
 # Live-endpoint boundaries the isolation report must name outside executable witnesses.
 _CONFIG_CHAT_LIVE_ENDPOINT_UNVERIFIED_MARKERS = (
