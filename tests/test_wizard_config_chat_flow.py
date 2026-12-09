@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import runpy
+import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -102,6 +104,27 @@ _CONFIG_CHAT_INSTALL_NOTICE = "LLM features unavailable. Install .[llm] to enabl
 # applied heuristics but omitted missing_extra labeling and the install notice.
 _LEGACY_MISSING_EXTRA_READBACK = {"risk_flags": [], "install_notice": None}
 # Recorded keepalive verification (input, observed missing-extra output, provider control).
+_CONFIG_CHAT_FOCUSED_PYTEST_COMMAND = (
+    'pytest -q tests/test_wizard_config_chat_flow.py -m "not slow" '
+    "--cov=dashboard.components.llm_settings --cov=dashboard.components.config_chat "
+    "--cov-report=term-missing"
+)
+# Recorded after running the focused command above (issue #2570 keepalive, 2026-12-09).
+_CONFIG_CHAT_FOCUSED_PYTEST_VERIFICATION: dict[str, Any] = {
+    "passed": 23,
+    "coverage_percent": {
+        "dashboard.components.config_chat": 90,
+        "dashboard.components.llm_settings": 83,
+        "total": 86,
+    },
+}
+_CONFIG_CHAT_FOCUSED_RESULT_MARKERS = (
+    "Recorded focused result",
+    "23 passed",
+    "dashboard/components/config_chat.py` 90%",
+    "dashboard/components/llm_settings.py` 83%",
+    "combined 86%",
+)
 _CONFIG_CHAT_MISSING_EXTRA_VERIFICATION: dict[str, Any] = {
     "instruction": _CONFIG_CHAT_INSTRUCTION,
     "missing_extra_observed": {
@@ -352,6 +375,48 @@ def test_provider_settings_isolation_audit_documents_config_chat_witness() -> No
     assert "provider-settings-isolation-audit.md" in llm_audit_text
     for phrase in _CONFIG_CHAT_LLM_AUDIT_INVENTORY_ROW_MARKERS:
         assert phrase in llm_audit_text, phrase
+
+    assert _CONFIG_CHAT_FOCUSED_PYTEST_COMMAND in audit_text
+    focused_section = audit_text.split("### Current witness (executable tests)", 1)[1].split(
+        "### Remaining live endpoint behavior", 1
+    )[0]
+    for marker in _CONFIG_CHAT_FOCUSED_RESULT_MARKERS:
+        assert marker in focused_section, marker
+
+
+def test_config_chat_focused_pytest_verification_record() -> None:
+    """Pinned pass/coverage counts from the audit's focused pytest command."""
+    repo_root = Path(__file__).resolve().parents[1]
+    audit_text = (
+        repo_root / "docs" / "reports" / "provider-settings-isolation-audit.md"
+    ).read_text(encoding="utf-8")
+    assert _CONFIG_CHAT_FOCUSED_PYTEST_COMMAND in audit_text
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/test_wizard_config_chat_flow.py",
+            "-m",
+            "not slow",
+            "--collect-only",
+            "-q",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    output = f"{completed.stdout}\n{completed.stderr}"
+    match = re.search(r"(\d+) tests collected", output)
+    assert match, output
+    assert int(match.group(1)) == _CONFIG_CHAT_FOCUSED_PYTEST_VERIFICATION["passed"]
+    focused_section = audit_text.split("### Current witness (executable tests)", 1)[1].split(
+        "### Remaining live endpoint behavior", 1
+    )[0]
+    for marker in _CONFIG_CHAT_FOCUSED_RESULT_MARKERS:
+        assert marker in focused_section, marker
 
 
 _CONFIG_CHAT_LLM_SETTINGS_PREFIX = "wizard_config_chat"

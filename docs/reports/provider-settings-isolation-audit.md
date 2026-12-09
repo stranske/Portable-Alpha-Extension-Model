@@ -98,6 +98,8 @@ Focused command (record results in the PR):
 
 `pytest -q tests/test_wizard_config_chat_flow.py -m "not slow" --cov=dashboard.components.llm_settings --cov=dashboard.components.config_chat --cov-report=term-missing`
 
+**Recorded focused result (2026-12-09, `cursor/issue-2570`):** 23 passed (`-m "not slow"`); coverage `dashboard/components/config_chat.py` 90%, `dashboard/components/llm_settings.py` 83%, combined 86%. Deliberate-break checks for Config Chat isolation remain in `test_config_chat_missing_extra_same_fixture_deliberate_break_readback` and the Preview payload-key regression noted on `test_config_chat_real_page_preview_apply_revert`.
+
 ### Remaining live endpoint behavior (unverified locally)
 
 Cross-reference `docs/llm-credential-isolation-audit.md` inventory rows for
