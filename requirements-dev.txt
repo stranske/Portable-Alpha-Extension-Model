@@ -17,7 +17,7 @@ python-pptx        # PPTX helper for board packs
 xlsxwriter         # already implied in reporting/
 
 # Development dependencies
-black==26.10.1      # Code formatting
+black==26.12.0      # Code formatting
 pre-commit         # Git hooks
 pytest-cov==7.1.0  # Test coverage
 pytest-xdist==3.8.0  # Parallel testing
