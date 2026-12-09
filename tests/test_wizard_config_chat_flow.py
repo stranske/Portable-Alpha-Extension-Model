@@ -48,9 +48,20 @@ _CONFIG_CHAT_WITNESS_BEHAVIOR_MARKERS: dict[str, tuple[str, ...]] = {
         "::saved",
     ),
 }
+_CONFIG_CHAT_WIZARD_INVOKE_SOURCE_MARKERS = (
+    "def _build_config_chat_llm_invoke",
+    "st.session_state.pop(_CONFIG_CHAT_API_KEY_KEY, None)",
+    'api_key_key = f"{_CONFIG_CHAT_API_KEY_KEY}::{provider}"',
+    'if provider == "azure_openai":',
+    "_CONFIG_CHAT_BASE_URL_KEY",
+    "_CONFIG_CHAT_API_VERSION_KEY",
+    'key_prefix="wizard_config_chat"',
+    "include_azure_fields=True",
+)
 _CONFIG_CHAT_INVENTORY_ROW_MARKERS = (
     "wizard_config_chat",
     "::{provider}",
+    "::{provider}::saved",
     "legacy unscoped",
     "Azure endpoint/API version widgets passed only for `azure_openai`",
     "test_audit_reproduces_config_chat_unscoped_override_without_network",
@@ -231,6 +242,29 @@ def test_config_chat_provider_isolation_witness_tests_registered() -> None:
     for name in _CONFIG_CHAT_PROVIDER_ISOLATION_WITNESS_TESTS:
         assert hasattr(current_module, name), name
         assert callable(getattr(current_module, name))
+
+
+def test_config_chat_wizard_page_source_matches_isolation_audit_inventory() -> None:
+    """Cross-check Scenario Wizard source against the Config Chat inventory row."""
+    wizard_source = (
+        Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py"
+    ).read_text(encoding="utf-8")
+    for marker in _CONFIG_CHAT_WIZARD_INVOKE_SOURCE_MARKERS:
+        assert marker in wizard_source, marker
+
+    audit_text = (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "reports"
+        / "provider-settings-isolation-audit.md"
+    ).read_text(encoding="utf-8")
+    config_chat_row = next(
+        line
+        for line in audit_text.splitlines()
+        if "_build_config_chat_llm_invoke" in line and line.strip().startswith("|")
+    )
+    for marker in _CONFIG_CHAT_INVENTORY_ROW_MARKERS:
+        assert marker in config_chat_row, marker
 
 
 def test_config_chat_provider_isolation_witness_artifact_aligned() -> None:
