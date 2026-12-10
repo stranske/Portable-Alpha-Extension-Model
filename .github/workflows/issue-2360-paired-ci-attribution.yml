@@ -85,11 +85,42 @@ jobs:
           test "$actual_sha" = "${{ matrix.revision.sha }}" || { echo "SHA mismatch: $actual_sha"; exit 1; }
           test "$config_hash" = "$EXPECTED_CONFIG_HASH" || { echo "Config hash mismatch: $config_hash"; exit 1; }
 
-      - name: Install historical dependencies
+      - name: Provision fixture Python 3.12.15
         working-directory: ${{ env.CHECKOUT }}
         run: |
           set -euo pipefail
           python -m pip install "uv==${UV_VERSION}"
+          uv python install 3.12.15
+          VENV_DIR="/tmp/issue2360-venv-${{ matrix.revision.label }}"
+          uv venv "$VENV_DIR" --python 3.12.15
+          FIXTURE_PYTHON="$VENV_DIR/bin/python"
+          echo "FIXTURE_PYTHON=$FIXTURE_PYTHON" >> "$GITHUB_ENV"
+          echo "FIXTURE_BIN=$VENV_DIR/bin" >> "$GITHUB_ENV"
+          echo "Provisioned fixture Python: $FIXTURE_PYTHON"
+
+      - name: Verify interpreter versions
+        working-directory: ${{ env.CHECKOUT }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Workflow Python:"
+            python -VV
+            echo ""
+            echo "Fixture Python:"
+            "$FIXTURE_PYTHON" -VV
+          } > "$RECEIPTS/interpreter-versions.txt"
+          FIXTURE_VERSION=$("$FIXTURE_PYTHON" -VV 2>&1 | head -1)
+          expected="Python 3.12.15"
+          if [[ "$FIXTURE_VERSION" != *"$expected"* ]]; then
+            echo "ERROR: Fixture interpreter is not 3.12.15: $FIXTURE_VERSION"
+            exit 1
+          fi
+          echo "Fixture interpreter verified: $FIXTURE_VERSION"
+
+      - name: Install historical dependencies
+        working-directory: ${{ env.CHECKOUT }}
+        run: |
+          set -euo pipefail
           # Same mechanism as the historical reusable CI install step: lock file, editable
           # project with extras, and exact test-tool pins from the checkout's own env file.
           # shellcheck source=/dev/null
@@ -98,16 +129,19 @@ jobs:
             "pytest==${PYTEST_VERSION}" "pytest-cov==${PYTEST_COV_VERSION}"
             "coverage==${COVERAGE_VERSION}" "pytest-xdist==${PYTEST_XDIST_VERSION}"
             -r "$GITHUB_WORKSPACE/$OVERRIDES")
-          printf '%q ' uv pip install --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
-          uv pip install --system "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
+          printf '%q ' uv pip install --python "$FIXTURE_PYTHON" "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" > "$RECEIPTS/install-command.txt"
+          uv pip install --python "$FIXTURE_PYTHON" "${specs[@]}" --override "$GITHUB_WORKSPACE/$OVERRIDES" 2>&1 | tee "$RECEIPTS/install-output.txt"
 
       - name: Record and verify actual environment
         working-directory: ${{ env.CHECKOUT }}
         run: |
           set -euo pipefail
-          uv pip freeze --system > "$RECEIPTS/environment-freeze.txt"
+          uv pip freeze --python "$FIXTURE_PYTHON" > "$RECEIPTS/environment-freeze.txt"
           {
+            echo "Workflow Python:"
             python -VV
+            echo "Fixture Python:"
+            "$FIXTURE_PYTHON" -VV
             uv --version
             uname -srm
             echo "nproc $(nproc)"
@@ -153,12 +187,13 @@ jobs:
           PYTHONPATH: ${{ env.CHECKOUT }}
         run: |
           set -uo pipefail
+          export PATH="$FIXTURE_BIN:$PATH"
           args=(tests/ -m "not live_llm" --junitxml=pytest-junit.xml --cov --cov-config=pyproject.toml
             --cov-branch --cov-report=json:coverage.json --cov-report=term-missing -n auto --dist=loadgroup)
-          printf '%q ' pytest "${args[@]}" > "$RECEIPTS/command.txt"
+          printf '%q ' "$FIXTURE_PYTHON" -m pytest "${args[@]}" > "$RECEIPTS/command.txt"
           echo "Executing: $(cat "$RECEIPTS/command.txt")"
           date -u +%Y-%m-%dT%H:%M:%SZ > "$RECEIPTS/start-time.txt"
-          timeout --kill-after=60s 25m pytest "${args[@]}" > "$RECEIPTS/terminal-output.txt" 2>&1
+          timeout --kill-after=60s 25m "$FIXTURE_PYTHON" -m pytest "${args[@]}" > "$RECEIPTS/terminal-output.txt" 2>&1
           exit_code=$?
           cat "$RECEIPTS/terminal-output.txt"
           date -u +%Y-%m-%dT%H:%M:%SZ > "$RECEIPTS/end-time.txt"
