@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -13,8 +14,19 @@ from typing import Any, Mapping
 import pandas as pd
 import pytest
 
+from dashboard.components.llm_settings import resolve_llm_provider_config
 from pa_core.llm.compare_runs import _default_provider_api_key, compare_runs
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.config_patch_chain import (
+    CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+    CONFIG_CHAT_SMOKE_INSTRUCTION,
+    CONFIG_PATCH_LLM_MESSAGE_SPEC,
+    assert_exact_provider_config_chat_patch,
+    build_config_patch_prompt,
+    parse_chain_output,
+    run_config_patch_chain,
+    run_config_patch_provider_chain,
+)
+from pa_core.llm.provider import LLMProviderConfig, create_llm
 from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_results_details
 
 
@@ -177,3 +189,141 @@ def test_compare_runs_live(tmp_path: Path, live_llm_config: tuple[LLMProviderCon
     assert payload.status == "success"
     assert payload.error_category is None
     _assert_secret_absent(api_key, text, trace_url, asdict(payload))
+
+
+def _require_real_provider_clients() -> None:
+    missing = [
+        module
+        for module in ("langchain_openai", "langchain_anthropic")
+        if importlib.util.find_spec(module) is None
+    ]
+    if missing:
+        pytest.skip(
+            f"effective provider option matrix requires optional LLM extras: {', '.join(missing)}"
+        )
+
+
+def _nonempty_user_message_content(payload: dict[str, object]) -> str:
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    return ""
+
+
+def _offline_config_patch_payload(*, provider: str, prompt: str) -> dict[str, object]:
+    from langchain_core.prompts import ChatPromptTemplate
+
+    resolve_kwargs: dict[str, str] = {"provider": provider, "api_key": "sk-synthetic"}
+    if provider == "azure_openai":
+        resolve_kwargs["base_url"] = "https://portable-alpha.openai.azure.com"
+        resolve_kwargs["api_version"] = "2024-10-21"
+    client = create_llm(resolve_llm_provider_config(**resolve_kwargs))
+    messages = ChatPromptTemplate.from_messages(list(CONFIG_PATCH_LLM_MESSAGE_SPEC)).format_messages(
+        prompt=prompt
+    )
+    payload = client._get_request_payload(messages)
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_the_opt_in_smoke(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+) -> None:
+    """Offline controls reject weak edits; opt-in live smoke requires the exact provider patch."""
+    _require_real_provider_clients()
+    attempts, _blocked = socket_connect_guard
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
+
+    prompt = build_config_patch_prompt(
+        current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+        instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+    )
+    for provider in ("openai", "anthropic", "azure_openai"):
+        payload = _offline_config_patch_payload(provider=provider, prompt=prompt)
+        user_content = _nonempty_user_message_content(payload)
+        assert user_content.strip(), f"{provider} config-patch payload missing a user turn"
+        assert prompt in user_content
+
+    accepted = parse_chain_output(
+        {
+            "patch": {"set": {"n_simulations": 5000}},
+            "summary": "Increase simulation count to 5000.",
+            "risk_flags": [],
+        }
+    )
+    assert_exact_provider_config_chat_patch(accepted)
+
+    with pytest.raises(AssertionError, match="expected normalized patch set"):
+        assert_exact_provider_config_chat_patch(
+            parse_chain_output(
+                {
+                    "patch": {"set": {"n_simulations": 2500}},
+                    "summary": "Increase simulation count.",
+                    "risk_flags": [],
+                }
+            )
+        )
+
+    with pytest.raises(AssertionError, match="heuristic"):
+        assert_exact_provider_config_chat_patch(
+            parse_chain_output(
+                {
+                    "patch": {"set": {"n_simulations": 5000}},
+                    "summary": "Applied heuristic instruction parsing.",
+                    "risk_flags": [],
+                }
+            )
+        )
+
+    with pytest.raises(ValueError, match="non-empty mapping"):
+        run_config_patch_chain(
+            current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+            instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+            invoke_llm=lambda _prompt: "",
+        )
+
+    if os.environ.get("PA_LLM_LIVE") != "1":
+        assert attempts == []
+        return
+
+    provider_name = _provider_name()
+    api_key = _default_provider_api_key(provider_name)
+    if not api_key:
+        pytest.skip(f"missing provider key for PA_LLM_PROVIDER={provider_name!r}")
+
+    live_config = LLMProviderConfig(
+        provider_name=provider_name,
+        credentials=_provider_credentials(provider_name, api_key),
+        model_name=_provider_model(provider_name),
+    )
+    result = run_config_patch_provider_chain(
+        current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+        instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+        provider_config=live_config,
+    )
+    assert_exact_provider_config_chat_patch(result)
+    _assert_secret_absent(api_key, result.summary, result.trace_url, result.patch.set)
+
+
+@pytest.mark.slow
+@pytest.mark.live_llm
+def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> None:
+    config, api_key = live_llm_config
+
+    result = run_config_patch_provider_chain(
+        current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+        instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+        provider_config=config,
+    )
+
+    assert_exact_provider_config_chat_patch(result)
+    _assert_secret_absent(api_key, result.summary, result.trace_url, result.patch.set)

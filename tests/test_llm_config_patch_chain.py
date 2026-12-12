@@ -10,13 +10,58 @@ import pytest
 
 from pa_core.llm.config_patch import ConfigPatchValidationError
 from pa_core.llm.config_patch_chain import (
+    CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+    CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
+    CONFIG_CHAT_SMOKE_INSTRUCTION,
     _build_validation_error,
     _extract_trace_candidate,
     _split_trace_metadata,
+    assert_exact_provider_config_chat_patch,
     build_config_patch_prompt,
     parse_chain_output,
     run_config_patch_chain,
 )
+
+
+def test_offline_controls_reject_empty_wrong_and_heuristic_provider_edits() -> None:
+    accepted = parse_chain_output(
+        {
+            "patch": {"set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET)},
+            "summary": "Updated n_simulations.",
+            "risk_flags": [],
+        }
+    )
+    assert_exact_provider_config_chat_patch(accepted)
+
+    with pytest.raises(ValueError, match="non-empty mapping"):
+        parse_chain_output("")
+
+    wrong = parse_chain_output(
+        {
+            "patch": {"set": {"n_simulations": 4000}},
+            "summary": "Updated n_simulations.",
+            "risk_flags": [],
+        }
+    )
+    with pytest.raises(AssertionError, match="expected normalized patch set"):
+        assert_exact_provider_config_chat_patch(wrong)
+
+    heuristic = parse_chain_output(
+        {
+            "patch": {"set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET)},
+            "summary": "Applied heuristic instruction parsing.",
+            "risk_flags": ["heuristic_noop"],
+        }
+    )
+    with pytest.raises(AssertionError, match="heuristic"):
+        assert_exact_provider_config_chat_patch(heuristic)
+
+    with pytest.raises(ValueError, match="non-empty mapping"):
+        run_config_patch_chain(
+            current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+            instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+            invoke_llm=lambda _prompt: "",
+        )
 
 
 def test_build_prompt_validates_inputs_and_includes_custom_rules() -> None:

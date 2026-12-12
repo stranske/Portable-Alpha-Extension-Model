@@ -25,8 +25,28 @@ from pa_core.llm.langsmith_fleet import (
     hash_reference,
     record_fleet_event,
 )
+from pa_core.llm.provider import LLMProviderConfig
 
 logger = logging.getLogger(__name__)
+
+# Synthetic opt-in smoke fixture: minimal wizard snapshot and instruction.
+CONFIG_CHAT_SMOKE_CURRENT_CONFIG: dict[str, Any] = {"n_simulations": 1000}
+CONFIG_CHAT_SMOKE_INSTRUCTION = "increase simulations to 5000"
+CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET: dict[str, Any] = {"n_simulations": 5000}
+
+# Provider requests use a user/human turn so Anthropic payloads keep nonempty messages.
+CONFIG_PATCH_LLM_MESSAGE_SPEC: tuple[tuple[str, str], ...] = (("human", "{prompt}"),)
+
+_PROVIDER_EDIT_HEURISTIC_RISK_FLAGS: frozenset[str] = frozenset(
+    {
+        "heuristic_noop",
+        "heuristic_inferred_breach_target",
+        "llm_fallback_heuristic",
+        "missing_extra",
+        "missing_key",
+        "llm_unavailable",
+    }
+)
 
 _langsmith_tracing_context: Callable[..., Any] | None
 _resolve_trace_reference: Callable[[Any], tuple[str | None, str | None]] | None
@@ -251,6 +271,65 @@ def run_config_patch_chain(
     return replace(result, trace_url=trace_url)
 
 
+def invoke_config_patch_llm(prompt: str, *, provider_config: LLMProviderConfig) -> str:
+    """Invoke the production config-patch LLM callable (no wizard heuristic wrapper)."""
+
+    from langchain_core.prompts import ChatPromptTemplate
+
+    from pa_core.llm.provider import create_llm
+
+    llm = create_llm(provider_config)
+    chain = ChatPromptTemplate.from_messages(list(CONFIG_PATCH_LLM_MESSAGE_SPEC)) | llm
+    response = chain.invoke({"prompt": prompt})
+    content = getattr(response, "content", None)
+    return str(content or response).strip()
+
+
+def run_config_patch_provider_chain(
+    *,
+    current_config: Mapping[str, Any],
+    instruction: str,
+    provider_config: LLMProviderConfig,
+) -> ConfigPatchChainResult:
+    """Run ``run_config_patch_chain`` through ``invoke_config_patch_llm``."""
+
+    return run_config_patch_chain(
+        current_config=current_config,
+        instruction=instruction,
+        invoke_llm=lambda prompt: invoke_config_patch_llm(prompt, provider_config=provider_config),
+        provider_name=provider_config.provider_name,
+        model_name=provider_config.model_name,
+    )
+
+
+def assert_exact_provider_config_chat_patch(
+    result: ConfigPatchChainResult,
+    *,
+    expected_patch_set: Mapping[str, Any] | None = None,
+) -> None:
+    """Fail unless the provider produced the exact normalized patch for the smoke edit."""
+
+    expected = dict(expected_patch_set or CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET)
+    if result.status != "accepted":
+        raise AssertionError(
+            f"expected accepted provider patch, got status={result.status!r} error={result.error!r}"
+        )
+    heuristic_flags = [flag for flag in result.risk_flags if flag in _PROVIDER_EDIT_HEURISTIC_RISK_FLAGS]
+    if heuristic_flags:
+        raise AssertionError(f"heuristic or fallback output is not a provider edit: {heuristic_flags!r}")
+    if "heuristic" in result.summary.lower():
+        raise AssertionError(f"heuristic summary is not a provider edit: {result.summary!r}")
+    if result.patch.set != expected:
+        raise AssertionError(
+            f"expected normalized patch set {expected!r}, got {dict(result.patch.set)!r}"
+        )
+    if result.patch.merge or result.patch.remove:
+        raise AssertionError(
+            "expected only patch.set for the smoke edit, "
+            f"got merge={dict(result.patch.merge)!r} remove={list(result.patch.remove)!r}"
+        )
+
+
 def _coerce_output_mapping(raw_output: str | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(raw_output, Mapping):
         return dict(raw_output)
@@ -388,8 +467,15 @@ def _extract_trace_candidate(candidate: Any) -> str | None:
 
 
 __all__ = [
+    "CONFIG_CHAT_SMOKE_CURRENT_CONFIG",
+    "CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET",
+    "CONFIG_CHAT_SMOKE_INSTRUCTION",
+    "CONFIG_PATCH_LLM_MESSAGE_SPEC",
     "ConfigPatchChainResult",
+    "assert_exact_provider_config_chat_patch",
     "build_config_patch_prompt",
+    "invoke_config_patch_llm",
     "parse_chain_output",
     "run_config_patch_chain",
+    "run_config_patch_provider_chain",
 ]
