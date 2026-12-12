@@ -77,6 +77,48 @@ def test_create_llm_empty_credential_treated_as_missing(socket_connect_guard):
     assert attempts == []
 
 
+@pytest.mark.parametrize(
+    ("model_name", "deployment_options", "expected_deployment"),
+    [
+        (None, {}, "gpt-4o-mini"),
+        ("gpt-5.4-mini", {}, "gpt-5.4-mini"),
+        (None, {"azure_deployment": "custom-mini"}, "custom-mini"),
+        (None, {"deployment_name": "custom-mini"}, "custom-mini"),
+    ],
+)
+def test_create_llm_routes_azure_chat_to_the_expected_deployment(
+    model_name, deployment_options, expected_deployment, socket_connect_guard
+):
+    pytest.importorskip("langchain_openai")
+    import httpx
+
+    paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        llm = create_llm(
+            LLMProviderConfig(
+                provider_name="azure_openai",
+                credentials={
+                    "api_key": "test-key",
+                    "azure_endpoint": "https://portable-alpha.openai.azure.com",
+                    "api_version": "2024-10-21",
+                },
+                model_name=model_name,
+                client_kwargs={"http_client": client, **deployment_options},
+            )
+        )
+        assert llm.invoke("hello").content == "ok"
+
+    assert paths == [f"/openai/deployments/{expected_deployment}/chat/completions"]
+    assert socket_connect_guard[0] == []
+
+
 def test_create_llm_anthropic_claude5_defaults(monkeypatch):
     """Default is Sonnet 5.5, and the always-thinking family gets an explicit max_tokens."""
     import sys

@@ -19,6 +19,9 @@ _DEFAULT_MODEL_NAMES: dict[str, str] = {
     "openai": "gpt-5.4-mini",
 }
 
+# Keep the existing Azure deployment alias for callers without an override.
+_DEFAULT_AZURE_DEPLOYMENT_NAME = "gpt-4o-mini"  # model-pin: not-a-pin
+
 
 ANTHROPIC_THINKING_MAX_TOKENS = 16000
 
@@ -92,12 +95,20 @@ def create_llm(config: LLMProviderConfig) -> Any:
     if provider_name == "azure_openai":
         from langchain_openai import AzureChatOpenAI
 
+        azure_kwargs = dict(config.client_kwargs)
+        if not (
+            config.model_name
+            or azure_kwargs.get("azure_deployment")
+            or azure_kwargs.get("deployment_name")
+        ):
+            # Without an explicit deployment, the SDK routes using the model field.
+            model_name = _DEFAULT_AZURE_DEPLOYMENT_NAME
         return AzureChatOpenAI(
             model=model_name,
             api_key=SecretStr(config.credentials["api_key"]),
             azure_endpoint=config.credentials["azure_endpoint"],
             api_version=config.credentials["api_version"],
-            **dict(config.client_kwargs),
+            **azure_kwargs,
         )
 
     raise ValueError(f"Unsupported provider_name: {config.provider_name}")
