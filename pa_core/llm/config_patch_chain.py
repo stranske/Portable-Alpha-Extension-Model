@@ -115,7 +115,8 @@ def build_config_patch_prompt(
     schema = allowed_wizard_schema()
     return (
         "You are generating a wizard config patch.\n"
-        "Return strict JSON with keys: patch, summary, risk_flags.\n\n"
+        "Return strict JSON with keys: patch, summary, risk_flags.\n"
+        "Put scalar replacements in patch.set and include only the requested changes.\n\n"
         f"Current config snapshot:\n{json.dumps(dict(current_config), sort_keys=True, indent=2)}\n\n"
         f"Allowed schema (key -> type):\n{json.dumps(schema, sort_keys=True, indent=2)}\n\n"
         f"Safety rules:\n{json.dumps(rules, ensure_ascii=True, indent=2)}\n\n"
@@ -272,17 +273,17 @@ def run_config_patch_chain(
 
 
 def invoke_config_patch_llm(prompt: str, *, provider_config: LLMProviderConfig) -> str:
-    """Invoke the production config-patch LLM callable (no wizard heuristic wrapper)."""
+    """Send the Config Chat prompt as a user turn and return the model's text."""
 
+    from langchain_core.messages import BaseMessage
     from langchain_core.prompts import ChatPromptTemplate
 
     from pa_core.llm.provider import create_llm
 
     llm = create_llm(provider_config)
     chain = ChatPromptTemplate.from_messages(list(CONFIG_PATCH_LLM_MESSAGE_SPEC)) | llm
-    response = chain.invoke({"prompt": prompt})
-    content = getattr(response, "content", None)
-    return str(content or response).strip()
+    response: BaseMessage = chain.invoke({"prompt": prompt})
+    return response.text.strip()
 
 
 def run_config_patch_provider_chain(
@@ -314,9 +315,13 @@ def assert_exact_provider_config_chat_patch(
         raise AssertionError(
             f"expected accepted provider patch, got status={result.status!r} error={result.error!r}"
         )
-    heuristic_flags = [flag for flag in result.risk_flags if flag in _PROVIDER_EDIT_HEURISTIC_RISK_FLAGS]
+    heuristic_flags = [
+        flag for flag in result.risk_flags if flag in _PROVIDER_EDIT_HEURISTIC_RISK_FLAGS
+    ]
     if heuristic_flags:
-        raise AssertionError(f"heuristic or fallback output is not a provider edit: {heuristic_flags!r}")
+        raise AssertionError(
+            f"heuristic or fallback output is not a provider edit: {heuristic_flags!r}"
+        )
     if "heuristic" in result.summary.lower():
         raise AssertionError(f"heuristic summary is not a provider edit: {result.summary!r}")
     if result.patch.set != expected:
