@@ -28,6 +28,10 @@ from pa_core.llm.langsmith_fleet import (
     record_fleet_event,
 )
 from pa_core.llm.prompts import build_comparison_prompt
+
+# Substantive LLM requests use a user/human turn so Anthropic payloads keep
+# nonempty conversational messages (system-only content leaves messages empty).
+LLM_USER_PROMPT_MESSAGE_SPEC: tuple[tuple[str, str], ...] = (("human", "{prompt}"),)
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
@@ -371,7 +375,7 @@ def _invoke_comparison_llm(
 
     from langchain_core.prompts import ChatPromptTemplate
 
-    chain = ChatPromptTemplate.from_messages([("system", "{prompt}")]) | llm
+    chain = ChatPromptTemplate.from_messages(list(LLM_USER_PROMPT_MESSAGE_SPEC)) | llm
     response = chain.invoke({"prompt": prompt})
     content = getattr(response, "content", None)
     return str(content or response).strip()

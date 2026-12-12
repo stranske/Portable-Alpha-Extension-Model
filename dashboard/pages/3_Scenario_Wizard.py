@@ -40,6 +40,7 @@ from pa_core.backend import SUPPORTED_BACKENDS
 from pa_core.config import load_config
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
+from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
 from pa_core.llm.config_chat import apply_config_chat_preview as apply_config_chat_preview_core
 from pa_core.llm.config_chat import snapshot_wizard_session_state
 from pa_core.llm.config_patch import (
@@ -374,7 +375,7 @@ def _build_config_chat_llm_invoke() -> tuple[
         return None, provider, model, "construction_failed"
 
     def _invoke(prompt: str) -> str:
-        chain = ChatPromptTemplate.from_messages([("system", "{prompt}")]) | llm
+        chain = ChatPromptTemplate.from_messages(list(LLM_USER_PROMPT_MESSAGE_SPEC)) | llm
         response = chain.invoke({"prompt": prompt})
         content = getattr(response, "content", None)
         return str(content or response)
