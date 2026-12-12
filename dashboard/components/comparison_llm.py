@@ -173,7 +173,7 @@ def _resolve_request_settings(
     cleaned_model = (
         raw_model.strip()
         or default_model()
-        or _DEFAULT_MODEL_NAMES.get(resolved_provider, "gpt-4o-mini")
+        or _DEFAULT_MODEL_NAMES.get(resolved_provider, "gpt-5.4-mini")
     )
     effective_model = str(cleaned_model).strip()
 
