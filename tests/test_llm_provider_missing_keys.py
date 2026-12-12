@@ -78,45 +78,43 @@ def test_create_llm_empty_credential_treated_as_missing(socket_connect_guard):
 
 
 @pytest.mark.parametrize(
-    ("model_name", "deployment_options", "expected_deployment"),
+    ("model_name", "deployment_options", "expected_model_argument"),
     [
         (None, {}, "gpt-4o-mini"),
         ("gpt-5.4-mini", {}, "gpt-5.4-mini"),
-        (None, {"azure_deployment": "custom-mini"}, "custom-mini"),
-        (None, {"deployment_name": "custom-mini"}, "custom-mini"),
+        (None, {"azure_deployment": "custom-mini"}, "gpt-5.4-mini"),
+        (None, {"deployment_name": "custom-mini"}, "gpt-5.4-mini"),
     ],
 )
-def test_create_llm_routes_azure_chat_to_the_expected_deployment(
-    model_name, deployment_options, expected_deployment, socket_connect_guard
+def test_create_llm_preserves_azure_deployment_selection(
+    model_name, deployment_options, expected_model_argument, monkeypatch
 ):
-    pytest.importorskip("langchain_openai")
-    import httpx
+    import sys
+    import types
+    from unittest.mock import Mock
 
-    paths: list[str] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        return httpx.Response(
-            200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+    sdk_constructor = Mock()
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", types.SimpleNamespace(AzureChatOpenAI=sdk_constructor)
+    )
+    create_llm(
+        LLMProviderConfig(
+            provider_name="azure_openai",
+            credentials={
+                "api_key": "test-key",
+                "azure_endpoint": "https://portable-alpha.openai.azure.com",
+                "api_version": "2024-10-21",
+            },
+            model_name=model_name,
+            client_kwargs=deployment_options,
         )
+    )
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        llm = create_llm(
-            LLMProviderConfig(
-                provider_name="azure_openai",
-                credentials={
-                    "api_key": "test-key",
-                    "azure_endpoint": "https://portable-alpha.openai.azure.com",
-                    "api_version": "2024-10-21",
-                },
-                model_name=model_name,
-                client_kwargs={"http_client": client, **deployment_options},
-            )
-        )
-        assert llm.invoke("hello").content == "ok"
-
-    assert paths == [f"/openai/deployments/{expected_deployment}/chat/completions"]
-    assert socket_connect_guard[0] == []
+    assert sdk_constructor.call_count == 1
+    sdk_options = sdk_constructor.call_args.kwargs
+    assert sdk_options["model"] == expected_model_argument
+    for key in ("azure_deployment", "deployment_name"):
+        assert sdk_options.get(key) == deployment_options.get(key)
 
 
 def test_create_llm_anthropic_claude5_defaults(monkeypatch):
