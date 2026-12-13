@@ -35,6 +35,10 @@ _DEFAULT_SMOKE_SUBPROCESS_ENV = "PAEM_DEFAULT_SMOKE_SUBPROCESS"
 
 # Run pytest in a child process with every socket.connect blocked so a mistaken live LLM
 # smoke cannot reach a hosted provider during the default smoke-file selection.
+_ISSUE_ACCEPTANCE_FOCUSED_SMOKE_CMD = (
+    "python -m pytest tests/test_llm_live_smoke.py " f"-k {_OFFLINE_CONFIG_CHAT_REGRESSION}"
+)
+
 _DEFAULT_SMOKE_SOCKET_GUARD = """
 import socket
 import subprocess
@@ -51,6 +55,23 @@ def _blocked_connect(self, address):
 socket.socket.connect = _blocked_connect
 raise SystemExit(subprocess.call([sys.executable, "-m", "pytest", "-q", *sys.argv[1:]]))
 """.strip()
+
+
+def _focused_config_chat_smoke_subprocess_argv(*, quiet: bool) -> list[str]:
+    """Argv for the issue acceptance command (see ``_ISSUE_ACCEPTANCE_FOCUSED_SMOKE_CMD``)."""
+
+    smoke_file = Path(__file__).resolve()
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        str(smoke_file),
+        "-k",
+        _OFFLINE_CONFIG_CHAT_REGRESSION,
+    ]
+    if quiet:
+        argv.insert(3, "-q")
+    return argv
 
 
 @pytest.fixture(scope="module")
@@ -106,14 +127,7 @@ def verify_default_smoke_selection() -> None:
 
     env_offline_subprocess = {**env, _DEFAULT_SMOKE_SUBPROCESS_ENV: "1"}
     focused_weekly_review = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            str(smoke_file),
-            "-k",
-            _OFFLINE_CONFIG_CHAT_REGRESSION,
-        ],
+        _focused_config_chat_smoke_subprocess_argv(quiet=False),
         cwd=smoke_file.parents[1],
         env=env_offline_subprocess,
         capture_output=True,
@@ -121,7 +135,8 @@ def verify_default_smoke_selection() -> None:
         timeout=120,
     )
     assert focused_weekly_review.returncode == pytest.ExitCode.OK, (
-        focused_weekly_review.stdout + focused_weekly_review.stderr
+        f"{_ISSUE_ACCEPTANCE_FOCUSED_SMOKE_CMD} failed:\n"
+        f"{focused_weekly_review.stdout}{focused_weekly_review.stderr}"
     )
 
 
