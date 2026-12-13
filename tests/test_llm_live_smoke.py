@@ -27,11 +27,18 @@ from pa_core.llm.config_patch_chain import (
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_results_details
 
+_OFFLINE_CONFIG_CHAT_REGRESSION = (
+    "test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_the_opt_in_smoke"
+)
+
 
 @pytest.fixture(scope="module")
 def verify_default_smoke_selection() -> None:
+    """Pin the default smoke-file selection: offline regressions only, no live_llm smokes."""
+
     smoke_file = Path(__file__).resolve()
-    env = {**os.environ, "PA_LLM_LIVE": "1"}
+    env = dict(os.environ)
+    env.pop("PA_LLM_LIVE", None)
     env.pop("PYTEST_ADDOPTS", None)
     collected = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", str(smoke_file)],
@@ -49,6 +56,9 @@ def verify_default_smoke_selection() -> None:
         if "::" in line
     }
     assert "test_live_llm_smoke_tests_are_opt_in_by_default" in collected_names
+    assert any(
+        name.startswith(_OFFLINE_CONFIG_CHAT_REGRESSION) for name in collected_names
+    ), collected.stdout
     live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
     assert collected_names.isdisjoint(live_tests), collected.stdout
 
@@ -214,10 +224,6 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
     """Exercise the opted-in smoke test through the provider SDK with offline replies."""
     pytest.importorskip(provider_module)
     import httpx
-    from langchain_core import globals as langchain_globals
-    from langchain_core.caches import InMemoryCache
-    from langchain_core.messages import AIMessage
-    from langchain_core.outputs import ChatGeneration
     from langsmith import tracing_context
 
     attempts, _ = socket_connect_guard
@@ -248,6 +254,7 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
     )
     provider_calls = 0
+    reply = ""
 
     def respond(request, response_type):
         nonlocal provider_calls
@@ -309,13 +316,8 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
             httpx2.HTTPTransport, "handle_request", lambda _, req: respond(req, httpx2.Response)
         )
 
-    expected_patch = {"set": {"n_simulations": 5000}}
+    expected_patch = {"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}
     exact_reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
-    cache = InMemoryCache()
-    monkeypatch.setattr(
-        cache, "lookup", lambda *_: [ChatGeneration(message=AIMessage(content=exact_reply))]
-    )
-    monkeypatch.setattr(langchain_globals, "_llm_cache", cache)
     with tracing_context(enabled=False):
         reply = exact_reply
         test_config_chat_live(live_config)
