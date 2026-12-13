@@ -15,10 +15,9 @@ _REQUIRED_CREDENTIAL_KEYS: dict[str, tuple[str, ...]] = {
 
 _DEFAULT_MODEL_NAMES: dict[str, str] = {
     "anthropic": "claude-sonnet-5-5",
-    "azure_openai": "gpt-4o-mini",
-    "openai": "gpt-4o-mini",
+    "azure_openai": "gpt-5.4-mini",
+    "openai": "gpt-5.4-mini",
 }
-
 
 ANTHROPIC_THINKING_MAX_TOKENS = 16000
 
@@ -64,7 +63,7 @@ def create_llm(config: LLMProviderConfig) -> Any:
         )
 
     provider_name = config.provider_name.strip().lower()
-    model_name = config.model_name or _DEFAULT_MODEL_NAMES.get(provider_name, "gpt-4o-mini")
+    model_name = config.model_name or _DEFAULT_MODEL_NAMES.get(provider_name, "gpt-5.4-mini")
 
     if provider_name == "openai":
         from langchain_openai import ChatOpenAI

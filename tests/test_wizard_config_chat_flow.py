@@ -715,6 +715,43 @@ def _offline_wizard_app(monkeypatch, *, step: int = 1):
     return app
 
 
+def test_config_chat_real_page_displays_invocation_fallback(monkeypatch, socket_connect_guard):
+    """A failed model invocation leaves the heuristic preview and its warning visible."""
+
+    class OfflinePrompt:
+        @staticmethod
+        def from_messages(messages):
+            assert messages == [("human", "{prompt}")]
+            return OfflinePrompt()
+
+        def __or__(self, client):
+            return client
+
+    invocations = []
+
+    def fail_invocation(payload):
+        invocations.append(payload)
+        raise RuntimeError("Offline provider invocation failed")
+
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=OfflinePrompt)
+    )
+    monkeypatch.setattr(
+        "pa_core.llm.create_llm", lambda _config: SimpleNamespace(invoke=fail_invocation)
+    )
+    app = _offline_wizard_app(monkeypatch)
+    app.text_input(key="wizard_config_chat_api_key::openai").input("offline-placeholder")
+    app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+
+    assert not app.exception
+    assert len(invocations) == 1
+    assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]["patch"]["set"]["n_simulations"] == 5000
+    assert any("llm_fallback_heuristic" in warning.value for warning in app.warning)
+    assert socket_connect_guard[0] == []
+
+
 @pytest.mark.parametrize(
     ("apply_button_key", "success_message"),
     [

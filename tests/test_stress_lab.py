@@ -1,4 +1,10 @@
-"""Tests for the Stress Lab dashboard functionality."""
+"""Tests for the Stress Lab dashboard functionality.
+
+Evidence gap (repo review 2026-12-12, issue #2585): ``test_stress_lab_main_*`` flows stub
+``apply_stress_preset`` and never vary the selected preset to assert in-page stressed metrics
+change. Preset sensitivity remains unverified in CI until a test compares outputs across presets
+without that stub.
+"""
 
 import importlib.util
 import io

@@ -639,3 +639,54 @@ def test_promotion_paths_share_cached_capital_basis_and_handle_nonpositive_cache
 
         assert click_state["promoted_alpha_shares"] == box_state["promoted_alpha_shares"]
         assert abs(click_state["promoted_alpha_shares"]["theta_extpa"] - expected_theta) < 1e-9
+
+
+def test_weekly_review_update_the_product_contract_with_dated_dashboard_evidence() -> None:
+    """Cross-check docs/PRODUCT_CONTRACT.md for dated dashboard and LLM inventory (#2585)."""
+    repo_root = Path(__file__).resolve().parents[1]
+    contract = (repo_root / "docs" / "PRODUCT_CONTRACT.md").read_text(encoding="utf-8")
+    pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    stress_lab_source = (repo_root / "tests" / "test_stress_lab.py").read_text(encoding="utf-8")
+
+    assert "status 2026-09-20" in contract
+    assert "## Known gaps at draft time" in contract
+    assert "issue #2287" in contract
+
+    assert "## Dashboard routes (current inventory 2026-12-12)" in contract
+    for page in (
+        "dashboard/pages/1_Asset_Library.py",
+        "dashboard/pages/2_Portfolio_Builder.py",
+        "dashboard/pages/3_Scenario_Wizard.py",
+        "dashboard/pages/4_Results.py",
+        "dashboard/pages/5_Scenario_Grid.py",
+        "dashboard/pages/6_Stress_Lab.py",
+        "dashboard/pages/7_Run_Logs.py",
+    ):
+        assert page in contract, page
+
+    assert "## LLM panels (current inventory 2026-12-12)" in contract
+    for panel in ("Explain Results", "LLM Comparison", "Wizard Config Chat"):
+        assert panel in contract, panel
+    assert "docs/llm_features.md" in contract
+
+    evidence = contract.split("## Core-function evidence (current, 2026-12-12)", 1)[1]
+    assert "disposition 2026-12-12" in evidence
+    assert "test_main_runs_cached_sweep_and_promotes_clicked_selection" in evidence
+    assert "EXERCISED" in evidence.split("F5", 1)[1].split("F6", 1)[0]
+    assert "preset sensitivity **unverified**" in evidence
+    assert "FLOW EXERCISED" in evidence.split("F6", 1)[1].split("##", 1)[0]
+
+    stress_gap = contract.split("### Stress Lab preset-sensitivity gap (2026-12-12)", 1)[1]
+    assert "tests/test_stress_lab.py" in stress_gap
+
+    plotly_section = contract.split("## Plotly image export (sources)", 1)[1]
+    assert "2026-09-20" in plotly_section
+    assert "2026-12-12" in plotly_section
+    assert "plotly>=6.7.0,<7" in plotly_section
+    assert "test_plotly_dependency_excludes_unverified_major" in plotly_section
+
+    assert "plotly>=6.7.0,<7" in pyproject
+    assert "#2287" in pyproject
+
+    assert "Evidence gap (repo review 2026-12-12, issue #2585)" in stress_lab_source
+    assert "Preset sensitivity remains unverified" in stress_lab_source

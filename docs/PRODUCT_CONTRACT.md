@@ -21,3 +21,49 @@ Provide config and index → run simulation → inspect sleeve metrics → sweep
 - F1: API metrics respond to theta; Plotly 7 image export is caught and CLI continues without requested image (issue #2287).
 - F2: library sweep varies for `alpha_shares`; the CLI sweep aborts in `export_sweep_results` on the Plotly 7 `engine` TypeError before writing its manifest (#2287), so the sweep export path fails rather than completing without an image. `monthly_returns` scales financing by `beta_share` and alpha by `alpha_share`; InternalPA has `beta_share` zero (#2280 fixed).
 - F3: no public summary-CSV API exists; CLI image-export failure is caught and omits PNG/PDF (issue #2287).
+
+## Dashboard routes (current inventory 2026-12-12)
+
+| # | route | page module | witness (offline tests) |
+|---|---|---|---|
+| 1 | Asset Library | `dashboard/pages/1_Asset_Library.py` | `tests/test_dashboard_sample_paths.py` |
+| 2 | Portfolio Builder | `dashboard/pages/2_Portfolio_Builder.py` | `tests/test_portfolio_builder_page.py` |
+| 3 | Scenario Wizard | `dashboard/pages/3_Scenario_Wizard.py` | `tests/test_wizard_run_journey_apptest.py` |
+| 4 | Results | `dashboard/pages/4_Results.py` | `tests/test_wizard_run_journey_apptest.py`, `tests/test_dashboard_explain_results.py`, `tests/test_dashboard_comparison_llm.py` |
+| 5 | Scenario Grid | `dashboard/pages/5_Scenario_Grid.py` | `tests/test_scenario_grid.py` |
+| 6 | Stress Lab | `dashboard/pages/6_Stress_Lab.py` | `tests/test_stress_lab.py` |
+| 7 | Run Logs | `dashboard/pages/7_Run_Logs.py` | `tests/test_dashboard_run_logs_page.py` |
+
+## LLM panels (current inventory 2026-12-12)
+
+Install, env vars, and offline checks: `docs/llm_features.md`.
+
+| panel | host page | witness (offline tests) |
+|---|---|---|
+| Explain Results | `dashboard/pages/4_Results.py` | `tests/test_dashboard_explain_results.py`, `tests/test_result_explain.py` |
+| LLM Comparison | `dashboard/pages/4_Results.py` | `tests/test_dashboard_comparison_llm.py`, `tests/test_llm_compare_runs.py` |
+| Wizard Config Chat | `dashboard/pages/3_Scenario_Wizard.py` | `tests/test_wizard_config_chat_flow.py`, `tests/test_dashboard_config_chat.py` |
+
+## Core-function evidence (current, 2026-12-12)
+
+The historical scorecard table above is unchanged (`status 2026-09-20`). This section records the current witness tests and disposition without rewriting that row.
+
+| id | current scope | witness (pytest) | disposition 2026-12-12 |
+|---|---|---|---|
+| F1 | library/CLI single run; metrics vary with `theta_extpa` | `tests/test_cli.py` and metrics tests exercising `run_single` | PARTIAL (unchanged from audit) |
+| F2 | library `alpha_shares` sweep; CLI sweep export | `tests/test_sweep_config.py`, `tests/test_cli_sweep_png_export.py` | PARTIAL; sweep export exercised under the supported Plotly 6.x pin |
+| F3 | Excel, PNG, and board-pack CLI exports | `tests/test_export_backend.py`, `tests/test_cli.py`, `tests/test_cli_packet_diff.py` | PARTIAL; exports exercised under `plotly>=6.7.0,<7`, not Plotly 7 |
+| F4 | Scenario Wizard → Results journey | `tests/test_wizard_run_journey_apptest.py::test_index_uploader_survives_rerun_after_run_click` | EXERCISED |
+| F5 | Scenario Grid sweep, frontier, and promotion | `tests/test_scenario_grid.py` (e.g. `test_main_runs_cached_sweep_and_promotes_clicked_selection`, `test_funded_grid_totals_and_config_roundtrip`) | EXERCISED; grid range and capital inputs vary with compared in-page results |
+| F6 | Stress Lab sample/upload/session run flow | `tests/test_stress_lab.py` (`test_stress_lab_main_*`) | FLOW EXERCISED; preset sensitivity **unverified** (gap below) |
+
+### Stress Lab preset-sensitivity gap (2026-12-12)
+
+Dashboard `main()` tests stub `apply_stress_preset` and do not vary the selected preset to assert stressed metrics change in-page. The gap is documented at the top of `tests/test_stress_lab.py`. Closing it requires a test that compares outputs across presets without stubbing the preset applier.
+
+## Plotly image export (sources)
+
+| observation date | source | statement |
+|---|---|---|
+| 2026-09-20 | audit scorecard; issue #2287 | Plotly 7 `engine` TypeError broke sweep export and caught CLI PNG export (see **Known gaps at draft time**). |
+| 2026-12-12 | `pyproject.toml`; `tests/test_export_backend.py::test_plotly_dependency_excludes_unverified_major` | Supported range is `plotly>=6.7.0,<7` with Kaleido static export; Plotly 7 remains out of scope until the export stack is verified. |

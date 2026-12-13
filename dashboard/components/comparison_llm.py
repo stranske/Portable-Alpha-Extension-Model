@@ -170,11 +170,8 @@ def _resolve_request_settings(
         resolved_provider = "openai"
 
     raw_model = model if model is not None else str(st.session_state.get(model_key, ""))
-    cleaned_model = (
-        raw_model.strip()
-        or default_model()
-        or _DEFAULT_MODEL_NAMES.get(resolved_provider, "gpt-4o-mini")
-    )
+    provider_default = _DEFAULT_MODEL_NAMES.get(resolved_provider, "gpt-5.4-mini")
+    cleaned_model = raw_model.strip() or default_model() or provider_default
     effective_model = str(cleaned_model).strip()
 
     if endpoint is not None:

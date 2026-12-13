@@ -133,7 +133,7 @@ dependencies = [
     "openpyxl",
     "pydantic",
     "rich",
-    "plotly>=6.7.0,<7",  # Plotly 7 needs a newer Kaleido/Choreographer export stack.
+    "plotly>=6.7.0,<7",  # Supported Kaleido export range; upper pin avoids Plotly 7 engine TypeError (#2287).
     "kaleido",
     "pypdf",
     "streamlit>=1.35",
