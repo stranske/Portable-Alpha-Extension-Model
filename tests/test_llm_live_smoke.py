@@ -23,7 +23,7 @@ from pa_core.llm.config_patch_chain import (
     build_config_patch_prompt,
     run_config_patch_provider_chain,
 )
-from pa_core.llm.provider import LLMProviderConfig, create_llm
+from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_results_details
 
 
@@ -208,12 +208,13 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
     key_env: str,
     provider_module: str,
 ) -> None:
-    """Exercise the opted-in smoke test with serialized requests and offline replies."""
+    """Exercise the opted-in smoke test through the provider SDK with offline replies."""
     pytest.importorskip(provider_module)
+    import httpx
     from langchain_core import globals as langchain_globals
     from langchain_core.caches import InMemoryCache
     from langchain_core.messages import AIMessage
-    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langchain_core.outputs import ChatGeneration
     from langsmith import tracing_context
 
     attempts, _ = socket_connect_guard
@@ -230,9 +231,7 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         live_config: tuple[LLMProviderConfig, str] = request.getfixturevalue("live_llm_config")
     except pytest.skip.Exception as exc:
         pytest.fail(f"Opted-in smoke config skipped unexpectedly ({exc})")
-    config, _ = live_config
-    assert config.provider_name == provider
-    client_type = type(create_llm(config))
+    assert live_config[0].provider_name == provider
 
     prompt = build_config_patch_prompt(
         current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
@@ -240,10 +239,18 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
     )
     provider_calls = 0
 
-    def generate(client, messages, *, stop=None, **kwargs) -> ChatResult:
+    def respond(request, response_type):
         nonlocal provider_calls
-        assert type(client) is client_type
-        payload = client._get_request_payload(messages, stop=stop, **kwargs)
+        assert request.method == "POST"
+        assert request.url.host == "provider.example.invalid"
+        if provider == "azure_openai":
+            assert request.url.path == "/openai/deployments/smoke-model/chat/completions"
+            assert request.url.params["api-version"] == "2024-10-21"
+        elif provider == "anthropic":
+            assert request.url.path == "/v1/messages"
+        else:
+            assert request.url.path == "/chat/completions"
+        payload = json.loads(request.content)
         assert payload["model"] == "smoke-model"
         user_content = [
             text
@@ -251,13 +258,47 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
             if message["role"] == "user"
             for text in _string_values(message["content"])
         ]
-        assert prompt in user_content, f"{type(client).__name__} payload missing the user prompt"
+        assert prompt in user_content, f"{provider} payload missing the user prompt"
         provider_calls += 1
-        return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=reply))],
+        if provider == "anthropic":
+            body = {
+                "id": "msg_smoke",
+                "type": "message",
+                "role": "assistant",
+                "model": "smoke-model",
+                "content": [{"type": "text", "text": reply}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        else:
+            body = {
+                "id": "chatcmpl_smoke",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "smoke-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": reply},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        return response_type(200, json=body)
+
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _, req: respond(req, httpx.Response)
+    )
+    # Newer provider SDKs can use httpx2 in place of httpx.
+    try:
+        import httpx2
+    except ImportError:
+        pass
+    else:
+        monkeypatch.setattr(
+            httpx2.HTTPTransport, "handle_request", lambda _, req: respond(req, httpx2.Response)
         )
 
-    monkeypatch.setattr(client_type, "_generate", generate)
     expected_patch = {"set": {"n_simulations": 5000}}
     exact_reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
     cache = InMemoryCache()
