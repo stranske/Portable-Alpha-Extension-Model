@@ -386,7 +386,13 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         with pytest.raises(AssertionError, match="heuristic"):
             test_config_chat_live(live_config)
 
-    assert provider_calls == 8
+        reply = json.dumps(
+            {"patch": expected_patch, "summary": "Applied heuristic instruction parsing."}
+        )
+        with pytest.raises(AssertionError, match="heuristic summary"):
+            test_config_chat_live(live_config)
+
+    assert provider_calls == 9
     assert attempts == []
 
 

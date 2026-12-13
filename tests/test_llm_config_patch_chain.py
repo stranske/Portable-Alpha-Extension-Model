@@ -9,7 +9,7 @@ from contextlib import nullcontext
 import pytest
 
 from pa_core.llm import config_patch_chain, provider
-from pa_core.llm.config_patch import ConfigPatchValidationError
+from pa_core.llm.config_patch import ConfigPatchValidationError, empty_patch, validate_patch_dict
 from pa_core.llm.config_patch_chain import (
     CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
     CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
@@ -18,6 +18,7 @@ from pa_core.llm.config_patch_chain import (
     _build_validation_error,
     _extract_trace_candidate,
     _split_trace_metadata,
+    ConfigPatchChainResult,
     assert_exact_provider_config_chat_patch,
     build_config_patch_invoke_llm,
     build_config_patch_prompt,
@@ -113,6 +114,75 @@ def test_offline_controls_reject_empty_wrong_and_heuristic_provider_edits(
             assert_exact_provider_config_chat_patch(result)
 
     assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    ("result", "match"),
+    [
+        (
+            ConfigPatchChainResult(
+                patch=empty_patch(),
+                summary="",
+                risk_flags=[],
+                unknown_output_keys=[],
+                status="rejected",
+                error={"kind": "validation_error", "message": "bad patch"},
+            ),
+            "expected accepted provider patch",
+        ),
+        (
+            ConfigPatchChainResult(
+                patch=validate_patch_dict({"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}),
+                summary="Applied heuristic instruction parsing.",
+                risk_flags=[],
+                unknown_output_keys=[],
+                status="accepted",
+            ),
+            "heuristic summary",
+        ),
+        (
+            ConfigPatchChainResult(
+                patch=validate_patch_dict({"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}),
+                summary="Increase simulations.",
+                risk_flags=["llm_fallback_heuristic"],
+                unknown_output_keys=[],
+                status="accepted",
+            ),
+            "heuristic",
+        ),
+        (
+            ConfigPatchChainResult(
+                patch=validate_patch_dict({"set": {"n_simulations": 2500}}),
+                summary="Wrong count.",
+                risk_flags=[],
+                unknown_output_keys=[],
+                status="accepted",
+            ),
+            "expected normalized patch set",
+        ),
+        (
+            ConfigPatchChainResult(
+                patch=validate_patch_dict(
+                    {
+                        "set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
+                        "remove": ["sleeve_max_te"],
+                    }
+                ),
+                summary="Extra remove op.",
+                risk_flags=[],
+                unknown_output_keys=[],
+                status="accepted",
+            ),
+            "expected only patch.set",
+        ),
+    ],
+)
+def test_assert_exact_provider_config_chat_patch_rejects_non_provider_edits(
+    result: ConfigPatchChainResult,
+    match: str,
+) -> None:
+    with pytest.raises(AssertionError, match=match):
+        assert_exact_provider_config_chat_patch(result)
 
 
 def test_build_prompt_validates_inputs_and_includes_custom_rules() -> None:
