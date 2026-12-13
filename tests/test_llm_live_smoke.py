@@ -50,10 +50,9 @@ def verify_default_smoke_selection() -> None:
     )
 
     assert collected.returncode == pytest.ExitCode.OK, collected.stdout + collected.stderr
+    collected_lines = [line for line in collected.stdout.splitlines() if "::" in line]
     collected_names = {
-        line.split("::", 1)[1].split("[", 1)[0]
-        for line in collected.stdout.splitlines()
-        if "::" in line
+        line.split("::", 1)[1].split("[", 1)[0] for line in collected_lines
     }
     assert "test_live_llm_smoke_tests_are_opt_in_by_default" in collected_names
     assert any(
@@ -61,6 +60,10 @@ def verify_default_smoke_selection() -> None:
     ), collected.stdout
     live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
     assert collected_names.isdisjoint(live_tests), collected.stdout
+    assert len(collected_lines) == 4, (
+        "default smoke selection should collect only the opt-in guard and offline Config Chat "
+        f"regressions, got {collected_lines!r}"
+    )
 
 
 @pytest.mark.usefixtures("verify_default_smoke_selection")
