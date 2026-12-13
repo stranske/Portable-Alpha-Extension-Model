@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 16062f63e473dcb8a1ca66dd7bca699760122125
+          ref: a1f574c9fc6193ac39667eb20d73245ddccee961
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -29,7 +29,7 @@ jobs:
           LANGCHAIN_TRACING_V2: 'false'
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = "16062f63e473dcb8a1ca66dd7bca699760122125"
+          test "$(git rev-parse HEAD)" = "a1f574c9fc6193ac39667eb20d73245ddccee961"
           if [ -z "$OPENAI_API_KEY" ]; then
             echo "::error::The configured OpenAI secret is unavailable"
             exit 1
