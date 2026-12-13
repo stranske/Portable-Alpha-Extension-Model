@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import runpy
-import socket
 import sys
 import types
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
-from dashboard.components.llm_settings import resolve_llm_provider_config
+from dashboard.components import llm_settings
+from pa_core.llm import result_explain
 from pa_core.llm.compare_runs import (
     LLM_USER_PROMPT_MESSAGE_SPEC,
     _invoke_comparison_llm,
@@ -24,8 +21,6 @@ from pa_core.llm.compare_runs import (
     load_prior_summary,
 )
 from pa_core.llm.prompts import build_comparison_prompt
-from pa_core.llm.provider import create_llm
-from pa_core.llm import result_explain
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.manifest import ManifestWriter
 
@@ -1096,146 +1091,87 @@ def test_prior_output_resolution_supports_absolute_and_legacy_basename_manifests
     assert loaded_legacy["monthly_TE"].iloc[0] == pytest.approx(0.025)
 
 
-def _require_real_provider_clients() -> None:
-    missing = [
-        module
-        for module in ("langchain_openai", "langchain_anthropic")
-        if importlib.util.find_spec(module) is None
-    ]
-    if missing:
-        pytest.skip(
-            f"real provider option matrix requires optional LLM extras: {', '.join(missing)}"
-        )
-
-
-def _nonempty_user_message_content(payload: dict[str, object]) -> str:
-    messages = payload.get("messages")
-    if not isinstance(messages, list):
-        return ""
-    for message in messages:
-        if not isinstance(message, dict):
-            continue
-        if message.get("role") != "user":
-            continue
-        content = message.get("content")
-        if isinstance(content, str) and content.strip():
-            return content
-    return ""
-
-
-def _offline_payload_for_spec(
-    *,
-    provider: str,
-    prompt: str,
-    message_spec: tuple[tuple[str, str], ...],
-) -> dict[str, object]:
-    from langchain_core.prompts import ChatPromptTemplate
-
-    resolve_kwargs: dict[str, str] = {"provider": provider, "api_key": "sk-synthetic"}
-    if provider == "azure_openai":
-        resolve_kwargs["base_url"] = "https://portable-alpha.openai.azure.com"
-        resolve_kwargs["api_version"] = "2024-10-21"
-    client = create_llm(resolve_llm_provider_config(**resolve_kwargs))
-    messages = ChatPromptTemplate.from_messages(list(message_spec)).format_messages(prompt=prompt)
-    payload = client._get_request_payload(messages)
-    assert isinstance(payload, dict)
-    return payload
-
-
+@pytest.mark.parametrize(
+    ("provider", "provider_module", "client_class"),
+    [
+        ("openai", "langchain_openai", "ChatOpenAI"),
+        ("anthropic", "langchain_anthropic", "ChatAnthropic"),
+        ("azure_openai", "langchain_openai", "AzureChatOpenAI"),
+    ],
+    ids=["openai", "anthropic", "azure_openai"],
+)
 def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
-    monkeypatch: pytest.MonkeyPatch, socket_connect_guard
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+    dashboard_module_loader,
+    provider: str,
+    provider_module: str,
+    client_class: str,
 ) -> None:
-    """Compare and Config Chat must place the substantive request in a user turn."""
-    _require_real_provider_clients()
-    attempts, blocked = socket_connect_guard
+    """Serialize the actual messages sent by Compare and Config Chat without network I/O."""
+    provider_package = pytest.importorskip(provider_module)
+    import streamlit as st
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
 
-    expected_spec = (("human", "{prompt}"),)
-    assert LLM_USER_PROMPT_MESSAGE_SPEC == expected_spec
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    payloads = []
+
+    def capture_request(client, messages, **kwargs):
+        payloads.append(client._get_request_payload(messages))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Offline reply"))])
+
+    monkeypatch.setattr(getattr(provider_package, client_class), "_generate", capture_request)
+    api_key = "offline-placeholder"
+    endpoint = "https://portable-alpha.openai.azure.com"
+    api_version = "2024-10-21"
+    azure_settings = (
+        {"base_url": endpoint, "api_version": api_version} if provider == "azure_openai" else {}
+    )
+    provider_config = llm_settings.resolve_llm_provider_config(
+        provider=provider, api_key=api_key, **azure_settings
+    )
 
     compare_prompt = build_comparison_prompt(
         {"label": "current", "metric_catalog": {"monthly_TE": 0.03}},
         {"label": "prior", "metric_catalog": {"monthly_TE": 0.01}},
         questions="What changed?",
     )
-    config_prompt = "You are generating a wizard config patch.\nInstruction:\nraise capital"
-    for provider in ("openai", "anthropic", "azure_openai"):
-        payload = _offline_payload_for_spec(
-            provider=provider,
-            prompt=compare_prompt,
-            message_spec=LLM_USER_PROMPT_MESSAGE_SPEC,
+    assert (
+        _invoke_comparison_llm(
+            compare_prompt,
+            provider_config=provider_config,
+            provider_name=None,
+            model_name=None,
+            api_key=None,
         )
-        user_content = _nonempty_user_message_content(payload)
-        assert user_content.strip(), f"{provider} compare payload missing a user turn"
-        assert compare_prompt in user_content
-
-    config_payload = _offline_payload_for_spec(
-        provider="anthropic",
-        prompt=config_prompt,
-        message_spec=LLM_USER_PROMPT_MESSAGE_SPEC,
+        == "Offline reply"
     )
-    config_user = _nonempty_user_message_content(config_payload)
-    assert config_user.strip()
-    assert config_prompt in config_user
 
-    captured_specs: list[tuple[tuple[str, str], ...]] = []
-
-    def _install_capture_chat_prompt() -> None:
-        class _FakeResponse:
-            content = "provider response"
-
-        class _FakeChain:
-            def invoke(self, payload):
-                assert "prompt" in payload
-                return _FakeResponse()
-
-        class _FakePrompt:
-            def __or__(self, llm):
-                return _FakeChain()
-
-        class _FakeChatPromptTemplate:
-            @staticmethod
-            def from_messages(messages):
-                captured_specs.append(tuple(messages))
-                return _FakePrompt()
-
-        fake_prompts = types.ModuleType("langchain_core.prompts")
-        fake_prompts.ChatPromptTemplate = _FakeChatPromptTemplate
-        fake_langchain_core = types.ModuleType("langchain_core")
-        fake_langchain_core.prompts = fake_prompts
-        monkeypatch.setitem(sys.modules, "langchain_core", fake_langchain_core)
-        monkeypatch.setitem(sys.modules, "langchain_core.prompts", fake_prompts)
-
-    _install_capture_chat_prompt()
-    monkeypatch.setattr("pa_core.llm.provider.create_llm", lambda config: object())
-    _invoke_comparison_llm(
-        "Compare the runs.",
-        provider_name="openai",
-        model_name=None,
-        api_key="sk-test",
+    config_prompt = "You are generating a wizard config patch.\nInstruction:\nRaise capital."
+    wizard = dashboard_module_loader("dashboard/pages/3_Scenario_Wizard.py")
+    monkeypatch.setattr(
+        st,
+        "session_state",
+        {
+            wizard["_CONFIG_CHAT_PROVIDER_KEY"]: provider,
+            f"{wizard['_CONFIG_CHAT_API_KEY_KEY']}::{provider}": api_key,
+            wizard["_CONFIG_CHAT_BASE_URL_KEY"]: azure_settings.get("base_url", ""),
+            wizard["_CONFIG_CHAT_API_VERSION_KEY"]: azure_settings.get("api_version", ""),
+        },
     )
-    assert captured_specs == [expected_spec]
+    invoke, resolved_provider, _, unavailable_reason = wizard["_build_config_chat_llm_invoke"]()
+    assert unavailable_reason is None
+    assert resolved_provider == provider
+    assert invoke is not None
+    assert invoke(config_prompt) == "Offline reply"
 
-    import streamlit as st
-
-    st.session_state.clear()
-    try:
-        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
-        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::openai"] = "synthetic-openai"
-        invoke_globals = module["_build_config_chat_llm_invoke"].__globals__
-        invoke_globals["resolve_llm_provider_config"] = lambda **_kwargs: SimpleNamespace(
-            provider_name="openai",
-            model_name="gpt-4o-mini",
-        )
-        invoke_globals["create_llm"] = lambda _config: object()
-        captured_specs.clear()
-        _install_capture_chat_prompt()
-        invoke, _, _, unavailable_reason = module["_build_config_chat_llm_invoke"]()
-        assert invoke is not None
-        assert unavailable_reason is None
-        invoke(config_prompt)
-        assert captured_specs == [expected_spec]
-    finally:
-        st.session_state.clear()
-
-    assert socket.socket.connect is blocked
-    assert attempts == []
+    for (feature, prompt), payload in zip(
+        [("Compare", compare_prompt), ("Config Chat", config_prompt)], payloads, strict=True
+    ):
+        messages = payload["messages"]
+        assert [message["role"] for message in messages] == ["user"], f"{provider} {feature}"
+        assert messages[0]["content"] in (prompt, [{"type": "text", "text": prompt}])
+    assert socket_connect_guard[0] == []
