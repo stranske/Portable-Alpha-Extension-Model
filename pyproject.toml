@@ -173,6 +173,8 @@ dev = [
     "hypothesis>=6.115.1",
     "pre-commit",
     "bandit",
+    "httpx",
+    "httpx2",
     "types-PyYAML",
     "flake8",
     "docformatter==1.7.8",
