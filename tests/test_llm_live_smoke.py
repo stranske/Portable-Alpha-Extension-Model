@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -210,6 +210,8 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
 ) -> None:
     """Exercise the opted-in smoke test with serialized requests and offline replies."""
     pytest.importorskip(provider_module)
+    from langchain_core import globals as langchain_globals
+    from langchain_core.caches import InMemoryCache
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langsmith import tracing_context
@@ -257,8 +259,14 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
 
     monkeypatch.setattr(client_type, "_generate", generate)
     expected_patch = {"set": {"n_simulations": 5000}}
+    exact_reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
+    cache = InMemoryCache()
+    monkeypatch.setattr(
+        cache, "lookup", lambda *_: [ChatGeneration(message=AIMessage(content=exact_reply))]
+    )
+    monkeypatch.setattr(langchain_globals, "_llm_cache", cache)
     with tracing_context(enabled=False):
-        reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
+        reply = exact_reply
         test_config_chat_live(live_config)
 
         reply = ""
@@ -290,6 +298,8 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
 @pytest.mark.live_llm
 def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> None:
     config, api_key = live_llm_config
+    # A live smoke run needs a fresh provider response even if LangChain has a global cache.
+    config = replace(config, client_kwargs={**config.client_kwargs, "cache": False})
 
     result = run_config_patch_provider_chain(
         current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
