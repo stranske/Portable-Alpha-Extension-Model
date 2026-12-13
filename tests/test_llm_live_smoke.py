@@ -13,11 +13,12 @@ from typing import Any, Mapping
 import pandas as pd
 import pytest
 
-from dashboard.components.llm_settings import resolve_llm_provider_config
+from dashboard.components.llm_settings import default_provider, resolve_llm_provider_config
 from pa_core.llm import config_patch_chain
-from pa_core.llm.compare_runs import _default_provider_api_key, compare_runs
+from pa_core.llm.compare_runs import compare_runs
 from pa_core.llm.config_patch_chain import (
     CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+    CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
     CONFIG_CHAT_SMOKE_INSTRUCTION,
     assert_exact_provider_config_chat_patch,
     build_config_patch_prompt,
@@ -68,25 +69,27 @@ def test_live_llm_smoke_tests_are_opt_in_by_default(
     assert socket_connect_guard[0] == []
 
 
-def _provider_name() -> str:
-    return os.environ.get("PA_LLM_PROVIDER", "openai").strip().lower() or "openai"
+def resolve_effective_live_smoke_provider_config() -> tuple[LLMProviderConfig, str]:
+    """Resolve dashboard LLM settings the same way Explain/Compare smoke tests do."""
+
+    if os.environ.get("PA_LLM_LIVE") != "1":
+        pytest.skip("set PA_LLM_LIVE=1 to run live provider smoke tests")
+
+    provider_name = default_provider()
+    try:
+        config = resolve_llm_provider_config(provider=provider_name)
+    except ValueError as exc:
+        pytest.skip(str(exc))
+
+    api_key = config.credentials.get("api_key")
+    if not isinstance(api_key, str) or not api_key.strip():
+        pytest.skip(f"missing provider key for PA_LLM_PROVIDER={provider_name!r}")
+    return config, api_key
 
 
 @pytest.fixture
 def live_llm_config() -> tuple[LLMProviderConfig, str]:
-    provider_name = _provider_name()
-    if os.environ.get("PA_LLM_LIVE") != "1":
-        pytest.skip("set PA_LLM_LIVE=1 to run live provider smoke tests")
-
-    api_key = _default_provider_api_key(provider_name)
-    if not api_key:
-        pytest.skip(f"missing provider key for PA_LLM_PROVIDER={provider_name!r}")
-
-    try:
-        config = resolve_llm_provider_config(provider=provider_name, api_key=api_key)
-    except ValueError as exc:
-        pytest.skip(str(exc))
-    return config, api_key
+    return resolve_effective_live_smoke_provider_config()
 
 
 def _string_values(value: Any) -> list[str]:
@@ -231,7 +234,14 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         live_config: tuple[LLMProviderConfig, str] = request.getfixturevalue("live_llm_config")
     except pytest.skip.Exception as exc:
         pytest.fail(f"Opted-in smoke config skipped unexpectedly ({exc})")
-    assert live_config[0].provider_name == provider
+    smoke_config, _ = live_config
+    assert smoke_config.provider_name == provider
+    assert smoke_config.model_name == "smoke-model"
+    if provider == "azure_openai":
+        assert smoke_config.credentials.get("azure_endpoint") == "https://provider.example.invalid"
+        assert smoke_config.credentials.get("api_version") == "2024-10-21"
+    else:
+        assert smoke_config.client_kwargs.get("base_url") == "https://provider.example.invalid"
 
     prompt = build_config_patch_prompt(
         current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
@@ -350,5 +360,8 @@ def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> Non
         provider_config=config,
     )
 
-    assert_exact_provider_config_chat_patch(result)
+    assert_exact_provider_config_chat_patch(
+        result, expected_patch_set=CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET
+    )
+    assert result.patch.set == CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET
     _assert_secret_absent(api_key, result.summary, result.trace_url, result.patch.set)
