@@ -123,9 +123,10 @@ def verify_default_smoke_selection() -> None:
     ), collected.stdout
     live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
     assert collected_names.isdisjoint(live_tests), collected.stdout
-    assert len(collected_lines) == 5, (
-        "default smoke selection should collect only the opt-in guard, issue acceptance argv "
-        f"regression, and offline Config Chat regressions, got {collected_lines!r}"
+    assert len(collected_lines) == 6, (
+        "default smoke selection should collect only the opt-in guard, effective provider "
+        "config regression, issue acceptance argv regression, and offline Config Chat "
+        f"regressions, got {collected_lines!r}"
     )
 
     env_with_provider_credentials = {
@@ -197,6 +198,29 @@ def resolve_effective_live_smoke_provider_config() -> tuple[LLMProviderConfig, s
 @pytest.fixture
 def live_llm_config() -> tuple[LLMProviderConfig, str]:
     return resolve_effective_live_smoke_provider_config()
+
+
+def test_resolve_effective_live_smoke_provider_config_matches_dashboard_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Config Chat live smoke uses the same dashboard provider resolution as Explain/Compare."""
+
+    monkeypatch.delenv("PA_LLM_LIVE", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="set PA_LLM_LIVE=1"):
+        resolve_effective_live_smoke_provider_config()
+
+    monkeypatch.setenv("PA_LLM_LIVE", "1")
+    monkeypatch.setenv("PA_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-placeholder")
+    monkeypatch.setenv("PA_LLM_MODEL", "smoke-model")
+
+    config, api_key = resolve_effective_live_smoke_provider_config()
+    expected = resolve_llm_provider_config(provider=default_provider())
+    assert config.provider_name == expected.provider_name
+    assert config.model_name == expected.model_name
+    assert config.credentials == expected.credentials
+    assert config.client_kwargs == expected.client_kwargs
+    assert api_key == expected.credentials.get("api_key")
 
 
 def _string_values(value: Any) -> list[str]:
