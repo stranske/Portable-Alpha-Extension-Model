@@ -14,15 +14,43 @@ from pa_core.llm.config_patch_chain import (
     CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
     CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
     CONFIG_CHAT_SMOKE_INSTRUCTION,
+    CONFIG_PATCH_LLM_MESSAGE_SPEC,
     _build_validation_error,
     _extract_trace_candidate,
     _split_trace_metadata,
     assert_exact_provider_config_chat_patch,
+    build_config_patch_invoke_llm,
     build_config_patch_prompt,
     parse_chain_output,
     run_config_patch_chain,
     run_config_patch_provider_chain,
 )
+
+
+def test_build_config_patch_invoke_llm_uses_production_message_spec(monkeypatch) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+    from langchain_core.prompts import ChatPromptTemplate
+    from langchain_core.runnables import RunnableLambda
+
+    specs_seen: list[tuple[tuple[str, str], ...]] = []
+    original_from_messages = ChatPromptTemplate.from_messages
+
+    def spy_from_messages(messages):
+        specs_seen.append(tuple((str(role), str(template)) for role, template in messages))
+        return original_from_messages(messages)
+
+    monkeypatch.setattr(ChatPromptTemplate, "from_messages", spy_from_messages)
+    monkeypatch.setattr(
+        provider,
+        "create_llm",
+        lambda _config: RunnableLambda(lambda _: AIMessage(content='{"patch": {"set": {}}}')),
+    )
+    config = provider.LLMProviderConfig("openai", {"api_key": "sk-synthetic"})
+
+    invoke = build_config_patch_invoke_llm(config)
+    assert invoke("increase simulations to 5000") == '{"patch": {"set": {}}}'
+    assert specs_seen == [CONFIG_PATCH_LLM_MESSAGE_SPEC]
 
 
 def test_offline_controls_reject_empty_wrong_and_heuristic_provider_edits(
