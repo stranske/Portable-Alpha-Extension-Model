@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from dataclasses import asdict, replace
@@ -74,6 +75,25 @@ def _focused_config_chat_smoke_subprocess_argv(*, quiet: bool) -> list[str]:
     return argv
 
 
+def test_issue_acceptance_focused_smoke_command_matches_subprocess_argv() -> None:
+    """Keep the documented ``pytest -k`` acceptance command aligned with the subprocess argv."""
+
+    repo_root = Path(__file__).resolve().parents[1]
+    documented = shlex.split(_ISSUE_ACCEPTANCE_FOCUSED_SMOKE_CMD)
+    assert documented[:4] == ["python", "-m", "pytest", "tests/test_llm_live_smoke.py"]
+    assert documented[4:6] == ["-k", _OFFLINE_CONFIG_CHAT_REGRESSION]
+
+    argv = _focused_config_chat_smoke_subprocess_argv(quiet=False)
+    assert argv == [
+        sys.executable,
+        "-m",
+        "pytest",
+        str(repo_root / "tests" / "test_llm_live_smoke.py"),
+        "-k",
+        _OFFLINE_CONFIG_CHAT_REGRESSION,
+    ]
+
+
 @pytest.fixture(scope="module")
 def verify_default_smoke_selection() -> None:
     """Pin the default smoke-file selection: offline regressions only, no live_llm smokes."""
@@ -103,9 +123,9 @@ def verify_default_smoke_selection() -> None:
     ), collected.stdout
     live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
     assert collected_names.isdisjoint(live_tests), collected.stdout
-    assert len(collected_lines) == 4, (
-        "default smoke selection should collect only the opt-in guard and offline Config Chat "
-        f"regressions, got {collected_lines!r}"
+    assert len(collected_lines) == 5, (
+        "default smoke selection should collect only the opt-in guard, issue acceptance argv "
+        f"regression, and offline Config Chat regressions, got {collected_lines!r}"
     )
 
     env_with_provider_credentials = {
