@@ -9,6 +9,8 @@ import types
 import pandas as pd
 import pytest
 
+from dashboard.components import llm_settings
+from pa_core.llm import result_explain
 from pa_core.llm.compare_runs import (
     _invoke_comparison_llm,
     build_metric_catalog,
@@ -17,7 +19,6 @@ from pa_core.llm.compare_runs import (
     load_prior_manifest,
     load_prior_summary,
 )
-from pa_core.llm import result_explain
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.manifest import ManifestWriter
 
@@ -507,7 +508,7 @@ def _install_fake_chat_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeChatPromptTemplate:
         @staticmethod
         def from_messages(messages):
-            assert messages == [("system", "{prompt}")]
+            assert messages == [("human", "{prompt}")]
             return _FakePrompt()
 
     fake_prompts = types.ModuleType("langchain_core.prompts")
@@ -791,21 +792,21 @@ def test_dashboard_question_changes_actual_provider_prompt(
     class FakeProvider:
         def invoke(self, messages):
             assert len(messages) == 1
-            assert messages[0].type == "system"
+            assert messages[0].type == "human"
             captured.append(messages[0].content)
             return types.SimpleNamespace(content="Provider comparison")
 
     class FakeChatPromptTemplate:
         @staticmethod
         def from_messages(messages):
-            assert messages == [("system", "{prompt}")]
+            assert messages == [("human", "{prompt}")]
             return FakeChatPromptTemplate()
 
         def __or__(self, client):
             class Chain:
                 def invoke(self, payload):
                     return client.invoke(
-                        [types.SimpleNamespace(type="system", content=payload["prompt"])]
+                        [types.SimpleNamespace(type="human", content=payload["prompt"])]
                     )
 
             return Chain()
@@ -1086,3 +1087,249 @@ def test_prior_output_resolution_supports_absolute_and_legacy_basename_manifests
     assert path_legacy == prior_output
     assert isinstance(loaded_legacy, pd.DataFrame)
     assert loaded_legacy["monthly_TE"].iloc[0] == pytest.approx(0.025)
+
+
+def _load_offline_provider_client_class(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_module: str,
+    client_class: str,
+) -> type:
+    """Return the real provider client class, or an offline Anthropic BaseChatModel shim."""
+    import importlib
+    import importlib.util
+
+    if importlib.util.find_spec(provider_module) is not None:
+        return getattr(importlib.import_module(provider_module), client_class)
+
+    if provider_module != "langchain_anthropic":
+        provider_package = pytest.importorskip(provider_module)
+        return getattr(provider_package, client_class)
+
+    pytest.importorskip("langchain_core")
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from pydantic import ConfigDict, SecretStr
+
+    class _OfflineChatAnthropic(BaseChatModel):
+        model_config = ConfigDict(extra="allow")
+        model_name: str
+        api_key: SecretStr
+        max_tokens: int = 4096
+
+        @property
+        def _llm_type(self) -> str:
+            return "anthropic-chat"
+
+        def _get_request_payload(self, input_, *, stop=None, **kwargs):
+            messages = self._convert_input(input_).to_messages()
+            system_parts: list[str] = []
+            serialized: list[dict[str, object]] = []
+            for message in messages:
+                if message.type == "system":
+                    system_parts.append(str(message.content))
+                elif message.type == "human":
+                    serialized.append({"role": "user", "content": message.content})
+                elif message.type == "ai":
+                    serialized.append({"role": "assistant", "content": message.content})
+                else:
+                    serialized.append({"role": message.type, "content": message.content})
+            payload: dict[str, object] = {
+                "model": self.model_name,
+                "max_tokens": self.max_tokens,
+                "messages": serialized,
+            }
+            if system_parts:
+                payload["system"] = "\n\n".join(system_parts)
+            return payload
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise AssertionError("offline test must patch _generate before invoking")
+
+    fake_anthropic = types.ModuleType("langchain_anthropic")
+    fake_anthropic.ChatAnthropic = _OfflineChatAnthropic
+    monkeypatch.setitem(sys.modules, "langchain_anthropic", fake_anthropic)
+    return _OfflineChatAnthropic
+
+
+def _extract_nonempty_user_turn(payload: dict[str, object], *, context: str) -> str:
+    """Assert a serialized provider payload carries one nonempty user turn and return its text."""
+    messages = payload.get("messages")
+    assert isinstance(messages, list) and messages, f"{context}: expected nonempty messages"
+    roles = [message.get("role") for message in messages if isinstance(message, dict)]
+    assert roles == ["user"], f"{context}: expected ['user'], got {roles!r}"
+    content = messages[0]["content"]
+    if isinstance(content, list):
+        (block,) = content
+        assert block["type"] == "text"
+        content = block["text"]
+    assert isinstance(content, str) and content.strip(), f"{context}: expected nonempty user text"
+    return content
+
+
+@pytest.mark.parametrize("invocation_fails", [False, True], ids=["success", "fallback"])
+@pytest.mark.parametrize("feature", ["compare", "config_chat"])
+@pytest.mark.parametrize(
+    ("provider", "provider_module", "client_class"),
+    [
+        ("openai", "langchain_openai", "ChatOpenAI"),
+        ("anthropic", "langchain_anthropic", "ChatAnthropic"),
+        ("azure_openai", "langchain_openai", "AzureChatOpenAI"),
+    ],
+    ids=["openai", "anthropic", "azure_openai"],
+)
+def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+    project_root,
+    tmp_path,
+    provider: str,
+    provider_module: str,
+    client_class: str,
+    feature: str,
+    invocation_fails: bool,
+) -> None:
+    """Verify each dashboard's provider request, system-only failure contrast, and fallback UI."""
+    client_type = _load_offline_provider_client_class(monkeypatch, provider_module, client_class)
+
+    from langchain_core.messages import AIMessage, SystemMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(tmp_path / "fleet.ndjson"))
+    payloads: list[dict[str, object]] = []
+    system_only_payloads: list[dict[str, object]] = []
+    reply = "Offline comparison reply"
+    if feature == "config_chat":
+        reply = json.dumps(
+            {
+                "patch": {"set": {"n_simulations": 8000}},
+                "summary": "Offline provider patch accepted.",
+                "risk_flags": [],
+            }
+        )
+
+    def capture_request(client, messages, **kwargs):
+        payloads.append(client._get_request_payload(messages))
+        if messages:
+            system_only_payloads.append(
+                client._get_request_payload([SystemMessage(content=str(messages[0].content))])
+            )
+        if invocation_fails:
+            raise RuntimeError("Offline provider invocation failed")
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=reply))])
+
+    monkeypatch.setattr(client_type, "_generate", capture_request)
+    api_key = "offline-placeholder"
+    azure_settings = (
+        {
+            "base_url": "https://portable-alpha.openai.azure.com",
+            "api_version": "2024-10-21",
+        }
+        if provider == "azure_openai"
+        else {}
+    )
+
+    if feature == "compare":
+        from test_dashboard_comparison_llm import FakeStreamlit
+
+        from dashboard.components import comparison_llm
+
+        panel = FakeStreamlit(button_value=True)
+        monkeypatch.setattr(comparison_llm, "st", panel)
+        monkeypatch.setattr(comparison_llm, "default_provider", lambda: provider)
+        run_key = "offline-invocation"
+        question = "What changed?"
+        panel.session_state[f"{comparison_llm._QUESTIONS_KEY}::{run_key}"] = question
+        panel.session_state[f"{comparison_llm._API_KEY_KEY}::{run_key}::{provider}"] = api_key
+        if azure_settings:
+            panel.session_state[f"{comparison_llm._BASE_URL_KEY}::{run_key}"] = azure_settings[
+                "base_url"
+            ]
+            panel.session_state[f"{comparison_llm._API_VERSION_KEY}::{run_key}"] = azure_settings[
+                "api_version"
+            ]
+        comparison_llm.render_comparison_llm_panel(
+            summary_df=pd.DataFrame(
+                {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+            ),
+            manifest_data={"seed": 2},
+            run_key=run_key,
+            prior_summary_df=pd.DataFrame(
+                {"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}
+            ),
+            prior_manifest_data={"seed": 1},
+        )
+        (comparison,) = [
+            value
+            for key, value in panel.session_state.items()
+            if key.startswith("comparison_payload::")
+        ]
+        expected_prompt = comparison.prompt
+        fallback_notices = [
+            message
+            for kind, message in panel.messages
+            if kind == "caption" and message.startswith("LLM fallback:")
+        ]
+        if invocation_fails:
+            assert comparison.status == "fallback"
+            assert comparison.error_category == "RuntimeError"
+            assert fallback_notices == ["LLM fallback: fallback (RuntimeError)."]
+            assert any(
+                kind == "markdown"
+                and message.startswith("Run-to-run comparison summary:")
+                and "monthly_TE: prior=1.0000%, current=3.0000%, delta=+2.0000%" in message
+                for kind, message in panel.messages
+            )
+        else:
+            assert comparison.status == "success"
+            assert comparison.error_category is None
+            assert fallback_notices == []
+            assert ("markdown", reply) in panel.messages
+    else:
+        from streamlit.testing.v1 import AppTest
+
+        from pa_core.wizard_schema import AnalysisMode, get_default_config
+
+        instruction = "increase simulations to 5000"
+        wizard = AppTest.from_file(str(project_root / "dashboard/pages/3_Scenario_Wizard.py"))
+        wizard.session_state["wizard_step"] = 1
+        wizard.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
+        wizard.session_state["wizard_config_chat_provider"] = provider
+        wizard.session_state[f"wizard_config_chat_api_key::{provider}"] = api_key
+        for name, value in azure_settings.items():
+            wizard.session_state[f"wizard_config_chat_{name}"] = value
+        wizard.run(timeout=30)
+        assert not wizard.exception
+        wizard.text_area(key="wizard_config_chat_instruction").input(instruction)
+        wizard.button(key="wizard_config_chat_preview_btn").click().run(timeout=30)
+
+        assert not wizard.exception
+        preview = wizard.session_state["wizard_config_chat_preview"]
+        expected_simulations = 5000 if invocation_fails else 8000
+        assert preview["patch"]["set"] == {"n_simulations": expected_simulations}
+        assert ("llm_fallback_heuristic" in preview["risk_flags"]) == invocation_fails
+        assert (
+            any(warning.value == "Risk flags: llm_fallback_heuristic" for warning in wizard.warning)
+            == invocation_fails
+        )
+
+    (payload,) = payloads
+    content = _extract_nonempty_user_turn(payload, context=f"{provider} {feature}")
+    if feature == "compare":
+        assert content == expected_prompt
+        assert content.endswith(f"Questions:\n- {question}")
+    else:
+        assert content.startswith("You are generating a wizard config patch.")
+        assert content.endswith(f"Instruction:\n{instruction}")
+
+    (system_only_payload,) = system_only_payloads
+    with pytest.raises(AssertionError):
+        _extract_nonempty_user_turn(
+            system_only_payload, context=f"{provider} {feature} system-only"
+        )
+    if provider == "anthropic":
+        assert system_only_payload["messages"] == []
+    else:
+        assert [message["role"] for message in system_only_payload["messages"]] == ["system"]
+    assert socket_connect_guard[0] == []

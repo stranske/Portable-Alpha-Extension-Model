@@ -32,6 +32,10 @@ from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
 
+# Substantive LLM requests use a user/human turn so Anthropic payloads keep
+# nonempty conversational messages (system-only content leaves messages empty).
+LLM_USER_PROMPT_MESSAGE_SPEC: tuple[tuple[str, str], ...] = (("human", "{prompt}"),)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_COMPARISON_QUESTIONS = """Compare the current and previous runs and explain:
@@ -371,7 +375,7 @@ def _invoke_comparison_llm(
 
     from langchain_core.prompts import ChatPromptTemplate
 
-    chain = ChatPromptTemplate.from_messages([("system", "{prompt}")]) | llm
+    chain = ChatPromptTemplate.from_messages(list(LLM_USER_PROMPT_MESSAGE_SPEC)) | llm
     response = chain.invoke({"prompt": prompt})
     content = getattr(response, "content", None)
     return str(content or response).strip()
@@ -547,6 +551,7 @@ def _largest_metric_delta(
 
 __all__ = [
     "CompareRunsPayload",
+    "LLM_USER_PROMPT_MESSAGE_SPEC",
     "build_metric_catalog",
     "compare_runs",
     "format_config_diff",
