@@ -336,7 +336,6 @@ def test_compare_runs_live(tmp_path: Path, live_llm_config: tuple[LLMProviderCon
 )
 def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_the_opt_in_smoke(
     monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
     socket_connect_guard,
     provider: str,
     key_env: str,
@@ -358,10 +357,15 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
     monkeypatch.setenv(key_env, "offline-placeholder")
 
     try:
-        live_config: tuple[LLMProviderConfig, str] = request.getfixturevalue("live_llm_config")
+        live_config = resolve_effective_live_smoke_provider_config()
     except pytest.skip.Exception as exc:
         pytest.fail(f"Opted-in smoke config skipped unexpectedly ({exc})")
     smoke_config, _ = live_config
+    expected_dashboard = resolve_llm_provider_config(provider=default_provider())
+    assert smoke_config.provider_name == expected_dashboard.provider_name
+    assert smoke_config.model_name == expected_dashboard.model_name
+    assert smoke_config.credentials == expected_dashboard.credentials
+    assert smoke_config.client_kwargs == expected_dashboard.client_kwargs
     assert smoke_config.provider_name == provider
     assert smoke_config.model_name == "smoke-model"
     if provider == "azure_openai":
