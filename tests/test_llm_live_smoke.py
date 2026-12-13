@@ -30,11 +30,34 @@ from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_resul
 _OFFLINE_CONFIG_CHAT_REGRESSION = (
     "test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_the_opt_in_smoke"
 )
+_DEFAULT_SMOKE_SUBPROCESS_ENV = "PAEM_DEFAULT_SMOKE_SUBPROCESS"
+
+# Run pytest in a child process with every socket.connect blocked so a mistaken live LLM
+# smoke cannot reach a hosted provider during the default smoke-file selection.
+_DEFAULT_SMOKE_SOCKET_GUARD = """
+import socket
+import subprocess
+import sys
+
+
+def _blocked_connect(self, address):
+    raise AssertionError(
+        "socket.connect blocked during default LLM smoke selection: "
+        f"{address!r}"
+    )
+
+
+socket.socket.connect = _blocked_connect
+raise SystemExit(subprocess.call([sys.executable, "-m", "pytest", "-q", *sys.argv[1:]]))
+""".strip()
 
 
 @pytest.fixture(scope="module")
 def verify_default_smoke_selection() -> None:
     """Pin the default smoke-file selection: offline regressions only, no live_llm smokes."""
+
+    if os.environ.get(_DEFAULT_SMOKE_SUBPROCESS_ENV) == "1":
+        return
 
     smoke_file = Path(__file__).resolve()
     env = dict(os.environ)
@@ -62,6 +85,23 @@ def verify_default_smoke_selection() -> None:
         "default smoke selection should collect only the opt-in guard and offline Config Chat "
         f"regressions, got {collected_lines!r}"
     )
+
+    env_with_provider_credentials = {
+        **env,
+        _DEFAULT_SMOKE_SUBPROCESS_ENV: "1",
+        "PA_LLM_LIVE": "1",
+        "PA_LLM_PROVIDER": "openai",
+        "OPENAI_API_KEY": "smoke-should-not-call-hosted-provider",
+    }
+    executed = subprocess.run(
+        [sys.executable, "-c", _DEFAULT_SMOKE_SOCKET_GUARD, str(smoke_file)],
+        cwd=smoke_file.parents[1],
+        env=env_with_provider_credentials,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert executed.returncode == pytest.ExitCode.OK, executed.stdout + executed.stderr
 
 
 @pytest.mark.usefixtures("verify_default_smoke_selection")
