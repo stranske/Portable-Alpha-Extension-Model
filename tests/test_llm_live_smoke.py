@@ -104,6 +104,26 @@ def verify_default_smoke_selection() -> None:
     )
     assert executed.returncode == pytest.ExitCode.OK, executed.stdout + executed.stderr
 
+    env_offline_subprocess = {**env, _DEFAULT_SMOKE_SUBPROCESS_ENV: "1"}
+    focused_weekly_review = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(smoke_file),
+            "-k",
+            _OFFLINE_CONFIG_CHAT_REGRESSION,
+        ],
+        cwd=smoke_file.parents[1],
+        env=env_offline_subprocess,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert focused_weekly_review.returncode == pytest.ExitCode.OK, (
+        focused_weekly_review.stdout + focused_weekly_review.stderr
+    )
+
 
 @pytest.mark.usefixtures("verify_default_smoke_selection")
 def test_live_llm_smoke_tests_are_opt_in_by_default(
