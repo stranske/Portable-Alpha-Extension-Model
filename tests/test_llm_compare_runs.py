@@ -1108,11 +1108,16 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     provider_module: str,
     client_class: str,
 ) -> None:
-    """Serialize the actual messages sent by Compare and Config Chat without network I/O."""
+    """Verify provider message serialization and the Compare dashboard's failure path offline."""
     provider_package = pytest.importorskip(provider_module)
+    import importlib
+
     import streamlit as st
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
+    from test_dashboard_comparison_llm import FakeStreamlit
+
+    from dashboard.components import comparison_llm
 
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
@@ -1123,7 +1128,8 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
         payloads.append(client._get_request_payload(messages))
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Offline reply"))])
 
-    monkeypatch.setattr(getattr(provider_package, client_class), "_generate", capture_request)
+    client_type = getattr(provider_package, client_class)
+    monkeypatch.setattr(client_type, "_generate", capture_request)
     api_key = "offline-placeholder"
     endpoint = "https://portable-alpha.openai.azure.com"
     api_version = "2024-10-21"
@@ -1173,5 +1179,37 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     ):
         messages = payload["messages"]
         assert [message["role"] for message in messages] == ["user"], f"{provider} {feature}"
-        assert messages[0]["content"] in (prompt, [{"type": "text", "text": prompt}])
+        assert messages[0]["content"] in (
+            prompt,
+            [{"type": "text", "text": prompt}],
+        ), f"{provider} {feature}"
+
+    def fail_request(client, messages, **kwargs):
+        payloads.append(client._get_request_payload(messages))
+        raise RuntimeError("Offline provider invocation failed")
+
+    monkeypatch.setattr(client_type, "_generate", fail_request)
+    compare_backend = importlib.import_module("pa_core.llm.compare_runs")
+    monkeypatch.setattr(compare_backend, "record_fleet_event", lambda _event: None)
+    panel = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_llm, "st", panel)
+    monkeypatch.setattr(comparison_llm, "default_provider", lambda: provider)
+    monkeypatch.setattr(comparison_llm, "default_api_key", lambda _provider: api_key)
+    monkeypatch.setattr(
+        comparison_llm, "resolve_llm_provider_config", lambda **_kwargs: provider_config
+    )
+    comparison_llm.render_comparison_llm_panel(
+        summary_df=pd.DataFrame({"monthly_TE": [0.03]}),
+        manifest_data={"seed": 2},
+        run_key="offline-invocation-fallback",
+        prior_summary_df=pd.DataFrame({"monthly_TE": [0.01]}),
+        prior_manifest_data={"seed": 1},
+    )
+
+    assert len(payloads) == 3
+    assert ("caption", "LLM fallback: fallback (RuntimeError).") in panel.messages
+    assert any(
+        kind == "markdown" and message.startswith("Run-to-run comparison summary:")
+        for kind, message in panel.messages
+    )
     assert socket_connect_guard[0] == []
