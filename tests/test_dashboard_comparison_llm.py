@@ -752,6 +752,15 @@ def test_comparison_panel_passes_config_snapshot_diff_to_provider_and_exports(
     assert "config.theta_extpa: 0.2 -> 0.8" in json_export["config_diff"]
 
 
+def test_comparison_uses_azure_default_model_when_unconfigured(monkeypatch) -> None:
+    monkeypatch.setattr(comparison_module, "st", FakeStreamlit(button_value=False))
+    monkeypatch.setattr(comparison_module, "default_model", lambda: None)
+
+    settings = comparison_module._resolve_request_settings("azure-default", provider="azure_openai")
+
+    assert settings["effective_model"] == "gpt-5.4-mini"
+
+
 def test_render_comparison_llm_panel_passes_azure_provider_config(monkeypatch) -> None:
     fake_st = FakeStreamlit(button_value=True)
     run_key = "run-a-vs-run-b"

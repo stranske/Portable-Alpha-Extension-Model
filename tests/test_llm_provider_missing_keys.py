@@ -80,8 +80,8 @@ def test_create_llm_empty_credential_treated_as_missing(socket_connect_guard):
 @pytest.mark.parametrize(
     ("model_name", "deployment_options", "expected_model_argument"),
     [
-        (None, {}, "gpt-4o-mini"),
-        ("gpt-5.4-mini", {}, "gpt-5.4-mini"),
+        (None, {}, "gpt-5.4-mini"),
+        ("custom-mini", {}, "custom-mini"),
         (None, {"azure_deployment": "custom-mini"}, "gpt-5.4-mini"),
         (None, {"deployment_name": "custom-mini"}, "gpt-5.4-mini"),
     ],
