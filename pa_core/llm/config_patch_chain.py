@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -342,6 +343,13 @@ def _coerce_output_mapping(raw_output: str | Mapping[str, Any]) -> dict[str, Any
         text = raw_output.strip()
         if not text:
             raise ValueError("chain output must be a non-empty mapping payload")
+        fenced = re.fullmatch(
+            r"```(?:json|yaml|yml)?[ \t]*\r?\n(.*?)\r?\n```",
+            text,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if fenced is not None:
+            text = fenced.group(1).strip()
         try:
             parsed_json = json.loads(text)
         except json.JSONDecodeError:
