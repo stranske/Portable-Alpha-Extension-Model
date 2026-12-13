@@ -51,9 +51,7 @@ def verify_default_smoke_selection() -> None:
 
     assert collected.returncode == pytest.ExitCode.OK, collected.stdout + collected.stderr
     collected_lines = [line for line in collected.stdout.splitlines() if "::" in line]
-    collected_names = {
-        line.split("::", 1)[1].split("[", 1)[0] for line in collected_lines
-    }
+    collected_names = {line.split("::", 1)[1].split("[", 1)[0] for line in collected_lines}
     assert "test_live_llm_smoke_tests_are_opt_in_by_default" in collected_names
     assert any(
         name.startswith(_OFFLINE_CONFIG_CHAT_REGRESSION) for name in collected_names
