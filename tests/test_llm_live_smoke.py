@@ -6,57 +6,70 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Mapping
 
 import pandas as pd
 import pytest
 
+from dashboard.components.llm_settings import resolve_llm_provider_config
+from pa_core.llm import config_patch_chain
 from pa_core.llm.compare_runs import _default_provider_api_key, compare_runs
+from pa_core.llm.config_patch_chain import (
+    CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+    CONFIG_CHAT_SMOKE_INSTRUCTION,
+    assert_exact_provider_config_chat_patch,
+    build_config_patch_prompt,
+    run_config_patch_provider_chain,
+)
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_results_details
 
 
-def test_live_llm_smoke_tests_are_opt_in_by_default() -> None:
-    """Keep direct file-only pytest invocations from failing with exit code 5."""
+@pytest.fixture(scope="module")
+def verify_default_smoke_selection() -> None:
+    smoke_file = Path(__file__).resolve()
+    env = {**os.environ, "PA_LLM_LIVE": "1"}
+    env.pop("PYTEST_ADDOPTS", None)
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", str(smoke_file)],
+        cwd=smoke_file.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
 
-    assert True
+    assert collected.returncode == pytest.ExitCode.OK, collected.stdout + collected.stderr
+    collected_names = {
+        line.split("::", 1)[1].split("[", 1)[0]
+        for line in collected.stdout.splitlines()
+        if "::" in line
+    }
+    assert "test_live_llm_smoke_tests_are_opt_in_by_default" in collected_names
+    live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
+    assert collected_names.isdisjoint(live_tests), collected.stdout
+
+
+@pytest.mark.usefixtures("verify_default_smoke_selection")
+def test_live_llm_smoke_tests_are_opt_in_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    socket_connect_guard,
+) -> None:
+    monkeypatch.delenv("PA_LLM_LIVE", raising=False)
+    monkeypatch.setenv("PA_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-placeholder")
+
+    with pytest.raises(pytest.skip.Exception, match="set PA_LLM_LIVE=1"):
+        request.getfixturevalue("live_llm_config")
+
+    assert socket_connect_guard[0] == []
 
 
 def _provider_name() -> str:
     return os.environ.get("PA_LLM_PROVIDER", "openai").strip().lower() or "openai"
-
-
-def _provider_model(provider_name: str) -> str:
-    model = os.environ.get("PA_LLM_MODEL")
-    if model:
-        return model
-    if provider_name == "anthropic":
-        return "claude-sonnet-5-5"
-    return "gpt-4o-mini"
-
-
-def _provider_credentials(provider_name: str, api_key: str) -> dict[str, str]:
-    credentials = {"api_key": api_key}
-    if provider_name == "azure_openai":
-        endpoint = os.environ.get("PA_LLM_BASE_URL", "").strip()
-        api_version = (
-            os.environ.get("PA_LLM_API_VERSION") or os.environ.get("AZURE_OPENAI_API_VERSION") or ""
-        ).strip()
-        missing = [
-            name
-            for name, value in (
-                ("PA_LLM_BASE_URL", endpoint),
-                ("PA_LLM_API_VERSION or AZURE_OPENAI_API_VERSION", api_version),
-            )
-            if not value
-        ]
-        if missing:
-            pytest.skip(f"missing Azure OpenAI live verification env vars: {', '.join(missing)}")
-        credentials["azure_endpoint"] = endpoint
-        credentials["api_version"] = api_version
-    return credentials
 
 
 @pytest.fixture
@@ -69,11 +82,10 @@ def live_llm_config() -> tuple[LLMProviderConfig, str]:
     if not api_key:
         pytest.skip(f"missing provider key for PA_LLM_PROVIDER={provider_name!r}")
 
-    config = LLMProviderConfig(
-        provider_name=provider_name,
-        credentials=_provider_credentials(provider_name, api_key),
-        model_name=_provider_model(provider_name),
-    )
+    try:
+        config = resolve_llm_provider_config(provider=provider_name, api_key=api_key)
+    except ValueError as exc:
+        pytest.skip(str(exc))
     return config, api_key
 
 
@@ -177,3 +189,166 @@ def test_compare_runs_live(tmp_path: Path, live_llm_config: tuple[LLMProviderCon
     assert payload.status == "success"
     assert payload.error_category is None
     _assert_secret_absent(api_key, text, trace_url, asdict(payload))
+
+
+@pytest.mark.usefixtures("verify_default_smoke_selection")
+@pytest.mark.parametrize(
+    ("provider", "key_env", "provider_module"),
+    [
+        ("openai", "OPENAI_API_KEY", "langchain_openai"),
+        ("azure_openai", "PA_STREAMLIT_API_KEY", "langchain_openai"),
+        ("anthropic", "CLAUDE_API_STRANSKE", "langchain_anthropic"),
+    ],
+)
+def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_the_opt_in_smoke(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    socket_connect_guard,
+    provider: str,
+    key_env: str,
+    provider_module: str,
+) -> None:
+    """Exercise the opted-in smoke test through the provider SDK with offline replies."""
+    pytest.importorskip(provider_module)
+    import httpx
+    from langchain_core import globals as langchain_globals
+    from langchain_core.caches import InMemoryCache
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration
+    from langsmith import tracing_context
+
+    attempts, _ = socket_connect_guard
+    monkeypatch.setattr(config_patch_chain, "_langsmith_enabled", lambda: False)
+    monkeypatch.setattr(config_patch_chain, "record_fleet_event", lambda _event: None)
+    monkeypatch.setenv("PA_LLM_LIVE", "1")
+    monkeypatch.setenv("PA_LLM_PROVIDER", provider)
+    monkeypatch.setenv("PA_LLM_MODEL", "smoke-model")
+    monkeypatch.setenv("PA_LLM_BASE_URL", "https://provider.example.invalid")
+    monkeypatch.setenv("PA_LLM_API_VERSION", "2024-10-21")
+    monkeypatch.setenv(key_env, "offline-placeholder")
+
+    try:
+        live_config: tuple[LLMProviderConfig, str] = request.getfixturevalue("live_llm_config")
+    except pytest.skip.Exception as exc:
+        pytest.fail(f"Opted-in smoke config skipped unexpectedly ({exc})")
+    assert live_config[0].provider_name == provider
+
+    prompt = build_config_patch_prompt(
+        current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+        instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+    )
+    provider_calls = 0
+
+    def respond(request, response_type):
+        nonlocal provider_calls
+        assert request.method == "POST"
+        assert request.url.host == "provider.example.invalid"
+        if provider == "azure_openai":
+            assert request.url.path == "/openai/deployments/smoke-model/chat/completions"
+            assert request.url.params["api-version"] == "2024-10-21"
+        elif provider == "anthropic":
+            assert request.url.path == "/v1/messages"
+        else:
+            assert request.url.path == "/chat/completions"
+        payload = json.loads(request.content)
+        assert payload["model"] == "smoke-model"
+        user_content = [
+            text
+            for message in payload["messages"]
+            if message["role"] == "user"
+            for text in _string_values(message["content"])
+        ]
+        assert prompt in user_content, f"{provider} payload missing the user prompt"
+        provider_calls += 1
+        if provider == "anthropic":
+            body = {
+                "id": "msg_smoke",
+                "type": "message",
+                "role": "assistant",
+                "model": "smoke-model",
+                "content": [{"type": "text", "text": reply}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        else:
+            body = {
+                "id": "chatcmpl_smoke",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "smoke-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": reply},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        return response_type(200, json=body)
+
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda _, req: respond(req, httpx.Response)
+    )
+    # Newer provider SDKs can use httpx2 in place of httpx.
+    try:
+        import httpx2
+    except ImportError:
+        pass
+    else:
+        monkeypatch.setattr(
+            httpx2.HTTPTransport, "handle_request", lambda _, req: respond(req, httpx2.Response)
+        )
+
+    expected_patch = {"set": {"n_simulations": 5000}}
+    exact_reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
+    cache = InMemoryCache()
+    monkeypatch.setattr(
+        cache, "lookup", lambda *_: [ChatGeneration(message=AIMessage(content=exact_reply))]
+    )
+    monkeypatch.setattr(langchain_globals, "_llm_cache", cache)
+    with tracing_context(enabled=False):
+        reply = exact_reply
+        test_config_chat_live(live_config)
+        reply = "```json\n" + exact_reply + "\n```"
+        test_config_chat_live(live_config)
+
+        reply = ""
+        with pytest.raises(ValueError, match="non-empty mapping"):
+            test_config_chat_live(live_config)
+
+        for patch in (
+            {},
+            {"set": {"n_simulations": 2500}},
+            {"set": {"n_simulations": 5000, "n_months": 24}},
+        ):
+            reply = json.dumps({"patch": patch})
+            with pytest.raises(AssertionError, match="expected normalized patch set"):
+                test_config_chat_live(live_config)
+
+        reply = json.dumps({"patch": {**expected_patch, "remove": ["sleeve_max_te"]}})
+        with pytest.raises(AssertionError, match="expected only patch.set"):
+            test_config_chat_live(live_config)
+
+        reply = json.dumps({"patch": expected_patch, "risk_flags": ["llm_fallback_heuristic"]})
+        with pytest.raises(AssertionError, match="heuristic"):
+            test_config_chat_live(live_config)
+
+    assert provider_calls == 8
+    assert attempts == []
+
+
+@pytest.mark.slow
+@pytest.mark.live_llm
+def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> None:
+    config, api_key = live_llm_config
+    # A live smoke run needs a fresh provider response even if LangChain has a global cache.
+    config = replace(config, client_kwargs={**config.client_kwargs, "cache": False})
+
+    result = run_config_patch_provider_chain(
+        current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+        instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+        provider_config=config,
+    )
+
+    assert_exact_provider_config_chat_patch(result)
+    _assert_secret_absent(api_key, result.summary, result.trace_url, result.patch.set)

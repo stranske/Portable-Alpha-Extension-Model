@@ -8,15 +8,83 @@ from contextlib import nullcontext
 
 import pytest
 
+from pa_core.llm import config_patch_chain, provider
 from pa_core.llm.config_patch import ConfigPatchValidationError
 from pa_core.llm.config_patch_chain import (
+    CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+    CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
+    CONFIG_CHAT_SMOKE_INSTRUCTION,
     _build_validation_error,
     _extract_trace_candidate,
     _split_trace_metadata,
+    assert_exact_provider_config_chat_patch,
     build_config_patch_prompt,
     parse_chain_output,
     run_config_patch_chain,
+    run_config_patch_provider_chain,
 )
+
+
+def test_offline_controls_reject_empty_wrong_and_heuristic_provider_edits(
+    monkeypatch, socket_connect_guard
+) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+    from langsmith import tracing_context
+
+    monkeypatch.setattr(config_patch_chain, "_langsmith_enabled", lambda: False)
+    monkeypatch.setattr(config_patch_chain, "record_fleet_event", lambda _event: None)
+    config = provider.LLMProviderConfig("anthropic", {"api_key": "sk-synthetic"})
+
+    def run_with_reply(reply: AIMessage) -> config_patch_chain.ConfigPatchChainResult:
+        monkeypatch.setattr(provider, "create_llm", lambda _config: RunnableLambda(lambda _: reply))
+        with tracing_context(enabled=False):
+            return run_config_patch_provider_chain(
+                current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+                instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+                provider_config=config,
+            )
+
+    expected_patch = {"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}
+    accepted = run_with_reply(
+        AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "A scalar replacement is needed."},
+                {"type": "text", "text": json.dumps({"patch": expected_patch})},
+            ]
+        )
+    )
+    assert_exact_provider_config_chat_patch(accepted)
+
+    for reply in (
+        AIMessage(content=""),
+        AIMessage(content=[{"type": "thinking", "thinking": "No reply."}]),
+    ):
+        with pytest.raises(ValueError, match="non-empty mapping"):
+            run_with_reply(reply)
+
+    for patch in ({}, {"set": {"n_simulations": 4000}}):
+        result = run_with_reply(AIMessage(content=json.dumps({"patch": patch})))
+        with pytest.raises(AssertionError, match="expected normalized patch set"):
+            assert_exact_provider_config_chat_patch(result)
+
+    extra_edit = {**expected_patch, "remove": ["sleeve_max_te"]}
+    result = run_with_reply(AIMessage(content=json.dumps({"patch": extra_edit})))
+    with pytest.raises(AssertionError, match="expected only patch.set"):
+        assert_exact_provider_config_chat_patch(result)
+
+    for fallback in (
+        {"summary": "Applied heuristic instruction parsing."},
+        {"risk_flags": ["llm_fallback_heuristic"]},
+    ):
+        result = run_with_reply(
+            AIMessage(content=json.dumps({"patch": expected_patch, **fallback}))
+        )
+        with pytest.raises(AssertionError, match="heuristic"):
+            assert_exact_provider_config_chat_patch(result)
+
+    assert socket_connect_guard[0] == []
 
 
 def test_build_prompt_validates_inputs_and_includes_custom_rules() -> None:
@@ -48,6 +116,12 @@ def test_parse_chain_output_accepts_json_yaml_and_normalizes_risk_flags(
     raw_output, expected_flags
 ) -> None:
     assert parse_chain_output(raw_output).risk_flags == expected_flags
+
+
+@pytest.mark.parametrize("language", ["yaml", "yml"])
+def test_parse_chain_output_accepts_fenced_yaml(language: str) -> None:
+    result = parse_chain_output(f"```{language}\npatch:\n  set:\n    n_simulations: 5000\n```")
+    assert_exact_provider_config_chat_patch(result)
 
 
 @pytest.mark.parametrize("raw_output", ["", "[]", 3, ("not", "a supported tuple")])
