@@ -118,6 +118,12 @@ def test_parse_chain_output_accepts_json_yaml_and_normalizes_risk_flags(
     assert parse_chain_output(raw_output).risk_flags == expected_flags
 
 
+@pytest.mark.parametrize("language", ["yaml", "yml"])
+def test_parse_chain_output_accepts_fenced_yaml(language: str) -> None:
+    result = parse_chain_output(f"```{language}\npatch:\n  set:\n    n_simulations: 5000\n```")
+    assert_exact_provider_config_chat_patch(result)
+
+
 @pytest.mark.parametrize("raw_output", ["", "[]", 3, ("not", "a supported tuple")])
 def test_parse_chain_output_rejects_non_mapping_payloads(raw_output) -> None:
     with pytest.raises(ValueError, match="mapping"):
