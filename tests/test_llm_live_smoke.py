@@ -27,8 +27,36 @@ from pa_core.llm.provider import LLMProviderConfig, create_llm
 from pa_core.llm.result_explain import EXPLAIN_RESULTS_DISCLAIMER, explain_results_details
 
 
+@pytest.fixture(scope="module")
+def verify_default_smoke_selection() -> None:
+    smoke_file = Path(__file__).resolve()
+    env = {**os.environ, "PA_LLM_LIVE": "1"}
+    env.pop("PYTEST_ADDOPTS", None)
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", str(smoke_file)],
+        cwd=smoke_file.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert collected.returncode == pytest.ExitCode.OK, collected.stdout + collected.stderr
+    collected_names = {
+        line.split("::", 1)[1].split("[", 1)[0]
+        for line in collected.stdout.splitlines()
+        if "::" in line
+    }
+    assert "test_live_llm_smoke_tests_are_opt_in_by_default" in collected_names
+    live_tests = {"test_explain_results_live", "test_compare_runs_live", "test_config_chat_live"}
+    assert collected_names.isdisjoint(live_tests), collected.stdout
+
+
+@pytest.mark.usefixtures("verify_default_smoke_selection")
 def test_live_llm_smoke_tests_are_opt_in_by_default(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, socket_connect_guard
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    socket_connect_guard,
 ) -> None:
     monkeypatch.delenv("PA_LLM_LIVE", raising=False)
     monkeypatch.setenv("PA_LLM_PROVIDER", "openai")
@@ -163,6 +191,7 @@ def test_compare_runs_live(tmp_path: Path, live_llm_config: tuple[LLMProviderCon
     _assert_secret_absent(api_key, text, trace_url, asdict(payload))
 
 
+@pytest.mark.usefixtures("verify_default_smoke_selection")
 @pytest.mark.parametrize(
     ("provider", "key_env", "provider_module"),
     [
@@ -236,16 +265,24 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         with pytest.raises(ValueError, match="non-empty mapping"):
             test_config_chat_live(live_config)
 
-        for patch in ({}, {"set": {"n_simulations": 2500}}):
+        for patch in (
+            {},
+            {"set": {"n_simulations": 2500}},
+            {"set": {"n_simulations": 5000, "n_months": 24}},
+        ):
             reply = json.dumps({"patch": patch})
             with pytest.raises(AssertionError, match="expected normalized patch set"):
                 test_config_chat_live(live_config)
+
+        reply = json.dumps({"patch": {**expected_patch, "remove": ["sleeve_max_te"]}})
+        with pytest.raises(AssertionError, match="expected only patch.set"):
+            test_config_chat_live(live_config)
 
         reply = json.dumps({"patch": expected_patch, "risk_flags": ["llm_fallback_heuristic"]})
         with pytest.raises(AssertionError, match="heuristic"):
             test_config_chat_live(live_config)
 
-    assert provider_calls == 5
+    assert provider_calls == 7
     assert attempts == []
 
 
