@@ -720,7 +720,8 @@ def test_config_chat_real_page_displays_invocation_fallback(monkeypatch, socket_
 
     class OfflinePrompt:
         @staticmethod
-        def from_messages(_messages):
+        def from_messages(messages):
+            assert messages == [("human", "{prompt}")]
             return OfflinePrompt()
 
         def __or__(self, client):

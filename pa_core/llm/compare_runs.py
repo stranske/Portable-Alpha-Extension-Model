@@ -551,6 +551,7 @@ def _largest_metric_delta(
 
 __all__ = [
     "CompareRunsPayload",
+    "LLM_USER_PROMPT_MESSAGE_SPEC",
     "build_metric_catalog",
     "compare_runs",
     "format_config_diff",

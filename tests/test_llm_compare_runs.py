@@ -1089,6 +1089,82 @@ def test_prior_output_resolution_supports_absolute_and_legacy_basename_manifests
     assert loaded_legacy["monthly_TE"].iloc[0] == pytest.approx(0.025)
 
 
+def _load_offline_provider_client_class(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_module: str,
+    client_class: str,
+) -> type:
+    """Return the real provider client class, or an offline Anthropic BaseChatModel shim."""
+    import importlib
+    import importlib.util
+
+    if importlib.util.find_spec(provider_module) is not None:
+        return getattr(importlib.import_module(provider_module), client_class)
+
+    if provider_module != "langchain_anthropic":
+        provider_package = pytest.importorskip(provider_module)
+        return getattr(provider_package, client_class)
+
+    pytest.importorskip("langchain_core")
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from pydantic import ConfigDict, SecretStr
+
+    class _OfflineChatAnthropic(BaseChatModel):
+        model_config = ConfigDict(extra="allow")
+        model_name: str
+        api_key: SecretStr
+        max_tokens: int = 4096
+
+        @property
+        def _llm_type(self) -> str:
+            return "anthropic-chat"
+
+        def _get_request_payload(self, input_, *, stop=None, **kwargs):
+            messages = self._convert_input(input_).to_messages()
+            system_parts: list[str] = []
+            serialized: list[dict[str, object]] = []
+            for message in messages:
+                if message.type == "system":
+                    system_parts.append(str(message.content))
+                elif message.type == "human":
+                    serialized.append({"role": "user", "content": message.content})
+                elif message.type == "ai":
+                    serialized.append({"role": "assistant", "content": message.content})
+                else:
+                    serialized.append({"role": message.type, "content": message.content})
+            payload: dict[str, object] = {
+                "model": self.model_name,
+                "max_tokens": self.max_tokens,
+                "messages": serialized,
+            }
+            if system_parts:
+                payload["system"] = "\n\n".join(system_parts)
+            return payload
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise AssertionError("offline test must patch _generate before invoking")
+
+    fake_anthropic = types.ModuleType("langchain_anthropic")
+    fake_anthropic.ChatAnthropic = _OfflineChatAnthropic
+    monkeypatch.setitem(sys.modules, "langchain_anthropic", fake_anthropic)
+    return _OfflineChatAnthropic
+
+
+def _extract_nonempty_user_turn(payload: dict[str, object], *, context: str) -> str:
+    """Assert a serialized provider payload carries one nonempty user turn and return its text."""
+    messages = payload.get("messages")
+    assert isinstance(messages, list) and messages, f"{context}: expected nonempty messages"
+    roles = [message.get("role") for message in messages if isinstance(message, dict)]
+    assert roles == ["user"], f"{context}: expected ['user'], got {roles!r}"
+    content = messages[0]["content"]
+    if isinstance(content, list):
+        (block,) = content
+        assert block["type"] == "text"
+        content = block["text"]
+    assert isinstance(content, str) and content.strip(), f"{context}: expected nonempty user text"
+    return content
+
+
 @pytest.mark.parametrize("invocation_fails", [False, True], ids=["success", "fallback"])
 @pytest.mark.parametrize("feature", ["compare", "config_chat"])
 @pytest.mark.parametrize(
@@ -1111,17 +1187,18 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     feature: str,
     invocation_fails: bool,
 ) -> None:
-    """Verify each dashboard's provider request and rendered result offline."""
-    provider_package = pytest.importorskip(provider_module)
+    """Verify each dashboard's provider request, system-only failure contrast, and fallback UI."""
+    client_type = _load_offline_provider_client_class(monkeypatch, provider_module, client_class)
 
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage, SystemMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
 
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(tmp_path / "fleet.ndjson"))
-    payloads = []
+    payloads: list[dict[str, object]] = []
+    system_only_payloads: list[dict[str, object]] = []
     reply = "Offline comparison reply"
     if feature == "config_chat":
         reply = json.dumps(
@@ -1134,11 +1211,14 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
 
     def capture_request(client, messages, **kwargs):
         payloads.append(client._get_request_payload(messages))
+        if messages:
+            system_only_payloads.append(
+                client._get_request_payload([SystemMessage(content=str(messages[0].content))])
+            )
         if invocation_fails:
             raise RuntimeError("Offline provider invocation failed")
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=reply))])
 
-    client_type = getattr(provider_package, client_class)
     monkeypatch.setattr(client_type, "_generate", capture_request)
     api_key = "offline-placeholder"
     azure_settings = (
@@ -1170,10 +1250,14 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
                 "api_version"
             ]
         comparison_llm.render_comparison_llm_panel(
-            summary_df=pd.DataFrame({"monthly_TE": [0.03]}),
+            summary_df=pd.DataFrame(
+                {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+            ),
             manifest_data={"seed": 2},
             run_key=run_key,
-            prior_summary_df=pd.DataFrame({"monthly_TE": [0.01]}),
+            prior_summary_df=pd.DataFrame(
+                {"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}
+            ),
             prior_manifest_data={"seed": 1},
         )
         (comparison,) = [
@@ -1188,12 +1272,18 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
             if kind == "caption" and message.startswith("LLM fallback:")
         ]
         if invocation_fails:
+            assert comparison.status == "fallback"
+            assert comparison.error_category == "RuntimeError"
             assert fallback_notices == ["LLM fallback: fallback (RuntimeError)."]
             assert any(
-                kind == "markdown" and message.startswith("Run-to-run comparison summary:")
+                kind == "markdown"
+                and message.startswith("Run-to-run comparison summary:")
+                and "monthly_TE: prior=1.0000%, current=3.0000%, delta=+2.0000%" in message
                 for kind, message in panel.messages
             )
         else:
+            assert comparison.status == "success"
+            assert comparison.error_category is None
             assert fallback_notices == []
             assert ("markdown", reply) in panel.messages
     else:
@@ -1215,27 +1305,31 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
         wizard.button(key="wizard_config_chat_preview_btn").click().run(timeout=30)
 
         assert not wizard.exception
+        preview = wizard.session_state["wizard_config_chat_preview"]
         expected_simulations = 5000 if invocation_fails else 8000
-        assert wizard.session_state["wizard_config_chat_preview"]["patch"]["set"] == {
-            "n_simulations": expected_simulations
-        }
+        assert preview["patch"]["set"] == {"n_simulations": expected_simulations}
+        assert ("llm_fallback_heuristic" in preview["risk_flags"]) == invocation_fails
         assert (
             any(warning.value == "Risk flags: llm_fallback_heuristic" for warning in wizard.warning)
             == invocation_fails
         )
 
     (payload,) = payloads
-    messages = payload["messages"]
-    assert [message["role"] for message in messages] == ["user"]
-    content = messages[0]["content"]
-    if isinstance(content, list):
-        (block,) = content
-        assert block["type"] == "text"
-        content = block["text"]
+    content = _extract_nonempty_user_turn(payload, context=f"{provider} {feature}")
     if feature == "compare":
         assert content == expected_prompt
         assert content.endswith(f"Questions:\n- {question}")
     else:
         assert content.startswith("You are generating a wizard config patch.")
         assert content.endswith(f"Instruction:\n{instruction}")
+
+    (system_only_payload,) = system_only_payloads
+    with pytest.raises(AssertionError):
+        _extract_nonempty_user_turn(
+            system_only_payload, context=f"{provider} {feature} system-only"
+        )
+    if provider == "anthropic":
+        assert system_only_payload["messages"] == []
+    else:
+        assert [message["role"] for message in system_only_payload["messages"]] == ["system"]
     assert socket_connect_guard[0] == []
