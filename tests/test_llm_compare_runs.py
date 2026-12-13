@@ -19,7 +19,6 @@ from pa_core.llm.compare_runs import (
     load_prior_manifest,
     load_prior_summary,
 )
-from pa_core.llm.prompts import build_comparison_prompt
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.manifest import ManifestWriter
 
@@ -1090,6 +1089,8 @@ def test_prior_output_resolution_supports_absolute_and_legacy_basename_manifests
     assert loaded_legacy["monthly_TE"].iloc[0] == pytest.approx(0.025)
 
 
+@pytest.mark.parametrize("invocation_fails", [False, True], ids=["success", "fallback"])
+@pytest.mark.parametrize("feature", ["compare", "config_chat"])
 @pytest.mark.parametrize(
     ("provider", "provider_module", "client_class"),
     [
@@ -1107,131 +1108,134 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     provider: str,
     provider_module: str,
     client_class: str,
+    feature: str,
+    invocation_fails: bool,
 ) -> None:
-    """Verify provider message serialization and both dashboard fallback indicators offline."""
+    """Verify each dashboard's provider request and rendered result offline."""
     provider_package = pytest.importorskip(provider_module)
 
     from langchain_core.messages import AIMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
-    from streamlit.testing.v1 import AppTest
-    from test_dashboard_comparison_llm import FakeStreamlit
-
-    from dashboard.components import comparison_llm
-    from pa_core.wizard_schema import AnalysisMode, get_default_config
 
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(tmp_path / "fleet.ndjson"))
     payloads = []
+    reply = "Offline comparison reply"
+    if feature == "config_chat":
+        reply = json.dumps(
+            {
+                "patch": {"set": {"n_simulations": 8000}},
+                "summary": "Offline provider patch accepted.",
+                "risk_flags": [],
+            }
+        )
 
     def capture_request(client, messages, **kwargs):
         payloads.append(client._get_request_payload(messages))
+        if invocation_fails:
+            raise RuntimeError("Offline provider invocation failed")
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=reply))])
-
-    def user_content(payload, feature):
-        messages = payload["messages"]
-        assert [message["role"] for message in messages] == ["user"], f"{provider} {feature}"
-        content = messages[0]["content"]
-        if isinstance(content, list):
-            (block,) = content
-            assert block["type"] == "text"
-            return block["text"]
-        return content
 
     client_type = getattr(provider_package, client_class)
     monkeypatch.setattr(client_type, "_generate", capture_request)
     api_key = "offline-placeholder"
-    endpoint = "https://portable-alpha.openai.azure.com"
-    api_version = "2024-10-21"
     azure_settings = (
-        {"base_url": endpoint, "api_version": api_version} if provider == "azure_openai" else {}
-    )
-    provider_config = llm_settings.resolve_llm_provider_config(
-        provider=provider, api_key=api_key, **azure_settings
-    )
-
-    compare_prompt = build_comparison_prompt(
-        {"label": "current", "metric_catalog": {"monthly_TE": 0.03}},
-        {"label": "prior", "metric_catalog": {"monthly_TE": 0.01}},
-        questions="What changed?",
-    )
-    reply = "Offline reply"
-    assert (
-        _invoke_comparison_llm(
-            compare_prompt,
-            provider_config=provider_config,
-            provider_name=None,
-            model_name=None,
-            api_key=None,
-        )
-        == reply
-    )
-    assert user_content(payloads[0], "Compare") == compare_prompt
-
-    instruction = "increase simulations to 5000"
-    reply = json.dumps(
         {
-            "patch": {"set": {"n_simulations": 8000}},
-            "summary": "Offline provider patch accepted.",
-            "risk_flags": [],
+            "base_url": "https://portable-alpha.openai.azure.com",
+            "api_version": "2024-10-21",
         }
-    )
-    wizard = AppTest.from_file(str(project_root / "dashboard/pages/3_Scenario_Wizard.py"))
-    wizard.session_state["wizard_step"] = 1
-    wizard.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
-    wizard.session_state["wizard_config_chat_provider"] = provider
-    wizard.session_state[f"wizard_config_chat_api_key::{provider}"] = api_key
-    for name, value in azure_settings.items():
-        wizard.session_state[f"wizard_config_chat_{name}"] = value
-    wizard.run(timeout=30)
-    assert not wizard.exception
-    wizard.text_area(key="wizard_config_chat_instruction").input(instruction)
-    wizard.button(key="wizard_config_chat_preview_btn").click().run(timeout=30)
-
-    assert not wizard.exception
-    assert len(payloads) == 2
-    config_prompt = user_content(payloads[1], "Config Chat")
-    assert config_prompt.startswith("You are generating a wizard config patch.")
-    assert config_prompt.endswith(f"Instruction:\n{instruction}")
-    assert wizard.session_state["wizard_config_chat_preview"]["patch"]["set"] == {
-        "n_simulations": 8000
-    }
-
-    def fail_request(client, messages, **kwargs):
-        payloads.append(client._get_request_payload(messages))
-        raise RuntimeError("Offline provider invocation failed")
-
-    monkeypatch.setattr(client_type, "_generate", fail_request)
-    panel = FakeStreamlit(button_value=True)
-    monkeypatch.setattr(comparison_llm, "st", panel)
-    monkeypatch.setattr(comparison_llm, "default_provider", lambda: provider)
-    monkeypatch.setattr(comparison_llm, "default_api_key", lambda _provider: api_key)
-    monkeypatch.setattr(
-        comparison_llm, "resolve_llm_provider_config", lambda **_kwargs: provider_config
-    )
-    comparison_llm.render_comparison_llm_panel(
-        summary_df=pd.DataFrame({"monthly_TE": [0.03]}),
-        manifest_data={"seed": 2},
-        run_key="offline-invocation-fallback",
-        prior_summary_df=pd.DataFrame({"monthly_TE": [0.01]}),
-        prior_manifest_data={"seed": 1},
+        if provider == "azure_openai"
+        else {}
     )
 
-    assert len(payloads) == 3
-    assert ("caption", "LLM fallback: fallback (RuntimeError).") in panel.messages
-    assert any(
-        kind == "markdown" and message.startswith("Run-to-run comparison summary:")
-        for kind, message in panel.messages
-    )
+    if feature == "compare":
+        from test_dashboard_comparison_llm import FakeStreamlit
 
-    wizard.button(key="wizard_config_chat_preview_btn").click().run(timeout=30)
+        from dashboard.components import comparison_llm
 
-    assert not wizard.exception
-    assert len(payloads) == 4
-    assert user_content(payloads[3], "Config Chat fallback") == config_prompt
-    assert wizard.session_state["wizard_config_chat_preview"]["patch"]["set"] == {
-        "n_simulations": 5000
-    }
-    assert any(warning.value == "Risk flags: llm_fallback_heuristic" for warning in wizard.warning)
+        panel = FakeStreamlit(button_value=True)
+        monkeypatch.setattr(comparison_llm, "st", panel)
+        monkeypatch.setattr(comparison_llm, "default_provider", lambda: provider)
+        run_key = "offline-invocation"
+        question = "What changed?"
+        panel.session_state[f"{comparison_llm._QUESTIONS_KEY}::{run_key}"] = question
+        panel.session_state[f"{comparison_llm._API_KEY_KEY}::{run_key}::{provider}"] = api_key
+        if azure_settings:
+            panel.session_state[f"{comparison_llm._BASE_URL_KEY}::{run_key}"] = azure_settings[
+                "base_url"
+            ]
+            panel.session_state[f"{comparison_llm._API_VERSION_KEY}::{run_key}"] = azure_settings[
+                "api_version"
+            ]
+        comparison_llm.render_comparison_llm_panel(
+            summary_df=pd.DataFrame({"monthly_TE": [0.03]}),
+            manifest_data={"seed": 2},
+            run_key=run_key,
+            prior_summary_df=pd.DataFrame({"monthly_TE": [0.01]}),
+            prior_manifest_data={"seed": 1},
+        )
+        (comparison,) = [
+            value
+            for key, value in panel.session_state.items()
+            if key.startswith("comparison_payload::")
+        ]
+        expected_prompt = comparison.prompt
+        fallback_notices = [
+            message
+            for kind, message in panel.messages
+            if kind == "caption" and message.startswith("LLM fallback:")
+        ]
+        if invocation_fails:
+            assert fallback_notices == ["LLM fallback: fallback (RuntimeError)."]
+            assert any(
+                kind == "markdown" and message.startswith("Run-to-run comparison summary:")
+                for kind, message in panel.messages
+            )
+        else:
+            assert fallback_notices == []
+            assert ("markdown", reply) in panel.messages
+    else:
+        from streamlit.testing.v1 import AppTest
+
+        from pa_core.wizard_schema import AnalysisMode, get_default_config
+
+        instruction = "increase simulations to 5000"
+        wizard = AppTest.from_file(str(project_root / "dashboard/pages/3_Scenario_Wizard.py"))
+        wizard.session_state["wizard_step"] = 1
+        wizard.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
+        wizard.session_state["wizard_config_chat_provider"] = provider
+        wizard.session_state[f"wizard_config_chat_api_key::{provider}"] = api_key
+        for name, value in azure_settings.items():
+            wizard.session_state[f"wizard_config_chat_{name}"] = value
+        wizard.run(timeout=30)
+        assert not wizard.exception
+        wizard.text_area(key="wizard_config_chat_instruction").input(instruction)
+        wizard.button(key="wizard_config_chat_preview_btn").click().run(timeout=30)
+
+        assert not wizard.exception
+        expected_simulations = 5000 if invocation_fails else 8000
+        assert wizard.session_state["wizard_config_chat_preview"]["patch"]["set"] == {
+            "n_simulations": expected_simulations
+        }
+        assert (
+            any(warning.value == "Risk flags: llm_fallback_heuristic" for warning in wizard.warning)
+            == invocation_fails
+        )
+
+    (payload,) = payloads
+    messages = payload["messages"]
+    assert [message["role"] for message in messages] == ["user"]
+    content = messages[0]["content"]
+    if isinstance(content, list):
+        (block,) = content
+        assert block["type"] == "text"
+        content = block["text"]
+    if feature == "compare":
+        assert content == expected_prompt
+        assert content.endswith(f"Questions:\n- {question}")
+    else:
+        assert content.startswith("You are generating a wizard config patch.")
+        assert content.endswith(f"Instruction:\n{instruction}")
     assert socket_connect_guard[0] == []
