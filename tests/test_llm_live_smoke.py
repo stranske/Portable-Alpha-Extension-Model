@@ -20,6 +20,7 @@ from pa_core.llm.config_patch_chain import (
     CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
     CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
     CONFIG_CHAT_SMOKE_INSTRUCTION,
+    ConfigPatchChainResult,
     assert_exact_provider_config_chat_patch,
     build_config_patch_prompt,
     run_config_patch_provider_chain,
@@ -361,13 +362,19 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
     exact_reply = json.dumps({"patch": expected_patch, "summary": "Increase simulations."})
     with tracing_context(enabled=False):
         reply = exact_reply
-        test_config_chat_live(live_config)
+        assert (
+            run_config_chat_live_smoke(live_config).patch.set
+            == CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET
+        )
         reply = "```json\n" + exact_reply + "\n```"
-        test_config_chat_live(live_config)
+        assert (
+            run_config_chat_live_smoke(live_config).patch.set
+            == CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET
+        )
 
         reply = ""
         with pytest.raises(ValueError, match="non-empty mapping"):
-            test_config_chat_live(live_config)
+            run_config_chat_live_smoke(live_config)
 
         for patch in (
             {},
@@ -376,29 +383,34 @@ def test_weekly_review_verify_the_exact_provider_generated_config_chat_edit_in_t
         ):
             reply = json.dumps({"patch": patch})
             with pytest.raises(AssertionError, match="expected normalized patch set"):
-                test_config_chat_live(live_config)
+                run_config_chat_live_smoke(live_config)
 
         reply = json.dumps({"patch": {**expected_patch, "remove": ["sleeve_max_te"]}})
         with pytest.raises(AssertionError, match="expected only patch.set"):
-            test_config_chat_live(live_config)
+            run_config_chat_live_smoke(live_config)
 
         reply = json.dumps({"patch": expected_patch, "risk_flags": ["llm_fallback_heuristic"]})
         with pytest.raises(AssertionError, match="heuristic"):
-            test_config_chat_live(live_config)
+            run_config_chat_live_smoke(live_config)
 
         reply = json.dumps(
             {"patch": expected_patch, "summary": "Applied heuristic instruction parsing."}
         )
         with pytest.raises(AssertionError, match="heuristic summary"):
-            test_config_chat_live(live_config)
+            run_config_chat_live_smoke(live_config)
 
     assert provider_calls == 9
     assert attempts == []
 
 
-@pytest.mark.slow
-@pytest.mark.live_llm
-def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> None:
+def run_config_chat_live_smoke(
+    live_llm_config: tuple[LLMProviderConfig, str],
+) -> ConfigPatchChainResult:
+    """Run the opted-in Config Chat smoke through the production provider chain.
+
+    Succeeds only when the hosted provider returns the exact normalized smoke patch.
+    """
+
     config, api_key = live_llm_config
     # A live smoke run needs a fresh provider response even if LangChain has a global cache.
     config = replace(config, client_kwargs={**config.client_kwargs, "cache": False})
@@ -414,3 +426,10 @@ def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> Non
     )
     assert result.patch.set == CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET
     _assert_secret_absent(api_key, result.summary, result.trace_url, result.patch.set)
+    return result
+
+
+@pytest.mark.slow
+@pytest.mark.live_llm
+def test_config_chat_live(live_llm_config: tuple[LLMProviderConfig, str]) -> None:
+    run_config_chat_live_smoke(live_llm_config)
