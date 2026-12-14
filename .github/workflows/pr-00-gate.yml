@@ -110,7 +110,8 @@ jobs:
     needs: detect
     if: >-
       ${{
-        needs.detect.outputs.is_docs_only != 'true' &&
+        (needs.detect.outputs.is_docs_only != 'true' ||
+          contains(github.event.pull_request.labels.*.name, 'verify:full')) &&
         needs.detect.outputs.is_python_code == 'true'
       }}
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
