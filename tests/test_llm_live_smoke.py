@@ -225,6 +225,15 @@ def live_llm_config() -> tuple[LLMProviderConfig, str]:
     return resolve_effective_live_smoke_provider_config()
 
 
+@pytest.fixture
+def isolate_offline_provider_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep local Streamlit secrets out of tests that supply synthetic settings."""
+    import streamlit as st
+
+    monkeypatch.setattr(st, "secrets", {})
+
+
+@pytest.mark.usefixtures("isolate_offline_provider_settings")
 def test_resolve_effective_live_smoke_provider_config_matches_dashboard_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -350,7 +359,7 @@ def test_compare_runs_live(tmp_path: Path, live_llm_config: tuple[LLMProviderCon
     _assert_secret_absent(api_key, text, trace_url, asdict(payload))
 
 
-@pytest.mark.usefixtures("verify_default_smoke_selection")
+@pytest.mark.usefixtures("verify_default_smoke_selection", "isolate_offline_provider_settings")
 @pytest.mark.parametrize(
     ("provider", "key_env", "provider_module"),
     [
