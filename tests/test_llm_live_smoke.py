@@ -42,8 +42,9 @@ _ISSUE_ACCEPTANCE_FOCUSED_SMOKE_CMD = (
 
 _DEFAULT_SMOKE_SOCKET_GUARD = """
 import socket
-import subprocess
 import sys
+
+import pytest
 
 
 def _blocked_connect(self, address):
@@ -54,7 +55,7 @@ def _blocked_connect(self, address):
 
 
 socket.socket.connect = _blocked_connect
-raise SystemExit(subprocess.call([sys.executable, "-m", "pytest", "-q", *sys.argv[1:]]))
+raise SystemExit(pytest.main(["-q", *sys.argv[1:]]))
 """.strip()
 
 
@@ -95,7 +96,7 @@ def test_issue_acceptance_focused_smoke_command_matches_subprocess_argv() -> Non
 
 
 @pytest.fixture(scope="module")
-def verify_default_smoke_selection() -> None:
+def verify_default_smoke_selection(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Pin the default smoke-file selection: offline regressions only, no live_llm smokes."""
 
     if os.environ.get(_DEFAULT_SMOKE_SUBPROCESS_ENV) == "1":
@@ -145,6 +146,30 @@ def verify_default_smoke_selection() -> None:
         timeout=120,
     )
     assert executed.returncode == pytest.ExitCode.OK, executed.stdout + executed.stderr
+
+    probe = tmp_path_factory.mktemp("socket-guard") / "test_attempted_connection.py"
+    probe.write_text(
+        """import socket
+
+
+def test_attempted_connection():
+    with socket.socket() as listener, socket.socket() as client:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client.connect(listener.getsockname())
+""",
+        encoding="utf-8",
+    )
+    blocked = subprocess.run(
+        [sys.executable, "-c", _DEFAULT_SMOKE_SOCKET_GUARD, str(probe)],
+        cwd=smoke_file.parents[1],
+        env=env_with_provider_credentials,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert blocked.returncode == pytest.ExitCode.TESTS_FAILED, blocked.stdout + blocked.stderr
+    assert "socket.connect blocked during default LLM smoke selection" in blocked.stdout
 
     env_offline_subprocess = {**env, _DEFAULT_SMOKE_SUBPROCESS_ENV: "1"}
     focused_weekly_review = subprocess.run(
