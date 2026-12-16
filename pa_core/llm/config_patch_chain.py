@@ -287,18 +287,29 @@ def invoke_config_patch_llm(prompt: str, *, provider_config: LLMProviderConfig) 
     return response.text.strip()
 
 
+def build_config_patch_invoke_llm(
+    provider_config: LLMProviderConfig,
+) -> Callable[[str], str]:
+    """Build the production Config Chat invoke callable without wizard heuristics."""
+
+    def _invoke(prompt: str) -> str:
+        return invoke_config_patch_llm(prompt, provider_config=provider_config)
+
+    return _invoke
+
+
 def run_config_patch_provider_chain(
     *,
     current_config: Mapping[str, Any],
     instruction: str,
     provider_config: LLMProviderConfig,
 ) -> ConfigPatchChainResult:
-    """Run ``run_config_patch_chain`` through ``invoke_config_patch_llm``."""
+    """Run ``run_config_patch_chain`` through the production provider invoke callable."""
 
     return run_config_patch_chain(
         current_config=current_config,
         instruction=instruction,
-        invoke_llm=lambda prompt: invoke_config_patch_llm(prompt, provider_config=provider_config),
+        invoke_llm=build_config_patch_invoke_llm(provider_config),
         provider_name=provider_config.provider_name,
         model_name=provider_config.model_name,
     )
@@ -486,6 +497,7 @@ __all__ = [
     "CONFIG_PATCH_LLM_MESSAGE_SPEC",
     "ConfigPatchChainResult",
     "assert_exact_provider_config_chat_patch",
+    "build_config_patch_invoke_llm",
     "build_config_patch_prompt",
     "invoke_config_patch_llm",
     "parse_chain_output",
