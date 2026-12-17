@@ -530,6 +530,7 @@ pluggy==1.6.0
     # via
     #   pytest
     #   pytest-cov
+    #   pytest-xdist
 pre-commit==4.6.1
     # via portable-alpha-extension-model (pyproject.toml)
 prometheus-client==0.26.0
@@ -610,7 +611,7 @@ pytest-datadir==1.8.0
     # via pytest-regressions
 pytest-regressions==2.11.0
     # via app-baseline-kit
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
     # via portable-alpha-extension-model (pyproject.toml)
 python-dateutil==2.9.0.post0
     # via
@@ -702,7 +703,7 @@ rpds-py==2026.6.3
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.6
+ruff==0.17.7
     # via portable-alpha-extension-model (pyproject.toml)
 secretstorage==3.5.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x' and sys_platform == 'linux'
     # via keyring
@@ -821,6 +822,7 @@ types-pyyaml==6.0.12.20260724
     # via portable-alpha-extension-model (pyproject.toml)
 typing-extensions==4.16.0
     # via
+    #   altair
     #   anthropic
     #   beautifulsoup4
     #   jupyter-client

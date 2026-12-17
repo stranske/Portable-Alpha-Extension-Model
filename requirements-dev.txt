@@ -5,7 +5,7 @@ openpyxl
 jupyter
 pytest==9.2.0
 hypothesis
-ruff==0.17.6
+ruff==0.17.7
 pydantic
 rich
 PyYAML>=6
@@ -20,7 +20,7 @@ xlsxwriter         # already implied in reporting/
 black==26.12.0      # Code formatting
 pre-commit         # Git hooks
 pytest-cov==7.1.0  # Test coverage
-pytest-xdist==3.8.0  # Parallel testing
+pytest-xdist==3.9.0  # Parallel testing
 bandit             # Security linting
 mypy==2.4.1        # Additional type checking
 types-PyYAML       # Type stubs for PyYAML
