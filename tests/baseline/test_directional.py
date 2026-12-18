@@ -62,6 +62,8 @@ def test_directional(scen, baseline_summary, record_property):
         f"control={control:.6g} variant={variant:.6g} {scen['direction']} -> {holds}"
     )
     record_property("directional", msg)
+    if scen["id"] == "active_share_up_raise_te":
+        assert variant > control, "Active share must strictly increase tracking error -- " + msg
     if scen.get("enforce"):
         assert holds, "Economically wrong direction -- " + msg
     elif not holds:

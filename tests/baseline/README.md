@@ -62,10 +62,10 @@ is zeroed. No simulation source or golden output is modified by this change.
 
 The generated report separates touched, observed-read and behavioral columns.
 The six-correlation scenario establishes joint directional behavior, not
-independent numerical influence of each varied field. `active_share` remains
-report-only: its config-validation/derived-agent path is outside this recorder,
-so an unobserved read is not a claim that the input is ignored globally. The
-read gate covers enforced runtime scenarios; report-only unknowns stay visible.
+independent numerical influence of each varied field. The funded `active_share`
+scenario enforces a strict tracking-error increase. Its read evidence records
+the derived value consumed by the active-extension agent, distinct from a
+top-level configuration read. The read gate covers enforced runtime scenarios.
 Broad repository coverage remains owned by #2336.
 
 ```bash

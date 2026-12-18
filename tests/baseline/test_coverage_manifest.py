@@ -47,7 +47,8 @@ def _manifest() -> CoverageManifest:
     return CoverageManifest(
         all_keys=set(type(adapter._base_config()).model_fields),
         touched_keys=_touched_inputs(catalog),
-        read_keys=set(reads),
+        read_keys=(set(reads) - {"active_share", adapter.DERIVED_ACTIVE_SHARE})
+        | ({"active_share"} if adapter.DERIVED_ACTIVE_SHARE in reads else set()),
         priority_params=list(catalog["priority_params"]),
         title="PAEM baseline coverage manifest",
     )
@@ -95,9 +96,30 @@ def test_recording_preserves_real_numerical_results():
     assert {"mu_H", "sigma_H", "internal_pa_financing_mean_month"} <= reads
 
 
+def test_active_share_derived_read(catalog):
+    scenario = next(scen for scen in catalog["scenarios"] if scen["id"] == "active_share_up_raise_te")
+    variant_patch = _variant_patch(scenario)
+    cases = (({}, adapter.base_field("active_share")), (variant_patch, variant_patch["active_share"]))
+    for patch, expected in cases:
+        reads: set[str] = set()
+        values: list[float] = []
+        adapter.run(patch, read_keys=reads, derived_reads=values)
+        assert adapter.DERIVED_ACTIVE_SHARE in reads
+        assert values and all(value == expected for value in values), (expected, values)
+
+
+def test_top_level_active_share_read_does_not_satisfy_coverage(monkeypatch):
+    monkeypatch.setattr(f"{__name__}._observations", lambda: ({"active_share"}, set()))
+    with pytest.raises(AssertionError, match="active_share"):
+        _require_reads(_manifest(), {"active_share"})
+
+
 def test_emit_coverage_report():
     manifest = _manifest()
     _, proven = _observations()
+    values: list[float] = []
+    control = adapter.metric(adapter.run(), "ActiveExt", "monthly_TE")
+    variant = adapter.metric(adapter.run({"active_share": 0.8}, derived_reads=values), "ActiveExt", "monthly_TE")
     lines = [
         manifest.to_markdown().rstrip(),
         "",
@@ -123,9 +145,10 @@ def test_emit_coverage_report():
         "`internal_pa_financing_mean_month` funds InternalPA; the separate",
         "`internal_financing_mean_month` is the margin-financing input and is not",
         "substituted into that sleeve's directional claim.",
-        "`active_share` remains report-only in this returns-mode scenario. Its",
-        "validation/derived-agent construction is outside this runtime attribute",
-        "recorder; absence of a read is not proof that the input is globally ignored.",
+        "`active_share` read evidence is the derived ActiveExt.extra.active_share",
+        "value consumed by ActiveExtensionAgent.monthly_returns, not a top-level read.",
+        f"Seed {adapter.SEED}: ActiveExt monthly_TE control={control:.8g}, "
+        f"variant={variant:.8g}; variant derived active share={values[0]:.8g}.",
         "This bounded baseline is coordinated with broad coverage issue #2336;",
         "it makes no repository-wide coverage or universal parameter-influence claim.",
     ]
@@ -138,5 +161,5 @@ def test_emit_coverage_report():
         "| `internal_pa_financing_mean_month` | yes | yes | enforced directional scenario |"
         in emitted
     )
-    assert "| `active_share` | yes | not observed | unproven / report-only |" in emitted
+    assert "| `active_share` | yes | yes | enforced directional scenario |" in emitted
     assert manifest.read_keys
