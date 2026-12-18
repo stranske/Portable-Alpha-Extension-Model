@@ -97,9 +97,14 @@ def test_recording_preserves_real_numerical_results():
 
 
 def test_active_share_derived_read(catalog):
-    scenario = next(scen for scen in catalog["scenarios"] if scen["id"] == "active_share_up_raise_te")
+    scenario = next(
+        scen for scen in catalog["scenarios"] if scen["id"] == "active_share_up_raise_te"
+    )
     variant_patch = _variant_patch(scenario)
-    cases = (({}, adapter.base_field("active_share")), (variant_patch, variant_patch["active_share"]))
+    cases = (
+        ({}, adapter.base_field("active_share")),
+        (variant_patch, variant_patch["active_share"]),
+    )
     for patch, expected in cases:
         reads: set[str] = set()
         values: list[float] = []
@@ -119,7 +124,9 @@ def test_emit_coverage_report():
     _, proven = _observations()
     values: list[float] = []
     control = adapter.metric(adapter.run(), "ActiveExt", "monthly_TE")
-    variant = adapter.metric(adapter.run({"active_share": 0.8}, derived_reads=values), "ActiveExt", "monthly_TE")
+    variant = adapter.metric(
+        adapter.run({"active_share": 0.8}, derived_reads=values), "ActiveExt", "monthly_TE"
+    )
     lines = [
         manifest.to_markdown().rstrip(),
         "",

@@ -109,7 +109,9 @@ def _record_active_share(read_keys, derived_reads):
 
 
 def run(
-    patch: Mapping[str, Any] | None = None, *, read_keys: set[str] | None = None,
+    patch: Mapping[str, Any] | None = None,
+    *,
+    read_keys: set[str] | None = None,
     derived_reads: list[float] | None = None,
 ) -> pd.DataFrame:
     """Run the simulation with an input patch; return the summary indexed by Agent."""
