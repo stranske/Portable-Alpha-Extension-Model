@@ -96,12 +96,22 @@ def test_recording_preserves_real_numerical_results():
     assert {"mu_H", "sigma_H", "internal_pa_financing_mean_month"} <= reads
 
 
-def test_active_share_derived_read():
-    reads: set[str] = set()
-    values: list[float] = []
-    adapter.run({"active_share": 0.8}, read_keys=reads, derived_reads=values)
-    assert adapter.DERIVED_ACTIVE_SHARE in reads
-    assert values and all(value == 0.8 for value in values)
+def test_active_share_derived_read(catalog):
+    scenario = next(scen for scen in catalog["scenarios"] if scen["id"] == "active_share_up_raise_te")
+    variant_patch = _variant_patch(scenario)
+    cases = (({}, adapter.base_field("active_share")), (variant_patch, variant_patch["active_share"]))
+    for patch, expected in cases:
+        reads: set[str] = set()
+        values: list[float] = []
+        adapter.run(patch, read_keys=reads, derived_reads=values)
+        assert adapter.DERIVED_ACTIVE_SHARE in reads
+        assert values and all(value == expected for value in values), (expected, values)
+
+
+def test_top_level_active_share_read_does_not_satisfy_coverage(monkeypatch):
+    monkeypatch.setattr(f"{__name__}._observations", lambda: ({"active_share"}, set()))
+    with pytest.raises(AssertionError, match="active_share"):
+        _require_reads(_manifest(), {"active_share"})
 
 
 def test_emit_coverage_report():
