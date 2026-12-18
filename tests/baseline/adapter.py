@@ -10,8 +10,10 @@ generic and lives in ``baseline_kit``.
 from __future__ import annotations
 
 import functools
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
+from unittest.mock import patch as mock_patch
 
 import pandas as pd
 
@@ -74,8 +76,41 @@ class ReadRecordingConfig:
         return value
 
 
+DERIVED_ACTIVE_SHARE = "ActiveExt.extra.active_share"
+
+
+@contextmanager
+def _record_active_share(read_keys, derived_reads):
+    """Observe the derived value only when the active-extension consumer reads it."""
+    from pa_core.agents.active_ext import ActiveExtensionAgent
+
+    original = ActiveExtensionAgent.monthly_returns
+
+    class RecordingExtra(dict):
+        def get(self, key, default=None):
+            value = super().get(key, default)
+            if key == "active_share" and key in self:
+                if read_keys is not None:
+                    read_keys.add(DERIVED_ACTIVE_SHARE)
+                if derived_reads is not None:
+                    derived_reads.append(value)
+            return value
+
+    def observed(agent, *args, **kwargs):
+        extra = agent.extra
+        agent.extra = RecordingExtra(extra)
+        try:
+            return original(agent, *args, **kwargs)
+        finally:
+            agent.extra = extra
+
+    with mock_patch.object(ActiveExtensionAgent, "monthly_returns", observed):
+        yield
+
+
 def run(
-    patch: Mapping[str, Any] | None = None, *, read_keys: set[str] | None = None
+    patch: Mapping[str, Any] | None = None, *, read_keys: set[str] | None = None,
+    derived_reads: list[float] | None = None,
 ) -> pd.DataFrame:
     """Run the simulation with an input patch; return the summary indexed by Agent."""
     from pa_core.facade import RunOptions, run_single
@@ -84,7 +119,11 @@ def run(
     data.update({**BASE_PATCH, **(patch or {})})
     cfg = _base_config().__class__.model_validate(data)
     observed_cfg = ReadRecordingConfig(cfg, read_keys) if read_keys is not None else cfg
-    artifacts = run_single(observed_cfg, INDEX, RunOptions(seed=SEED))
+    if read_keys is not None or derived_reads is not None:
+        with _record_active_share(read_keys, derived_reads):
+            artifacts = run_single(observed_cfg, INDEX, RunOptions(seed=SEED))
+    else:
+        artifacts = run_single(observed_cfg, INDEX, RunOptions(seed=SEED))
     return artifacts.summary.set_index("Agent")
 
 
