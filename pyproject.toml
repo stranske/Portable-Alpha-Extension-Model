@@ -147,12 +147,12 @@ dependencies = [
 app = []
 parquet = ["pyarrow"]
 llm = [
-    "langchain==1.6.0",
-    "langchain-core==1.9.4",
+    "langchain==1.7.0",
+    "langchain-core==1.9.5",
     "langchain-community==0.4.2",
-    "langchain-openai==1.8.8",
+    "langchain-openai==1.8.11",
     "langchain-anthropic==1.9.1",
-    "langsmith==0.16.12",
+    "langsmith==0.18.0",
     "pydantic==2.14.4",
     "requests==2.34.2",
 ]
