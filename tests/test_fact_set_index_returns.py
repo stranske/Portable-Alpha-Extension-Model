@@ -105,6 +105,50 @@ def test_repeated_period_end_is_refused(tmp_path) -> None:
         load_fact_set_index_returns(path)
 
 
+def test_ignores_facts_without_period_return_ontology(tmp_path) -> None:
+    facts = [
+        _period_return_fact("var:2024-01", "2024-01-31", 0.01),
+        {
+            "schema_version": "tracked-variable/v1",
+            "variable_id": "var:noise",
+            "ontology_key": "meta.note",
+            "entity_ref": "index:sp500",
+            "value": "ignored",
+        },
+    ]
+    path, _ = _write_fact_set(tmp_path, facts)
+
+    series = load_fact_set_index_returns(path)
+
+    assert list(series.values) == [0.01]
+    assert series.attrs["fact_refs"] == ["var:2024-01"]
+
+
+def test_entity_ref_disambiguates_two_entities(tmp_path) -> None:
+    facts = [
+        _period_return_fact("var:one", "2024-01-31", 0.01, entity_ref="index:one"),
+        _period_return_fact("var:two", "2024-02-29", 0.02, entity_ref="index:two"),
+    ]
+    path, _ = _write_fact_set(tmp_path, facts)
+
+    series = load_fact_set_index_returns(path, entity_ref="index:two")
+
+    assert series.name == "index:two"
+    assert list(series.values) == [0.02]
+    assert series.attrs["fact_refs"] == ["var:two"]
+
+
+def test_wrong_schema_version_is_refused(tmp_path) -> None:
+    path = tmp_path / "bad_schema.json"
+    path.write_text(
+        json.dumps({"schema_version": "fact-set/v0", "facts": []}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="fact-set/v1"):
+        load_fact_set_index_returns(path)
+
+
 def test_cli_refuses_index_and_index_facts_together() -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(
