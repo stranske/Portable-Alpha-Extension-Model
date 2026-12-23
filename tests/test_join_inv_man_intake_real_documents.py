@@ -56,7 +56,9 @@ def test_real_document_facts_match_pins() -> None:
     expected_sha = files["facts.json"]
     assert isinstance(expected_sha, str)
 
-    actual_sha = hashlib.sha256(_FACTS_PATH.read_bytes()).hexdigest()
+    facts_bytes = _FACTS_PATH.read_bytes()
+    assert len(facts_bytes) == 19225
+    actual_sha = hashlib.sha256(facts_bytes).hexdigest()
     assert actual_sha == expected_sha
 
     series = load_fact_set_index_returns(_FACTS_PATH)
@@ -71,3 +73,12 @@ def test_joins_declare_pr1r() -> None:
     assert isinstance(joins, list)
     ids = [entry["id"] for entry in joins if isinstance(entry, dict)]
     assert ids == ["PR1R"]
+    assert joins[0] == {
+        "id": "PR1R",
+        "stage": "real_documents",
+        "upstream": "stranske/Inv-Man-Intake",
+        "test": (
+            "tests/test_join_inv_man_intake_real_documents.py"
+            "::test_real_documents_give_published_c_fund_index_returns"
+        ),
+    }
