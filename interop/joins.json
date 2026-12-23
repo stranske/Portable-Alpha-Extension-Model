@@ -1,0 +1,10 @@
+{
+  "joins": [
+    {
+      "id": "PR1R",
+      "stage": "real_documents",
+      "upstream": "stranske/Inv-Man-Intake",
+      "test": "tests/test_join_inv_man_intake_real_documents.py::test_real_documents_give_published_c_fund_index_returns"
+    }
+  ]
+}
