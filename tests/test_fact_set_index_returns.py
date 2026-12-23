@@ -11,6 +11,8 @@ import pytest
 from pa_core.cli import main as cli_main
 from pa_core.data import load_fact_set_index_returns
 
+_TEST_DOC_HASH = "a" * 64
+
 
 def _make_fact(
     *,
@@ -21,17 +23,45 @@ def _make_fact(
     ontology_key: str = "perf.period_return",
     unit: str = "ratio_per_period",
     frequency: str = "M",
+    return_basis: str = "net",
+    currency: str = "USD",
+    supersedes_variable_id: str | None = None,
+    schema_version: str = "tracked-variable/v1",
 ) -> dict[str, Any]:
-    return {
-        "schema_version": "tracked-variable/v1",
+    document_id = f"document:{_TEST_DOC_HASH}"
+    fact: dict[str, Any] = {
+        "schema_version": schema_version,
         "variable_id": variable_id,
         "ontology_key": ontology_key,
         "entity_ref": entity_ref,
+        "document_id": document_id,
         "period_end": period_end,
         "frequency": frequency,
         "value": value,
         "unit": unit,
+        "return_basis": return_basis,
+        "currency": currency,
+        "evidence": {
+            "schema_version": "evidence-object/v1",
+            "evidence_id": f"ev:{variable_id}",
+            "fact_ref": variable_id,
+            "source_id": _TEST_DOC_HASH,
+            "method": "table",
+            "excerpt": "1.23%",
+            "locator": {"page": 1},
+        },
+        "provenance": {
+            "document": {"source_id": "frtib:monthly"},
+            "mirror": {
+                "mirror_root": "/mirror",
+                "blob_path": "returns.pdf",
+                "page_anchor": "p1",
+            },
+        },
     }
+    if supersedes_variable_id is not None:
+        fact["supersedes_variable_id"] = supersedes_variable_id
+    return fact
 
 
 def _write_fact_set(
@@ -42,8 +72,8 @@ def _write_fact_set(
 ) -> Path:
     payload = {
         "schema_version": schema_version,
-        "producer": "test-producer",
-        "dictionary_version": "1.2",
+        "producer": "stranske/Portable-Alpha-Extension-Model-tests",
+        "dictionary_version": "1",
         "facts": facts,
     }
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -171,9 +201,27 @@ def test_ignores_non_return_facts(tmp_path: Path) -> None:
                 "variable_id": "var_fee",
                 "ontology_key": "fees.management_fee_rate",
                 "entity_ref": "fund:other_fund",
+                "document_id": f"document:{_TEST_DOC_HASH}",
                 "as_of": "2026-01-31",
                 "value": 0.0075,
                 "unit": "ratio_per_year",
+                "evidence": {
+                    "schema_version": "evidence-object/v1",
+                    "evidence_id": "ev:var_fee",
+                    "fact_ref": "var_fee",
+                    "source_id": _TEST_DOC_HASH,
+                    "method": "table",
+                    "excerpt": "0.75%",
+                    "locator": {"page": 2},
+                },
+                "provenance": {
+                    "document": {"source_id": "legal:fee_schedule"},
+                    "mirror": {
+                        "mirror_root": "/mirror",
+                        "blob_path": "fees.pdf",
+                        "page_anchor": "p2",
+                    },
+                },
             },
             _make_fact(variable_id="var_jan", period_end="2026-01-31", value=0.01),
             _make_fact(variable_id="var_feb", period_end="2026-02-28", value=0.02),
@@ -228,8 +276,104 @@ def test_missing_file_and_invalid_inputs_refused(tmp_path: Path) -> None:
         tmp_path / "bool_value.json",
         [_make_fact(variable_id="var_jan", period_end="2026-01-31", value=True)],
     )
-    with pytest.raises(ValueError, match="non-numeric"):
+    with pytest.raises(ValueError, match="non-numeric|schema validation"):
         load_fact_set_index_returns(bad_value)
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        None,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    ],
+)
+def test_non_finite_values_refused(tmp_path: Path, bad_value: Any) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / f"non_finite_{bad_value}.json",
+        [_make_fact(variable_id="var_jan", period_end="2026-01-31", value=bad_value)],
+    )
+    with pytest.raises(ValueError, match="non-finite|non-numeric|schema validation"):
+        load_fact_set_index_returns(facts_path)
+
+
+def test_finite_zero_accepted(tmp_path: Path) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / "zero.json",
+        [_make_fact(variable_id="var_jan", period_end="2026-01-31", value=0.0)],
+    )
+    series = load_fact_set_index_returns(facts_path)
+    assert series.tolist() == pytest.approx([0.0])
+
+
+@pytest.mark.parametrize(
+    "period_end",
+    [
+        "2026-01-31T12",
+        "2026-01-31T12:00:00Z",
+        "2026-13-01",
+        "2026-02-30",
+        "not-a-date",
+    ],
+)
+def test_period_end_must_be_date_only(tmp_path: Path, period_end: str) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / "bad_period.json",
+        [_make_fact(variable_id="var_jan", period_end=period_end, value=0.01)],
+    )
+    with pytest.raises(ValueError, match="period_end"):
+        load_fact_set_index_returns(facts_path)
+
+
+def test_superseded_fact_is_ignored(tmp_path: Path) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / "supersession.json",
+        [
+            _make_fact(variable_id="var_orig", period_end="2026-01-31", value=0.01),
+            _make_fact(
+                variable_id="var_amend",
+                period_end="2026-01-31",
+                value=0.02,
+                supersedes_variable_id="var_orig",
+            ),
+        ],
+    )
+    series = load_fact_set_index_returns(facts_path)
+    assert series.tolist() == pytest.approx([0.02])
+    assert series.attrs["fact_refs"] == ["var_amend"]
+
+
+def test_gross_return_basis_accepted(tmp_path: Path) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / "gross.json",
+        [
+            _make_fact(
+                variable_id="var_jan",
+                period_end="2026-01-31",
+                value=0.01,
+                return_basis="gross",
+            ),
+        ],
+    )
+    series = load_fact_set_index_returns(facts_path)
+    assert series.tolist() == pytest.approx([0.01])
+
+
+def test_tracked_variable_v2_refused(tmp_path: Path) -> None:
+    facts_path = _write_fact_set(
+        tmp_path / "tv2.json",
+        [
+            _make_fact(
+                variable_id="var_jan",
+                period_end="2026-01-31",
+                value=0.01,
+                schema_version="tracked-variable/v2",
+            ),
+        ],
+    )
+    with pytest.raises(ValueError, match="tracked-variable/v1|schema_version"):
+        load_fact_set_index_returns(facts_path)
 
 
 def test_cli_loads_index_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
