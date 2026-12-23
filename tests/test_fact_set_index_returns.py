@@ -83,6 +83,16 @@ def test_percent_unit_is_refused(tmp_path) -> None:
         load_fact_set_index_returns(path)
 
 
+def test_non_monthly_frequency_is_refused(tmp_path) -> None:
+    facts = [
+        _period_return_fact("var:bad-freq", "2024-01-31", 0.01, frequency="D"),
+    ]
+    path, _ = _write_fact_set(tmp_path, facts)
+
+    with pytest.raises(ValueError, match="requires frequency 'M'"):
+        load_fact_set_index_returns(path)
+
+
 def test_two_entities_need_entity_ref(tmp_path) -> None:
     facts = [
         _period_return_fact("var:a", "2024-01-31", 0.01, entity_ref="index:one"),
