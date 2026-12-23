@@ -24,15 +24,11 @@ EXPECTED_DICTIONARY_VERSION = "1"
 
 ENTITY_REF_RE = re.compile(r"^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$")
 DOCUMENT_ID_RE = re.compile(r"^document:([a-f0-9]{64})$")
-PERIOD_END_RE = re.compile(
-    r"^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
-)
+PERIOD_END_RE = re.compile(r"^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$")
 CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 RETURN_BASIS_VALUES = frozenset({"net", "gross"})
 
-_CHECKOUT_SCHEMA_DIR = (
-    Path(__file__).resolve().parents[2] / "docs" / "contracts" / "schemas"
-)
+_CHECKOUT_SCHEMA_DIR = Path(__file__).resolve().parents[2] / "docs" / "contracts" / "schemas"
 
 
 def _schema_bytes(name: str) -> bytes:
@@ -137,13 +133,9 @@ def _superseded_variable_ids(facts: list[Any]) -> set[str]:
 def _parse_period_end(period_end_raw: str, *, path: Path, variable_id: str) -> pd.Timestamp:
     p = str(path)
     if "T" in period_end_raw or "+" in period_end_raw or period_end_raw.endswith("Z"):
-        raise ValueError(
-            f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}"
-        )
+        raise ValueError(f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}")
     if not PERIOD_END_RE.fullmatch(period_end_raw):
-        raise ValueError(
-            f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}"
-        )
+        raise ValueError(f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}")
     try:
         parsed = date.fromisoformat(period_end_raw)
     except ValueError as exc:
@@ -151,9 +143,7 @@ def _parse_period_end(period_end_raw: str, *, path: Path, variable_id: str) -> p
             f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}"
         ) from exc
     if parsed.isoformat() != period_end_raw:
-        raise ValueError(
-            f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}"
-        )
+        raise ValueError(f"{p}: fact {variable_id!r} has invalid period_end {period_end_raw!r}")
     return pd.Timestamp(parsed)
 
 
@@ -176,9 +166,7 @@ def _validate_return_fact(fact: dict[str, Any], *, path: Path) -> None:
         raise ValueError(f"{p}: fact {label} has invalid entity_ref {entity_ref!r}")
 
     document_id = fact.get("document_id")
-    doc_match = (
-        DOCUMENT_ID_RE.fullmatch(document_id) if isinstance(document_id, str) else None
-    )
+    doc_match = DOCUMENT_ID_RE.fullmatch(document_id) if isinstance(document_id, str) else None
     if doc_match is None:
         raise ValueError(f"{p}: fact {label} has invalid document_id {document_id!r}")
     doc_hash = doc_match.group(1)
