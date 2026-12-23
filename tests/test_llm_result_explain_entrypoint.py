@@ -133,14 +133,14 @@ def test_explain_results_details_binds_combination_invariantly_across_row_orders
     forward = _two_combination_explain_summary(reverse=False)
     reversed_df = _two_combination_explain_summary(reverse=True)
 
-    _, _, payload_fwd = explain_results_details(
+    _, _, payload_fwd = result_explain.explain_results_details(
         forward,
         manifest,
         combination="Run1",
         llm_config=cfg,
         tracing_enabled=False,
     )
-    _, _, payload_rev = explain_results_details(
+    _, _, payload_rev = result_explain.explain_results_details(
         reversed_df,
         manifest,
         combination="Run1",
@@ -163,7 +163,7 @@ def test_explain_results_details_binds_combination_invariantly_across_row_orders
     assert all(event.metric_delta is None for event in fleet_events)
 
     # Selecting the other combination switches the extracted Total metrics and prompt identity.
-    _, _, payload_run0 = explain_results_details(
+    _, _, payload_run0 = result_explain.explain_results_details(
         reversed_df,
         manifest,
         combination="Run0",
@@ -206,7 +206,7 @@ def test_explain_results_details_withholds_when_combination_ambiguous_or_missing
         model_name="gpt-4o-mini",
     )
 
-    text, trace_url, payload = explain_results_details(
+    text, trace_url, payload = result_explain.explain_results_details(
         _two_combination_explain_summary(reverse=False),
         {"seed": 42, "run_name": "sweep-ambiguous"},
         combination=combination,

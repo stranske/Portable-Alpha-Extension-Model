@@ -518,9 +518,7 @@ def select_portfolio_total(
     if requested is None:
         if len(total_rows) == 1:
             resolved_combo = (
-                str(labels.iloc[0])
-                if labels is not None and labels.iloc[0] is not None
-                else None
+                str(labels.iloc[0]) if labels is not None and labels.iloc[0] is not None else None
             )
             total_row = total_rows.iloc[0]
             return PortfolioTotalSelection(

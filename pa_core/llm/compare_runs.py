@@ -642,7 +642,9 @@ def compare_runs(
             logger.warning("Failed to record run-comparison fleet event", exc_info=True)
         return text, None, payload
 
-    resolved_current_combo = current_selection.combination if current_selection.is_resolved else None
+    resolved_current_combo = (
+        current_selection.combination if current_selection.is_resolved else None
+    )
     resolved_prior_combo = prior_selection.combination if prior_selection.is_resolved else None
     metrics_a = build_metric_catalog(current_summary, combination=resolved_current_combo)
     metrics_b = build_metric_catalog(prior_summary, combination=resolved_prior_combo)

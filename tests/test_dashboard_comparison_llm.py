@@ -464,6 +464,7 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
     fake_st = FakeStreamlit(button_value=True)
     render_comparison_panel.__globals__["st"] = fake_st
     monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "compare_runs", backend.compare_runs)
     monkeypatch.setattr(
         llm_settings,
         "read_secret",
@@ -562,6 +563,7 @@ def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta
 
     fake_st = FakeStreamlit(button_value=True)
     monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "compare_runs", backend.compare_runs)
     monkeypatch.setattr(
         llm_settings,
         "read_secret",

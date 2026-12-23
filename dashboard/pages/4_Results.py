@@ -208,9 +208,7 @@ def _render_comparison_panel(
     availability = _check_previous_run_availability(manifest_data)
     if availability.available and availability.prior_manifest_path is not None:
         run_key = f"{Path(xlsx).resolve()}::{availability.prior_manifest_path.resolve()}"
-        current_fingerprint = _payload_fingerprint(
-            summary, manifest_data, combination=combination
-        )
+        current_fingerprint = _payload_fingerprint(summary, manifest_data, combination=combination)
         prior_fingerprint = (
             _payload_fingerprint(
                 availability.prior_summary,

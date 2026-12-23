@@ -251,9 +251,7 @@ def render_explain_results_panel(
                             st.error("Failed to generate explanation.")
                         return
                     resolved_combo = (
-                        payload.get("combination")
-                        if isinstance(payload, Mapping)
-                        else None
+                        payload.get("combination") if isinstance(payload, Mapping) else None
                     ) or _normalize_combination_value(combination)
                     cached = {
                         "text": text,

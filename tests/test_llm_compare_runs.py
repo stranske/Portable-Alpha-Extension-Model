@@ -385,6 +385,8 @@ def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
 ):
     from contextlib import nullcontext
 
+    import pa_core.llm.compare_runs as compare_runs_module
+
     forward = _two_combination_sweep_summary(reverse=False)
     reversed_df = _two_combination_sweep_summary(reverse=True)
     prior_manifest = {"seed": 42, "config": {"active_share": [0.2, 0.8]}, "cli_args": {}}
@@ -394,15 +396,16 @@ def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
     fleet_events: list[object] = []
 
     monkeypatch.setattr(
-        "pa_core.llm.compare_runs.langsmith_tracing_context", lambda **kwargs: nullcontext()
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
     )
-    monkeypatch.setattr("pa_core.llm.compare_runs.record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
     monkeypatch.setattr(
-        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        compare_runs_module,
+        "_invoke_comparison_llm",
         lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Zero-delta comparison",
     )
 
-    text, trace_url, payload = compare_runs(
+    text, trace_url, payload = compare_runs_module.compare_runs(
         current_summary=forward,
         current_manifest=current_manifest,
         prior_summary=reversed_df,
@@ -429,10 +432,11 @@ def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
 
     # Heuristic fallback also reports zero delta and labels the selected combination.
     monkeypatch.setattr(
-        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        compare_runs_module,
+        "_invoke_comparison_llm",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")),
     )
-    fallback_text, _, fallback_payload = compare_runs(
+    fallback_text, _, fallback_payload = compare_runs_module.compare_runs(
         current_summary=forward,
         current_manifest=current_manifest,
         prior_summary=reversed_df,
@@ -484,16 +488,19 @@ def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
 def test_compare_runs_withholds_missing_or_ambiguous_selection(
     monkeypatch, scenario, current_df, prior_df, combination, expected_category
 ):
+    import pa_core.llm.compare_runs as compare_runs_module
+
     recorded_prompts: list[str] = []
     fleet_events: list[object] = []
 
-    monkeypatch.setattr("pa_core.llm.compare_runs.record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
     monkeypatch.setattr(
-        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        compare_runs_module,
+        "_invoke_comparison_llm",
         lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
     )
 
-    text, trace_url, payload = compare_runs(
+    text, trace_url, payload = compare_runs_module.compare_runs(
         current_summary=current_df,
         current_manifest={"seed": 42},
         prior_summary=prior_df,

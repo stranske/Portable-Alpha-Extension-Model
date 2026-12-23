@@ -306,9 +306,9 @@ def test_main_renders_data_and_export_controls(tmp_path) -> None:
 def test_main_binds_cards_and_panels_to_selected_combination_in_both_row_orders(tmp_path) -> None:
     """Two-combination Summary renders identical cards in both row orders and updates on switch."""
 
-    def _run_results(summary: pd.DataFrame, *, selected: str | None) -> tuple[
-        dict[str, str], dict[str, object], dict[str, object], _ResultsStreamlit
-    ]:
+    def _run_results(
+        summary: pd.DataFrame, *, selected: str | None
+    ) -> tuple[dict[str, str], dict[str, object], dict[str, object], _ResultsStreamlit]:
         module = _load_results_module()
         main = module["main"]
         fake_st = _ResultsStreamlit()
@@ -423,6 +423,9 @@ def test_explain_panel_updates_cache_and_exports_when_combination_changes(monkey
 
     fake_st = FakeStreamlit(button_value=True)
     monkeypatch.setattr(explain_module, "st", fake_st)
+    monkeypatch.setattr(
+        explain_module, "explain_results_details", core_explain.explain_results_details
+    )
     monkeypatch.setattr(explain_module, "default_api_key", lambda provider: "test-key")
     monkeypatch.setattr(explain_module, "resolve_api_key_input", lambda raw: raw)
     monkeypatch.setattr(

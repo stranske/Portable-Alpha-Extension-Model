@@ -114,9 +114,7 @@ def _run_fingerprint(
     if not isinstance(summary_df, pd.DataFrame):
         return None
     payload = {
-        "payload_fingerprint": _payload_fingerprint(
-            summary_df, manifest, combination=combination
-        ),
+        "payload_fingerprint": _payload_fingerprint(summary_df, manifest, combination=combination),
         "manifest": _manifest_identity_payload(manifest),
     }
     return hashlib.sha256(
