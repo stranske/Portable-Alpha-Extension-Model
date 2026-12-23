@@ -123,7 +123,20 @@ def _run_fixture_mypy(
 
 def test_mypy_ci_pin_contract_sources_agree() -> None:
     """Autofix, pyproject, and requirements-dev declare the same mypy pin."""
-    _assert_mypy_pins_aligned(ROOT)
+    version = _assert_mypy_pins_aligned(ROOT)
+    assert Version(version) >= _SYNC_MYPY, (
+        f"Current mypy pin ({version}) is below the sync target ({_SYNC_MYPY})"
+    )
+
+def test_mypy_ci_pin_contract_explicit_250() -> None:
+    """Regression for #2623: consumer pins must align with Workflows sync target (2.5.0)."""
+    env_pin, pyproject_pin, requirements_pin = _mypy_pin_triplet(ROOT)
+    assert Version(env_pin) == Version(pyproject_pin) == Version(requirements_pin) == _SYNC_MYPY, (
+        env_pin,
+        pyproject_pin,
+        requirements_pin,
+        _SYNC_MYPY,
+    )
 
 
 @pytest.mark.parametrize("fixture_dir", ["aligned_241", "aligned_250"])
