@@ -11,6 +11,7 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.utils import get_column_letter
 
 from ..contracts import (
+    SUMMARY_COMBINATION_COLUMN,
     SUMMARY_CVAR_CI95_HIGH_COLUMN,
     SUMMARY_CVAR_CI95_LOW_COLUMN,
     SUMMARY_CVAR_COLUMN,
@@ -21,6 +22,7 @@ from ..contracts import (
     SUMMARY_TERMINAL_CVAR_CI95_LOW_COLUMN,
     SUMMARY_TERMINAL_CVAR_HALF_SAMPLE_DELTA_COLUMN,
     SUMMARY_TERMINAL_CVAR_SE_COLUMN,
+    sweep_combination_label,
 )
 from ..sweep import aggregate_sweep_results
 from ..types import SweepResult
@@ -28,9 +30,14 @@ from ..viz import risk_return, theme
 from ..viz.export_backend import figure_to_png_bytes, run_with_browser_png_cache
 from .excel import normalize_summary_columns
 
-__all__ = ["export_sweep_results", "export_sweep_results_async"]
+__all__ = [
+    "SUMMARY_COMBINATION_COLUMN",
+    "export_sweep_results",
+    "export_sweep_results_async",
+    "sweep_combination_label",
+]
 
-_SUMMARY_COLUMNS = [*SUMMARY_REQUIRED_COLUMNS, "Combination"]
+_SUMMARY_COLUMNS = [*SUMMARY_REQUIRED_COLUMNS, SUMMARY_COMBINATION_COLUMN]
 
 
 def export_sweep_results(
@@ -54,7 +61,7 @@ def export_sweep_results(
             meta_df.to_excel(writer, sheet_name="Metadata", index=False)
         summary_frames = []
         for res in results_list:
-            sheet = f"Run{res['combination_id']}"
+            sheet = sweep_combination_label(res["combination_id"])
             summary_obj = res["summary"]
             if not isinstance(summary_obj, pd.DataFrame):
                 continue
@@ -63,7 +70,7 @@ def export_sweep_results(
                 "terminal_ShortfallProb", theme.DEFAULT_SHORTFALL_PROB
             )
             summary.to_excel(writer, sheet_name=sheet, index=False)
-            summary["Combination"] = sheet
+            summary[SUMMARY_COMBINATION_COLUMN] = sheet
             summary_frames.append(summary)
 
         if summary_frames:

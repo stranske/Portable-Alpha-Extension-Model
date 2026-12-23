@@ -19,6 +19,8 @@ from pa_core.contracts import (
     SUMMARY_SHEET_NAME,
     SUMMARY_TE_COLUMN,
     SUMMARY_TRACKING_ERROR_LEGACY_COLUMN,
+    PortfolioTotalSelection,
+    select_portfolio_total,
     select_portfolio_total_metrics,
 )
 from pa_core.llm.langsmith_fleet import (
@@ -74,6 +76,9 @@ class CompareRunsPayload:
     prior_summary_path: str | None
     status: str = "success"
     error_category: str | None = None
+    combination: str | None = None
+    prior_combination: str | None = None
+    withheld_reason: str | None = None
 
 
 def load_prior_manifest(
@@ -307,19 +312,87 @@ def format_config_diff(
     return "\n".join(lines)
 
 
-def build_metric_catalog(summary_df: pd.DataFrame) -> dict[str, float]:
+_COMPARE_METRIC_COLUMNS: tuple[str, ...] = (
+    SUMMARY_TE_COLUMN,
+    SUMMARY_TRACKING_ERROR_LEGACY_COLUMN,
+    SUMMARY_CVAR_COLUMN,
+    SUMMARY_BREACH_PROB_COLUMN,
+)
+
+
+def build_metric_catalog(
+    summary_df: pd.DataFrame,
+    *,
+    combination: str | int | None = None,
+) -> dict[str, float]:
     """Extract compact metrics used by compare/explain output."""
 
     if not isinstance(summary_df, pd.DataFrame):
         raise TypeError("summary_df must be a pandas DataFrame")
 
-    metric_columns = (
-        SUMMARY_TE_COLUMN,
-        SUMMARY_TRACKING_ERROR_LEGACY_COLUMN,
-        SUMMARY_CVAR_COLUMN,
-        SUMMARY_BREACH_PROB_COLUMN,
+    return select_portfolio_total_metrics(
+        summary_df, _COMPARE_METRIC_COLUMNS, combination=combination
     )
-    return select_portfolio_total_metrics(summary_df, metric_columns)
+
+
+def _describe_selection_issue(
+    side: str,
+    selection: PortfolioTotalSelection,
+    requested: str | int | None,
+) -> str:
+    if selection.status == "ambiguous":
+        if selection.available_combinations:
+            available = ", ".join(selection.available_combinations)
+            return (
+                f"{side} summary has multiple Total rows "
+                f"(available combinations: {available}) without an unambiguous selection"
+            )
+        return f"{side} summary has multiple Total rows without combination identifiers"
+    if requested is not None:
+        if selection.available_combinations:
+            available = ", ".join(selection.available_combinations)
+            return (
+                f"{side} summary does not contain combination '{requested}' "
+                f"(available combinations: {available})"
+            )
+        return f"{side} summary does not contain combination '{requested}'"
+    return selection.reason or f"{side} summary selection could not be resolved"
+
+
+def _build_withheld_comparison_text(
+    *,
+    reasons: list[str],
+    current_available: tuple[str, ...],
+    prior_available: tuple[str, ...],
+) -> str:
+    shared = [combo for combo in current_available if combo in set(prior_available)]
+    if shared:
+        guidance = (
+            f"Guidance: Choose a shared combination ({', '.join(shared)}) in Results or pass "
+            "`combination=<label>` to compare matching sweep points."
+        )
+    elif current_available or prior_available:
+        parts: list[str] = []
+        if current_available:
+            parts.append(f"current: {', '.join(current_available)}")
+        if prior_available:
+            parts.append(f"prior: {', '.join(prior_available)}")
+        guidance = (
+            "Guidance: Choose a matching sweep combination or pass explicit `combination` / "
+            f"`prior_combination` values ({'; '.join(parts)})."
+        )
+    else:
+        guidance = (
+            "Guidance: Ensure both Summary sheets identify each sweep combination (e.g. via "
+            "the `Combination` column) and select one combination before comparing."
+        )
+    reason_block = "\n".join(f"- {reason}" for reason in reasons)
+    return (
+        "Comparison withheld: cannot compare runs without an unambiguous portfolio Total on "
+        "both sides.\n"
+        f"{reason_block}\n\n"
+        f"{guidance}"
+    )
 
 
 def _heuristic_compare_text(
@@ -328,6 +401,8 @@ def _heuristic_compare_text(
     metrics_a: Mapping[str, float],
     metrics_b: Mapping[str, float],
     questions: str,
+    combination: str | None = None,
+    prior_combination: str | None = None,
 ) -> str:
     deltas: list[str] = []
     for key in sorted(set(metrics_a) & set(metrics_b)):
@@ -337,8 +412,18 @@ def _heuristic_compare_text(
         deltas.append(f"- {key}: prior={old:.4%}, current={new:.4%}, delta={delta:+.4%}")
 
     delta_block = "\n".join(deltas) if deltas else "- No shared numeric metrics found."
+    combination_line = ""
+    if combination is not None or prior_combination is not None:
+        if combination == prior_combination:
+            combination_line = f"Combination: {combination}\n"
+        else:
+            combination_line = (
+                f"Combination: current={combination or '<unset>'}, "
+                f"prior={prior_combination or '<unset>'}\n"
+            )
     return (
         "Run-to-run comparison summary:\n"
+        f"{combination_line}"
         f"Questions: {questions.strip() or 'default comparison questions'}\n\n"
         f"Config differences:\n{config_diff}\n\n"
         f"Metric deltas:\n{delta_block}"
@@ -396,6 +481,8 @@ def compare_runs(
     current_summary: pd.DataFrame,
     current_manifest: Mapping[str, Any] | None,
     questions: str,
+    combination: str | int | None = None,
+    prior_combination: str | int | None = None,
     provider_name: str | None = None,
     model_name: str | None = None,
     api_key: str | None = None,
@@ -433,12 +520,152 @@ def compare_runs(
         raise ValueError(f"No readable prior summary found at expected path: {expected}")
 
     config_diff = format_config_diff(current_manifest, resolved_prior_manifest)
-    metrics_a = build_metric_catalog(current_summary)
-    metrics_b = build_metric_catalog(prior_summary)
+    started = time.perf_counter()
+    trace_provider = (
+        provider_config.provider_name if provider_config is not None else provider_name or "openai"
+    )
+    resolved_model = provider_config.model_name if provider_config is not None else model_name
+
+    current_selection = select_portfolio_total(
+        current_summary, _COMPARE_METRIC_COLUMNS, combination=combination
+    )
+    requested_prior_combination: str | int | None = (
+        prior_combination
+        if prior_combination is not None
+        else (
+            combination
+            if combination is not None
+            else (current_selection.combination if current_selection.is_resolved else None)
+        )
+    )
+    prior_selection = select_portfolio_total(
+        prior_summary, _COMPARE_METRIC_COLUMNS, combination=requested_prior_combination
+    )
+
+    current_withheld = current_selection.status in {"ambiguous", "missing_combination"} or (
+        combination is not None and not current_selection.is_resolved
+    )
+    prior_withheld = prior_selection.status in {"ambiguous", "missing_combination"} or (
+        requested_prior_combination is not None and not prior_selection.is_resolved
+    )
+
+    if current_withheld or prior_withheld:
+        reasons: list[str] = []
+        if current_withheld:
+            reasons.append(_describe_selection_issue("current", current_selection, combination))
+        if prior_withheld:
+            reasons.append(
+                _describe_selection_issue("prior", prior_selection, requested_prior_combination)
+            )
+        if current_selection.status == "ambiguous" or prior_selection.status == "ambiguous":
+            withheld_category = (
+                "ambiguous_prior_combination"
+                if (prior_withheld and not current_withheld)
+                else "ambiguous_combination"
+            )
+        else:
+            withheld_category = (
+                "missing_prior_combination"
+                if (prior_withheld and not current_withheld)
+                else "missing_combination"
+            )
+        withheld_reason = "; ".join(reasons)
+        text = _build_withheld_comparison_text(
+            reasons=reasons,
+            current_available=current_selection.available_combinations,
+            prior_available=prior_selection.available_combinations,
+        )
+        resolved_current_combo = (
+            current_selection.combination
+            if current_selection.is_resolved
+            else (str(combination).strip() or None if combination is not None else None)
+        )
+        resolved_prior_combo = (
+            prior_selection.combination
+            if prior_selection.is_resolved
+            else (
+                str(requested_prior_combination).strip() or None
+                if requested_prior_combination is not None
+                else None
+            )
+        )
+        payload = CompareRunsPayload(
+            config_diff=config_diff,
+            metric_catalog_a={},
+            metric_catalog_b={},
+            prompt="",
+            questions=questions,
+            prior_manifest_path=str(prior_manifest_path) if prior_manifest_path else None,
+            prior_summary_path=str(prior_summary_path) if prior_summary_path else None,
+            status="withheld",
+            error_category=withheld_category,
+            combination=resolved_current_combo,
+            prior_combination=resolved_prior_combo,
+            withheld_reason=withheld_reason,
+        )
+        extra_fields: dict[str, Any] = {
+            "prior_manifest_path": str(prior_manifest_path) if prior_manifest_path else None,
+            "withheld_reason": withheld_reason,
+        }
+        if resolved_current_combo is not None:
+            extra_fields["combination"] = resolved_current_combo
+        if resolved_prior_combo is not None:
+            extra_fields["prior_combination"] = resolved_prior_combo
+        try:
+            record_fleet_event(
+                FleetContext(
+                    operation="run-comparison",
+                    run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
+                    provider=trace_provider,
+                    model=resolved_model,
+                    trace_id=None,
+                    trace_url=None,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="withheld" if os.getenv("LANGSMITH_API_KEY") else "no_secret",
+                    error_category=withheld_category,
+                    config_hash=config_fingerprint(current_manifest),
+                    seed=(
+                        (current_manifest or {}).get("seed")
+                        if isinstance(current_manifest, Mapping)
+                        else None
+                    ),
+                    metric_delta=None,
+                    dashboard_surface="results-comparison",
+                    prompt_hash=None,
+                    output_hash=hash_reference(text),
+                    artifact_ref=str(prior_summary_path) if prior_summary_path else None,
+                    validation_status="withheld",
+                    extra=extra_fields,
+                )
+            )
+        except Exception:
+            logger.warning("Failed to record run-comparison fleet event", exc_info=True)
+        return text, None, payload
+
+    resolved_current_combo = (
+        current_selection.combination if current_selection.is_resolved else None
+    )
+    resolved_prior_combo = prior_selection.combination if prior_selection.is_resolved else None
+    metrics_a = build_metric_catalog(current_summary, combination=resolved_current_combo)
+    metrics_b = build_metric_catalog(prior_summary, combination=resolved_prior_combo)
+
+    item_a: dict[str, Any] = {
+        "config_diff": config_diff,
+        "metric_catalog": metrics_a,
+        "label": "current",
+    }
+    item_b: dict[str, Any] = {
+        "metric_catalog": metrics_b,
+        "label": "prior",
+    }
+    if resolved_current_combo is not None:
+        item_a["combination"] = resolved_current_combo
+    if resolved_prior_combo is not None:
+        item_b["combination"] = resolved_prior_combo
 
     prompt = build_comparison_prompt(
-        item_a={"config_diff": config_diff, "metric_catalog": metrics_a, "label": "current"},
-        item_b={"metric_catalog": metrics_b, "label": "prior"},
+        item_a=item_a,
+        item_b=item_b,
         questions=questions,
     )
     text = _heuristic_compare_text(
@@ -446,16 +673,14 @@ def compare_runs(
         metrics_a=metrics_a,
         metrics_b=metrics_b,
         questions=questions,
+        combination=resolved_current_combo,
+        prior_combination=resolved_prior_combo,
     )
 
     trace_url: str | None = None
     trace_id: str | None = None
     status = "success"
     error_category: str | None = None
-    started = time.perf_counter()
-    trace_provider = (
-        provider_config.provider_name if provider_config is not None else provider_name or "openai"
-    )
     with langsmith_tracing_context(
         name="portable-alpha-run-comparison",
         project_name="portable-alpha-results-compare",
@@ -502,14 +727,23 @@ def compare_runs(
         prior_summary_path=str(prior_summary_path) if prior_summary_path else None,
         status=status,
         error_category=error_category,
+        combination=resolved_current_combo,
+        prior_combination=resolved_prior_combo,
     )
+    fleet_extra: dict[str, Any] = {
+        "prior_manifest_path": str(prior_manifest_path) if prior_manifest_path else None
+    }
+    if resolved_current_combo is not None:
+        fleet_extra["combination"] = resolved_current_combo
+    if resolved_prior_combo is not None:
+        fleet_extra["prior_combination"] = resolved_prior_combo
     try:
         record_fleet_event(
             FleetContext(
                 operation="run-comparison",
                 run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
                 provider=trace_provider,
-                model=(provider_config.model_name if provider_config is not None else model_name),
+                model=resolved_model,
                 trace_id=trace_id,
                 trace_url=trace_url,
                 latency_ms=int((time.perf_counter() - started) * 1000),
@@ -527,9 +761,7 @@ def compare_runs(
                 output_hash=hash_reference(text),
                 artifact_ref=str(prior_summary_path) if prior_summary_path else None,
                 validation_status="fallback" if status == "fallback" else "generated",
-                extra={
-                    "prior_manifest_path": str(prior_manifest_path) if prior_manifest_path else None
-                },
+                extra=fleet_extra,
             )
         )
     except Exception:

@@ -316,6 +316,217 @@ def test_metric_catalog_uses_total_row():
     assert result_explain._build_metric_catalog(no_agent_column) == {}
 
 
+def _two_combination_sweep_summary(*, reverse: bool = False) -> pd.DataFrame:
+    run0 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run0",
+            "terminal_AnnReturn": 0.0500,
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.0250,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run0",
+            "terminal_AnnReturn": 0.0620,
+            "monthly_TE": 0.005798,
+            "monthly_CVaR": -0.0310,
+            "monthly_BreachProb": 0.0125,
+        },
+    ]
+    run1 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run1",
+            "terminal_AnnReturn": 0.0500,
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.0250,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run1",
+            "terminal_AnnReturn": 0.0840,
+            "monthly_TE": 0.006346,
+            "monthly_CVaR": -0.0440,
+            "monthly_BreachProb": 0.017917,
+        },
+    ]
+    return pd.DataFrame(run1 + run0 if reverse else run0 + run1)
+
+
+def test_build_metric_catalog_binds_selected_combination_and_rejects_ambiguity():
+    forward = _two_combination_sweep_summary(reverse=False)
+    reversed_df = _two_combination_sweep_summary(reverse=True)
+
+    run0_expected = {
+        "monthly_TE": 0.005798,
+        "monthly_CVaR": -0.0310,
+        "monthly_BreachProb": 0.0125,
+    }
+    run1_expected = {
+        "monthly_TE": 0.006346,
+        "monthly_CVaR": -0.0440,
+        "monthly_BreachProb": 0.017917,
+    }
+
+    assert build_metric_catalog(forward, combination="Run0") == pytest.approx(run0_expected)
+    assert build_metric_catalog(reversed_df, combination="Run0") == pytest.approx(run0_expected)
+    assert build_metric_catalog(forward, combination="Run1") == pytest.approx(run1_expected)
+    assert build_metric_catalog(reversed_df, combination="Run1") == pytest.approx(run1_expected)
+    assert build_metric_catalog(forward) == {}
+    assert build_metric_catalog(forward, combination="Run99") == {}
+
+
+@pytest.mark.parametrize("selected", ["Run0", "Run1"])
+def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
+    monkeypatch, tmp_path, selected
+):
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    forward = _two_combination_sweep_summary(reverse=False)
+    reversed_df = _two_combination_sweep_summary(reverse=True)
+    prior_manifest = {"seed": 42, "config": {"active_share": [0.2, 0.8]}, "cli_args": {}}
+    current_manifest = {"seed": 42, "config": {"active_share": [0.2, 0.8]}, "cli_args": {}}
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Zero-delta comparison",
+    )
+
+    text, trace_url, payload = compare_runs_module.compare_runs(
+        current_summary=forward,
+        current_manifest=current_manifest,
+        prior_summary=reversed_df,
+        prior_manifest=prior_manifest,
+        combination=selected,
+        questions="Did risk change?",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+    )
+
+    assert text == "Zero-delta comparison"
+    assert trace_url is None
+    assert payload.status == "success"
+    assert payload.combination == selected
+    assert payload.prior_combination == selected
+    assert payload.metric_catalog_a == payload.metric_catalog_b
+    assert len(recorded_prompts) == 1
+    assert recorded_prompts[0] == payload.prompt
+    assert f'"combination": "{selected}"' in recorded_prompts[0]
+    assert len(fleet_events) == 1
+    assert fleet_events[0].metric_delta == pytest.approx(0.0)
+    assert fleet_events[0].extra["combination"] == selected
+    assert fleet_events[0].extra["prior_combination"] == selected
+
+    # Heuristic fallback also reports zero delta and labels the selected combination.
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    fallback_text, _, fallback_payload = compare_runs_module.compare_runs(
+        current_summary=forward,
+        current_manifest=current_manifest,
+        prior_summary=reversed_df,
+        prior_manifest=prior_manifest,
+        combination=selected,
+        questions="Did risk change?",
+    )
+    assert fallback_payload.status == "fallback"
+    assert f"Combination: {selected}" in fallback_text
+    assert "delta=+0.0000%" in fallback_text
+    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "current_df", "prior_df", "combination", "expected_category"),
+    [
+        (
+            "ambiguous_both",
+            _two_combination_sweep_summary(reverse=False),
+            _two_combination_sweep_summary(reverse=True),
+            None,
+            "ambiguous_combination",
+        ),
+        (
+            "missing_prior_combination",
+            _two_combination_sweep_summary(reverse=False),
+            _two_combination_sweep_summary(reverse=False).assign(
+                Combination=lambda df: df["Combination"].replace({"Run0": "Run2", "Run1": "Run3"})
+            ),
+            "Run1",
+            "missing_prior_combination",
+        ),
+        (
+            "ambiguous_prior_single_current",
+            pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.02]}),
+            _two_combination_sweep_summary(reverse=False),
+            None,
+            "ambiguous_prior_combination",
+        ),
+        (
+            "missing_prior_combination_on_unlabelled_prior",
+            _two_combination_sweep_summary(reverse=False),
+            pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.02]}),
+            "Run1",
+            "missing_prior_combination",
+        ),
+    ],
+)
+def test_compare_runs_withholds_missing_or_ambiguous_selection(
+    monkeypatch, scenario, current_df, prior_df, combination, expected_category
+):
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    text, trace_url, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination=combination,
+        questions="What changed?",
+    )
+
+    assert recorded_prompts == [], f"{scenario}: withheld comparison must not invoke LLM"
+    assert trace_url is None
+    assert text.startswith("Comparison withheld:")
+    assert "Guidance:" in text
+    assert "delta=" not in text
+    assert payload.status == "withheld"
+    assert payload.error_category == expected_category
+    assert payload.withheld_reason
+    assert payload.metric_catalog_a == {}
+    assert payload.metric_catalog_b == {}
+    assert payload.prompt == ""
+    assert len(fleet_events) == 1
+    assert fleet_events[0].metric_delta is None
+    assert fleet_events[0].validation_status == "withheld"
+    assert fleet_events[0].error_category == expected_category
+    assert fleet_events[0].prompt_hash is None
+
+
 def test_compare_runs_returns_text_trace_and_payload(monkeypatch, tmp_path):
     current_summary = pd.DataFrame(
         {"Agent": ["Base", "Total"], "monthly_TE": [0.05, 0.03], "monthly_CVaR": [-0.08, -0.05]}

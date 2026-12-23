@@ -70,6 +70,165 @@ def test_explain_results_details_extracts_summary_metric_catalog():
     assert catalog["breach_probability"]["value"] == pytest.approx(0.40)
 
 
+def _two_combination_explain_summary(*, reverse: bool = False) -> pd.DataFrame:
+    run0 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run0",
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.025,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run0",
+            "monthly_TE": 0.005798,
+            "monthly_CVaR": -0.031,
+            "monthly_BreachProb": 0.0125,
+        },
+    ]
+    run1 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run1",
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.025,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run1",
+            "monthly_TE": 0.006346,
+            "monthly_CVaR": -0.044,
+            "monthly_BreachProb": 0.017917,
+        },
+    ]
+    return pd.DataFrame(run1 + run0 if reverse else run0 + run1)
+
+
+def test_explain_results_details_binds_combination_invariantly_across_row_orders(monkeypatch):
+    from types import SimpleNamespace
+
+    import pa_core.llm.result_explain as result_explain
+    from pa_core.llm.provider import LLMProviderConfig
+
+    prompts: list[str] = []
+    fleet_events: list[object] = []
+
+    class _RecordingLLM:
+        def invoke(self, prompt: str):
+            prompts.append(prompt)
+            return SimpleNamespace(content="Recorded explanation")
+
+    monkeypatch.setattr(result_explain, "create_llm", lambda _cfg: _RecordingLLM())
+    monkeypatch.setattr(result_explain, "record_fleet_event", fleet_events.append)
+
+    cfg = LLMProviderConfig(
+        provider_name="openai",
+        credentials={"api_key": "sk-test"},
+        model_name="gpt-4o-mini",
+    )
+    manifest = {"seed": 42, "run_name": "sweep-explain"}
+
+    forward = _two_combination_explain_summary(reverse=False)
+    reversed_df = _two_combination_explain_summary(reverse=True)
+
+    _, _, payload_fwd = result_explain.explain_results_details(
+        forward,
+        manifest,
+        combination="Run1",
+        llm_config=cfg,
+        tracing_enabled=False,
+    )
+    _, _, payload_rev = result_explain.explain_results_details(
+        reversed_df,
+        manifest,
+        combination="Run1",
+        llm_config=cfg,
+        tracing_enabled=False,
+    )
+
+    assert len(prompts) == 2
+    assert prompts[0] == prompts[1]
+    assert '"combination": "Run1"' in prompts[0]
+    assert "0.006346" in prompts[0]
+    assert "0.005798" not in prompts[0]
+    assert payload_fwd["combination"] == "Run1"
+    assert payload_rev["combination"] == "Run1"
+    assert payload_fwd["metric_catalog"]["tracking_error"]["combination"] == "Run1"
+    assert payload_fwd["metric_catalog"]["tracking_error"]["value"] == pytest.approx(0.006346)
+    assert payload_rev["metric_catalog"]["tracking_error"]["value"] == pytest.approx(0.006346)
+    assert len(fleet_events) == 2
+    assert all(event.extra["combination"] == "Run1" for event in fleet_events)
+    assert all(event.metric_delta is None for event in fleet_events)
+
+    # Selecting the other combination switches the extracted Total metrics and prompt identity.
+    _, _, payload_run0 = result_explain.explain_results_details(
+        reversed_df,
+        manifest,
+        combination="Run0",
+        llm_config=cfg,
+        tracing_enabled=False,
+    )
+    assert payload_run0["combination"] == "Run0"
+    assert payload_run0["metric_catalog"]["tracking_error"]["value"] == pytest.approx(0.005798)
+    assert '"combination": "Run0"' in prompts[2]
+    assert "0.005798" in prompts[2]
+    assert "0.006346" not in prompts[2]
+
+
+@pytest.mark.parametrize(
+    ("combination", "expected_category"),
+    [(None, "ambiguous_combination"), ("Run99", "missing_combination")],
+)
+def test_explain_results_details_withholds_when_combination_ambiguous_or_missing(
+    monkeypatch, combination, expected_category
+):
+    from types import SimpleNamespace
+
+    import pa_core.llm.result_explain as result_explain
+    from pa_core.llm.provider import LLMProviderConfig
+
+    prompts: list[str] = []
+    fleet_events: list[object] = []
+
+    class _RecordingLLM:
+        def invoke(self, prompt: str):
+            prompts.append(prompt)
+            return SimpleNamespace(content="SHOULD NOT RUN")
+
+    monkeypatch.setattr(result_explain, "create_llm", lambda _cfg: _RecordingLLM())
+    monkeypatch.setattr(result_explain, "record_fleet_event", fleet_events.append)
+
+    cfg = LLMProviderConfig(
+        provider_name="openai",
+        credentials={"api_key": "sk-test"},
+        model_name="gpt-4o-mini",
+    )
+
+    text, trace_url, payload = result_explain.explain_results_details(
+        _two_combination_explain_summary(reverse=False),
+        {"seed": 42, "run_name": "sweep-ambiguous"},
+        combination=combination,
+        llm_config=cfg,
+        tracing_enabled=False,
+    )
+
+    assert prompts == []
+    assert trace_url is None
+    assert text.startswith("Explanation withheld:")
+    assert "Run0" in text and "Run1" in text
+    assert payload["status"] == "withheld"
+    assert payload["error_category"] == expected_category
+    assert payload["metric_catalog"] == {}
+    assert payload["available_combinations"] == ["Run0", "Run1"]
+    assert len(fleet_events) == 1
+    assert fleet_events[0].validation_status == "withheld"
+    assert fleet_events[0].error_category == expected_category
+    assert fleet_events[0].metric_delta is None
+    assert fleet_events[0].prompt_hash is None
+
+
 def test_explain_results_details_metric_catalog_handles_missing_and_null_columns():
     summary_df = pd.DataFrame(
         {

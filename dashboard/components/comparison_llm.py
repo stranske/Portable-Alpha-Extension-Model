@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,13 +92,29 @@ def _manifest_identity_payload(manifest: Mapping[str, Any] | None) -> dict[str, 
     }
 
 
+def _combination_slug(combination: str | int | None) -> str:
+    if combination is None:
+        return ""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(combination).strip()).strip("._-")
+
+
+def _normalize_combination_value(combination: str | int | None) -> str | None:
+    if combination is None:
+        return None
+    text = str(combination).strip()
+    return text or None
+
+
 def _run_fingerprint(
-    summary_df: pd.DataFrame | None, manifest: Mapping[str, Any] | None
+    summary_df: pd.DataFrame | None,
+    manifest: Mapping[str, Any] | None,
+    *,
+    combination: str | int | None = None,
 ) -> str | None:
     if not isinstance(summary_df, pd.DataFrame):
         return None
     payload = {
-        "payload_fingerprint": _payload_fingerprint(summary_df, manifest),
+        "payload_fingerprint": _payload_fingerprint(summary_df, manifest, combination=combination),
         "manifest": _manifest_identity_payload(manifest),
     }
     return hashlib.sha256(
@@ -211,6 +229,8 @@ def _comparison_identity(
     prior_summary_df: pd.DataFrame | None = None,
     prior_manifest_data: Mapping[str, Any] | None = None,
     input_fingerprint: str | None = None,
+    combination: str | int | None = None,
+    prior_combination: str | int | None = None,
     questions: str | None = None,
     provider: str | None = None,
     model: str | None = None,
@@ -234,8 +254,13 @@ def _comparison_identity(
     if prior_manifest is None or prior_summary is None:
         return None
 
-    current_fp = _run_fingerprint(summary_df, manifest_data)
-    prior_fp = _run_fingerprint(prior_summary, prior_manifest)
+    effective_prior_combination = (
+        prior_combination if prior_combination is not None else combination
+    )
+    current_fp = _run_fingerprint(summary_df, manifest_data, combination=combination)
+    prior_fp = _run_fingerprint(
+        prior_summary, prior_manifest, combination=effective_prior_combination
+    )
     if current_fp is None or prior_fp is None:
         return None
 
@@ -247,15 +272,23 @@ def _comparison_identity(
         endpoint=endpoint,
         api_version=api_version,
     )
-    payload = {
+    payload: dict[str, Any] = {
         "run_key": run_key,
         "input_fingerprint": input_fingerprint
-        or f"{_payload_fingerprint(summary_df, manifest_data)}::{_payload_fingerprint(prior_summary, prior_manifest)}",
+        or (
+            f"{_payload_fingerprint(summary_df, manifest_data, combination=combination)}::"
+            f"{_payload_fingerprint(prior_summary, prior_manifest, combination=effective_prior_combination)}"
+        ),
         "current_fingerprint": current_fp,
         "prior_fingerprint": prior_fp,
         "config_diff": format_config_diff(manifest_data, prior_manifest),
         "request": request_settings,
     }
+    norm_combo = _normalize_combination_value(combination)
+    norm_prior_combo = _normalize_combination_value(effective_prior_combination)
+    if norm_combo is not None or norm_prior_combo is not None:
+        payload["combination"] = norm_combo
+        payload["prior_combination"] = norm_prior_combo
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
     ).hexdigest()
@@ -278,6 +311,9 @@ def _payload_to_json_dict(
         "prior_summary_path": payload.prior_summary_path,
         "status": payload.status,
         "error_category": payload.error_category,
+        "combination": payload.combination,
+        "prior_combination": payload.prior_combination,
+        "withheld_reason": payload.withheld_reason,
     }
 
 
@@ -290,6 +326,17 @@ def _payload_to_txt(payload: CompareRunsPayload, result: ComparisonLLMResult) ->
         "Config Diff",
         payload.config_diff,
     ]
+    if payload.combination is not None or payload.prior_combination is not None:
+        if payload.combination == payload.prior_combination and payload.combination is not None:
+            sections.extend(["", f"Combination: {payload.combination}"])
+        else:
+            sections.extend(
+                [
+                    "",
+                    f"Combination: current={payload.combination or '<unset>'}, "
+                    f"prior={payload.prior_combination or '<unset>'}",
+                ]
+            )
     if result.comparison_id:
         sections.extend(["", f"Comparison ID: {result.comparison_id}"])
     if result.trace_url:
@@ -302,6 +349,8 @@ def _payload_to_txt(payload: CompareRunsPayload, result: ComparisonLLMResult) ->
                 f"Error category: {payload.error_category or 'unknown'}",
             ]
         )
+        if payload.withheld_reason:
+            sections.append(f"Withheld reason: {payload.withheld_reason}")
     return "\n".join(sections)
 
 
@@ -313,6 +362,8 @@ def render_comparison_llm_panel(
     prior_summary_df: pd.DataFrame | None = None,
     prior_manifest_data: Mapping[str, Any] | None = None,
     input_fingerprint: str | None = None,
+    combination: str | int | None = None,
+    prior_combination: str | int | None = None,
 ) -> None:
     """Render run-to-run comparison controls and output."""
     st.subheader("LLM Comparison")
@@ -408,6 +459,8 @@ def render_comparison_llm_panel(
             prior_summary_df=prior_summary_resolved,
             prior_manifest_data=prior_manifest_resolved,
             input_fingerprint=input_fingerprint,
+            combination=combination,
+            prior_combination=prior_combination,
         )
     prior_load_error = (
         str(st.session_state.get(prior_error_key, "")).strip() if comparison_id is None else ""
@@ -457,19 +510,34 @@ def render_comparison_llm_panel(
                         api_version=azure_api_version,
                     )
 
-                    text, trace_url, payload = compare_runs(
-                        current_summary=summary_df,
-                        current_manifest=manifest_data,
-                        questions=str(
+                    compare_kwargs: dict[str, Any] = {
+                        "current_summary": summary_df,
+                        "current_manifest": manifest_data,
+                        "questions": str(
                             st.session_state.get(questions_key, DEFAULT_COMPARISON_QUESTIONS)
                         ),
-                        provider_name=provider,
-                        model_name=model,
-                        api_key=resolved_key,
-                        provider_config=provider_config,
-                        prior_summary=prior_summary,
-                        prior_manifest=prior_manifest,
+                        "provider_name": provider,
+                        "model_name": model,
+                        "api_key": resolved_key,
+                        "provider_config": provider_config,
+                        "prior_summary": prior_summary,
+                        "prior_manifest": prior_manifest,
+                    }
+                    compare_params = inspect.signature(compare_runs).parameters
+                    accepts_var_kw = any(
+                        param.kind == inspect.Parameter.VAR_KEYWORD
+                        for param in compare_params.values()
                     )
+                    if combination is not None or accepts_var_kw or "combination" in compare_params:
+                        compare_kwargs["combination"] = combination
+                    if (
+                        prior_combination is not None
+                        or accepts_var_kw
+                        or "prior_combination" in compare_params
+                    ):
+                        compare_kwargs["prior_combination"] = prior_combination
+
+                    text, trace_url, payload = compare_runs(**compare_kwargs)
                     if comparison_id is None:
                         comparison_id = _comparison_identity(
                             summary_df=summary_df,
@@ -478,6 +546,8 @@ def render_comparison_llm_panel(
                             prior_summary_df=prior_summary_resolved,
                             prior_manifest_data=prior_manifest_resolved,
                             input_fingerprint=input_fingerprint,
+                            combination=combination,
+                            prior_combination=prior_combination,
                         )
                     assert comparison_id is not None
                     cached = _new_result(text=text, trace_url=trace_url)
@@ -508,7 +578,11 @@ def render_comparison_llm_panel(
         return
 
     st.markdown(cached.text)
-    if payload.status != "success":
+    if payload.status == "withheld":
+        st.caption(
+            f"Comparison withheld: {payload.withheld_reason or payload.error_category or 'ambiguous selection'}."
+        )
+    elif payload.status != "success":
         st.caption(f"LLM fallback: {payload.status} ({payload.error_category or 'unknown'}).")
         if payload.error_category in {"ModuleNotFoundError", "missing_extra"}:
             st.info("LLM features unavailable. Install .[llm] to enable LLM Comparison.")
@@ -517,6 +591,16 @@ def render_comparison_llm_panel(
     st.caption(f"Generated: {cached.created_at}")
 
     stem = Path(str(run_key).split("::")[0]).stem if run_key else "comparison"
+    current_slug = _combination_slug(payload.combination or combination)
+    prior_slug = _combination_slug(payload.prior_combination or prior_combination)
+    if current_slug and prior_slug and current_slug != prior_slug:
+        combo_suffix = f"_{current_slug}_vs_{prior_slug}"
+    elif current_slug:
+        combo_suffix = f"_{current_slug}"
+    elif prior_slug:
+        combo_suffix = f"_{prior_slug}"
+    else:
+        combo_suffix = ""
     txt_body = _payload_to_txt(payload, cached)
     json_body = json.dumps(
         _payload_to_json_dict(payload, cached), sort_keys=True, indent=2, default=str
@@ -527,14 +611,14 @@ def render_comparison_llm_panel(
         st.download_button(
             "Download TXT",
             data=txt_body,
-            file_name=f"comparison_llm_{stem}.txt",
+            file_name=f"comparison_llm_{stem}{combo_suffix}.txt",
             mime="text/plain",
         )
     with col2:
         st.download_button(
             "Download JSON",
             data=json_body,
-            file_name=f"comparison_llm_{stem}.json",
+            file_name=f"comparison_llm_{stem}{combo_suffix}.json",
             mime="application/json",
         )
 

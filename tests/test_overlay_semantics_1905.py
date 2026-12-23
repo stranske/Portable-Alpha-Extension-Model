@@ -88,14 +88,27 @@ def test_total_contribution_excludes_base() -> None:
     np.testing.assert_allclose(total, overlay)
 
 
-def test_results_page_aggregates_multiple_total_rows() -> None:
+def test_results_page_selects_identified_total_row_without_averaging() -> None:
     module = runpy.run_path("dashboard/pages/4_Results.py")
     overlay_total_return = module["_overlay_total_return"]
-    summary = pd.DataFrame(
+    unlabelled = pd.DataFrame(
         {
             SUMMARY_AGENT_COLUMN: ["Total", "Total", "Base"],
             SUMMARY_ANN_RETURN_COLUMN: [0.02, 0.06, 0.10],
         }
     )
 
-    assert overlay_total_return(summary) == pytest.approx(0.04)
+    # Multiple Total rows without a selected combination must never be averaged.
+    assert overlay_total_return(unlabelled) is None
+
+    labelled = pd.DataFrame(
+        {
+            SUMMARY_AGENT_COLUMN: ["Total", "Total", "Base"],
+            "Combination": ["Run0", "Run1", "Run0"],
+            SUMMARY_ANN_RETURN_COLUMN: [0.02, 0.06, 0.10],
+        }
+    )
+
+    assert overlay_total_return(labelled) is None
+    assert overlay_total_return(labelled, combination="Run0") == pytest.approx(0.02)
+    assert overlay_total_return(labelled, combination="Run1") == pytest.approx(0.06)
