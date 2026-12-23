@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import zipfile
 from email.parser import Parser
 from pathlib import Path
@@ -275,3 +278,41 @@ def test_offline_source_manifest_lists_every_app_module() -> None:
         if str(p.relative_to(REPO_ROOT)) not in listed
     ]
     assert missing == [], f"app modules missing from offline manifest: {missing}"
+
+
+_OFFLINE_DASHBOARD_UTILS_PROBE = """
+import sys
+from importlib.abc import MetaPathFinder
+
+class _BlockOptionalDeps(MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".")[0] in ("jsonschema", "referencing"):
+            raise ModuleNotFoundError(f"blocked for offline acceptance: {fullname}")
+        return None
+
+sys.meta_path.insert(0, _BlockOptionalDeps())
+from dashboard import utils
+
+assert callable(utils.load_index_returns)
+print("ok")
+"""
+
+
+def test_dashboard_utils_import_without_jsonschema_or_referencing() -> None:
+    """Offline web omits jsonschema/referencing; dashboard CSV paths must still import."""
+    import dashboard.utils  # noqa: F401 - full-suite runs may import this before us
+
+    probe_env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    completed = subprocess.run(
+        [sys.executable, "-c", _OFFLINE_DASHBOARD_UTILS_PROBE],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env=probe_env,
+        check=False,
+    )
+    assert completed.returncode == 0, (
+        f"offline dashboard.utils import probe failed ({completed.returncode})\n"
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+    assert "ok" in completed.stdout
