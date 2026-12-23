@@ -977,7 +977,7 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(
     assert _extract_titled_slide_rows(prs, "Metric Changes") is None
 
 
-@pytest.mark.parametrize("corrupt_kind", ["truncated-zip", "corrupt-xml"])
+@pytest.mark.parametrize("corrupt_kind", ["truncated-zip", "corrupt-xml", "corrupt-deflate"])
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores_decoy(
     monkeypatch, tmp_path, capsys, mode, corrupt_kind
@@ -1013,7 +1013,7 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
     if corrupt_kind == "truncated-zip":
         # Truncated zip header causes openpyxl/pandas to raise zipfile.BadZipFile.
         prior_workbook.write_bytes(b"PK\x03\x04corruptzip")
-    else:
+    elif corrupt_kind == "corrupt-xml":
         # Valid zip container with malformed xl/workbook.xml causes XMLSyntaxError / ParseError.
         seed_workbook = prior_dir / "seed.xlsx"
         pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
@@ -1028,6 +1028,18 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
                     zout.writestr(item, "<broken-xml")
                 else:
                     zout.writestr(item, zin.read(item.filename))
+        seed_workbook.unlink()
+    else:
+        # Valid zip container with a corrupted deflate stream causes zlib.error.
+        seed_workbook = prior_dir / "seed.xlsx"
+        pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+            seed_workbook, sheet_name="Summary", index=False
+        )
+        raw = bytearray(seed_workbook.read_bytes())
+        marker = raw.find(b"xl/workbook.xml")
+        assert marker != -1
+        raw[marker + 20] ^= 0xFF
+        prior_workbook.write_bytes(bytes(raw))
         seed_workbook.unlink()
     prior_manifest_path = prior_dir / "manifest.json"
     prior_manifest = {
@@ -1155,3 +1167,75 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
     assert mu_cfg_slide[0]["Previous"] == "0.040"
     assert mu_cfg_slide[0]["Current"] == "0.060"
     assert _extract_titled_slide_rows(prs, "Metric Changes") is None
+
+
+def test_cli_prev_manifest_unreadable_binary_manifest_degrades_gracefully(monkeypatch, tmp_path):
+    cfg_path = tmp_path / "cfg_binary_manifest.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "returns",
+            }
+        )
+    )
+
+    corrupt_manifest = tmp_path / "corrupt_manifest.json"
+    corrupt_manifest.write_bytes(b"\xff\xfe\x00\x00not-utf8")
+
+    captured: dict[str, object] = {}
+
+    def _stub_run_parameter_sweep(*_args, **_kwargs):
+        summary = pd.DataFrame(
+            {
+                "Agent": ["Base"],
+                "terminal_AnnReturn": [0.06],
+                "monthly_AnnVol": [0.11],
+                "terminal_ShortfallProb": [0.08],
+            }
+        )
+        return [{"summary": summary, "combination_id": 1}]
+
+    def _stub_create_export_packet(**kwargs):
+        captured.update(kwargs)
+        return (str(tmp_path / "out.pptx"), str(tmp_path / "out.xlsx"))
+
+    viz_stub = types.ModuleType("pa_core.viz")
+    viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
+    viz_utils_stub = types.ModuleType("pa_core.viz.utils")
+    viz_utils_stub.safe_to_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
+    monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr("pa_core.sweep.run_parameter_sweep", _stub_run_parameter_sweep)
+    monkeypatch.setattr(
+        "pa_core.reporting.sweep_excel.export_sweep_results",
+        lambda _r, filename="Sweep.xlsx", **_k: Path(filename).write_text("stub"),
+    )
+    monkeypatch.setattr(
+        "pa_core.reporting.export_packet.create_export_packet",
+        _stub_create_export_packet,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(tmp_path / "sweep.xlsx"),
+            "--prev-manifest",
+            str(corrupt_manifest),
+            "--packet",
+        ]
+    )
+
+    assert captured["prev_manifest"] is None
+    assert isinstance(captured["prev_summary_df"], pd.DataFrame)
+    assert captured["prev_summary_df"].empty

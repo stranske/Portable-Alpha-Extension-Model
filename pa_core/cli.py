@@ -1044,8 +1044,27 @@ def _main(
     prev_summary_df: pd.DataFrame = pd.DataFrame()
     if getattr(args, "prev_manifest", None):
         import zipfile
+        import zlib
 
         from .manifest import load_manifest_summary
+
+        workbook_read_errors: tuple[type[BaseException], ...] = (
+            EOFError,
+            ImportError,
+            KeyError,
+            OSError,
+            PermissionError,
+            SyntaxError,
+            ValueError,
+            zipfile.BadZipFile,
+            zlib.error,
+        )
+        try:
+            from openpyxl.utils.exceptions import InvalidFileException
+
+            workbook_read_errors = (*workbook_read_errors, InvalidFileException)
+        except ImportError:
+            pass
 
         try:
             prev_manifest_path = Path(args.prev_manifest).expanduser()
@@ -1059,17 +1078,9 @@ def _main(
                         )
                         if loaded_prev_summary is not None:
                             prev_summary_df = loaded_prev_summary
-                    except (
-                        ImportError,
-                        KeyError,
-                        OSError,
-                        PermissionError,
-                        SyntaxError,
-                        ValueError,
-                        zipfile.BadZipFile,
-                    ):
+                    except workbook_read_errors:
                         prev_summary_df = pd.DataFrame()
-        except (json.JSONDecodeError, OSError, PermissionError, TypeError):
+        except (json.JSONDecodeError, OSError, PermissionError, TypeError, UnicodeDecodeError):
             prev_manifest_data = None
             prev_summary_df = pd.DataFrame()
 

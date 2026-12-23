@@ -363,9 +363,23 @@ def test_manifest_output_resolution_missing_workbook_and_decoy(monkeypatch, tmp_
         load_manifest_summary(manifest_data, manifest_path=manifest_path)
 
     import zipfile
+    import zlib
 
     corrupt_workbook.write_bytes(b"PK\x03\x04corruptzip")
     with pytest.raises(zipfile.BadZipFile):
+        load_manifest_summary(manifest_data, manifest_path=manifest_path)
+
+    seed_workbook = prior_dir / "seed.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+        seed_workbook, sheet_name="Summary", index=False
+    )
+    raw = bytearray(seed_workbook.read_bytes())
+    marker = raw.find(b"xl/workbook.xml")
+    assert marker != -1
+    raw[marker + 20] ^= 0xFF
+    corrupt_workbook.write_bytes(bytes(raw))
+    seed_workbook.unlink()
+    with pytest.raises(zlib.error):
         load_manifest_summary(manifest_data, manifest_path=manifest_path)
 
     padded_manifest = {"artifact_paths": {"output": "  Outputs.xlsx  "}}
