@@ -537,3 +537,344 @@ def test_sweep_packet_prev_summary_empty_when_prev_output_missing(
     )
     assert captured["prev_summary_df"] is not captured["summary_df"]
     assert captured["prev_manifest"] == prev_manifest
+
+
+@pytest.mark.parametrize("mode", ["single", "sweep"])
+def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
+    monkeypatch, tmp_path, capsys, mode
+):
+    from pptx import Presentation
+
+    prior_cwd = tmp_path / "prior_workspace"
+    prior_cwd.mkdir()
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+
+    analysis_mode = "single_with_sensitivity" if mode == "single" else "returns"
+    prior_cfg = tmp_path / f"prior_{mode}.yaml"
+    prior_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 2,
+                "financing_mode": "broadcast",
+                "analysis_mode": analysis_mode,
+                "mu_H_annual": 0.04,
+            }
+        )
+    )
+    curr_cfg = tmp_path / f"curr_{mode}.yaml"
+    curr_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 2,
+                "financing_mode": "broadcast",
+                "analysis_mode": analysis_mode,
+                "mu_H_annual": 0.06,
+            }
+        )
+    )
+
+    prior_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "terminal_AnnReturn": [0.05],
+            "monthly_AnnVol": [0.12],
+            "terminal_ShortfallProb": [0.10],
+            "monthly_TE": [0.02],
+        }
+    )
+    curr_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "terminal_AnnReturn": [0.07],
+            "monthly_AnnVol": [0.11],
+            "terminal_ShortfallProb": [0.08],
+            "monthly_TE": [0.04],
+        }
+    )
+    decoy_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "terminal_AnnReturn": [0.99],
+            "monthly_AnnVol": [0.99],
+            "terminal_ShortfallProb": [0.99],
+            "monthly_TE": [0.99],
+        }
+    )
+
+    run_state = {"call": 0}
+    raw_returns = {"Total": pd.DataFrame({"m1": [0.01], "m2": [0.02]})}
+
+    def _stub_run_single(cfg, _idx, opts):
+        summary = prior_summary.copy() if opts.seed == 101 else curr_summary.copy()
+        return types.SimpleNamespace(
+            returns={"Total": np.array([[0.01, 0.02]])},
+            summary=summary,
+            manifest={"seed": opts.seed},
+            inputs={},
+            raw_returns=raw_returns,
+        )
+
+    def _stub_run_parameter_sweep(*_args, **_kwargs):
+        summary = prior_summary.copy() if run_state["call"] == 0 else curr_summary.copy()
+        run_state["call"] += 1
+        return [{"summary": summary, "combination_id": 1}]
+
+    def _stub_export_sweep_results(results, filename="Sweep.xlsx", **_kwargs):
+        frames = [
+            res["summary"].assign(Combination=f"Run{res['combination_id']}") for res in results
+        ]
+        pd.concat(frames, ignore_index=True).to_excel(filename, sheet_name="Summary", index=False)
+
+    def _stub_export_to_excel(
+        _inputs_dict,
+        summary_df,
+        _raw_returns_dict,
+        filename="Outputs.xlsx",
+        **_kwargs,
+    ):
+        summary_df.to_excel(filename, sheet_name="Summary", index=False)
+
+    viz_stub = types.ModuleType("pa_core.viz")
+    viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sunburst = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
+    viz_utils_stub = types.ModuleType("pa_core.viz.utils")
+    viz_utils_stub.safe_to_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
+    monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr("pa_core.reporting.export_packet._add_chart_slide", lambda *_a, **_k: None)
+    monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+
+    if mode == "single":
+        monkeypatch.setattr("pa_core.facade.run_single", _stub_run_single)
+        monkeypatch.setattr("pa_core.reporting.export_to_excel", _stub_export_to_excel)
+        monkeypatch.setattr("pa_core.sensitivity.one_factor_deltas", lambda *_a, **_k: {})
+    else:
+        monkeypatch.setattr("pa_core.sweep.run_parameter_sweep", _stub_run_parameter_sweep)
+        monkeypatch.setattr(
+            "pa_core.reporting.sweep_excel.export_sweep_results",
+            _stub_export_sweep_results,
+        )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+
+    mode_flags = ["--sensitivity"] if mode == "single" else []
+
+    # 1. Write prior run using a nested relative output path.
+    monkeypatch.chdir(prior_cwd)
+    main(
+        [
+            "--config",
+            str(prior_cfg),
+            "--index",
+            str(idx_csv),
+            "--output",
+            "runs/prior/Outputs.xlsx",
+            "--seed",
+            "101",
+            *mode_flags,
+        ]
+    )
+    capsys.readouterr()
+
+    prior_manifest_path = prior_cwd / "runs" / "prior" / "manifest.json"
+    assert prior_manifest_path.is_file()
+    prior_manifest = json.loads(prior_manifest_path.read_text())
+    assert prior_manifest["cli_args"]["output"] == "runs/prior/Outputs.xlsx"
+    assert prior_manifest["artifact_paths"] == {"output": "Outputs.xlsx"}
+
+    # 2. Switch directories and plant a decoy workbook with TE=0.99 at the original relative CLI path.
+    monkeypatch.chdir(other_cwd)
+    decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_path.parent.mkdir(parents=True, exist_ok=True)
+    decoy_df = decoy_summary.assign(Combination="Run1") if mode == "sweep" else decoy_summary
+    decoy_df.to_excel(decoy_path, sheet_name="Summary", index=False)
+
+    curr_output = other_cwd / f"current_{mode}.xlsx"
+    main(
+        [
+            "--config",
+            str(curr_cfg),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(curr_output),
+            "--prev-manifest",
+            str(prior_manifest_path),
+            "--seed",
+            "202",
+            "--packet",
+            *mode_flags,
+        ]
+    )
+
+    stdout = capsys.readouterr().out
+    if mode == "sweep":
+        assert "Parameter sweep export packet created" in stdout
+    else:
+        assert "Export packet created" in stdout
+        assert "Parameter sweep export packet created" not in stdout
+    assert "Metric Changes vs Previous" in stdout
+    assert "monthly_TE" in stdout
+    assert "0.0200" in stdout
+    assert "0.9900" not in stdout
+
+    if mode == "sweep":
+        packet_excel = other_cwd / f"current_{mode}_packet.xlsx"
+        packet_pptx = other_cwd / f"current_{mode}_packet.pptx"
+    else:
+        packet_excel = other_cwd / f"current_{mode}.xlsx"
+        packet_pptx = other_cwd / f"current_{mode}.pptx"
+
+    assert packet_excel.is_file()
+    assert packet_pptx.is_file()
+
+    metric_diff_df = pd.read_excel(packet_excel, sheet_name="MetricDiff")
+    te_rows = metric_diff_df[metric_diff_df["Metric"] == "monthly_TE"]
+    assert len(te_rows) == 1
+    assert te_rows["Previous"].iloc[0] == pytest.approx(0.02)
+    assert te_rows["Current"].iloc[0] == pytest.approx(0.04)
+    assert te_rows["Delta"].iloc[0] == pytest.approx(0.02)
+    assert te_rows["Previous"].iloc[0] != pytest.approx(0.99)
+
+    prs = Presentation(str(packet_pptx))
+    metric_slide = None
+    for slide in prs.slides:
+        texts = [shape.text for shape in slide.shapes if shape.has_text_frame]
+        if any("Metric Changes" in text for text in texts):
+            metric_slide = slide
+            break
+    assert metric_slide is not None, "Expected 'Metric Changes' slide in packet PPTX"
+    tables = [shape.table for shape in metric_slide.shapes if shape.has_table]
+    assert tables, "Expected metric diff table on 'Metric Changes' slide"
+    table = tables[0]
+    headers = [table.cell(0, c).text for c in range(len(table.columns))]
+    rows = [
+        {headers[c]: table.cell(r, c).text for c in range(len(table.columns))}
+        for r in range(1, len(table.rows))
+    ]
+    te_slide_rows = [row for row in rows if row.get("Metric") == "monthly_TE"]
+    assert len(te_slide_rows) == 1
+    assert te_slide_rows[0]["Previous"] == "0.020"
+    assert te_slide_rows[0]["Current"] == "0.040"
+    assert all(cell != "0.990" for row in rows for cell in row.values())
+
+
+@pytest.mark.parametrize("mode", ["single", "sweep"])
+def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(monkeypatch, tmp_path, mode):
+    prior_cwd = tmp_path / "prior_workspace"
+    prior_cwd.mkdir()
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+
+    analysis_mode = "single_with_sensitivity" if mode == "single" else "returns"
+    cfg_path = tmp_path / f"cfg_{mode}.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 2,
+                "financing_mode": "broadcast",
+                "analysis_mode": analysis_mode,
+            }
+        )
+    )
+
+    prior_dir = prior_cwd / "runs" / "prior"
+    prior_dir.mkdir(parents=True)
+    prior_manifest_path = prior_dir / "manifest.json"
+    prior_manifest = {
+        "artifact_paths": {"output": "Outputs.xlsx"},
+        "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+        "config": {"N_SIMULATIONS": 1},
+    }
+    prior_manifest_path.write_text(json.dumps(prior_manifest))
+    assert not (prior_dir / "Outputs.xlsx").exists()
+
+    decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_path.parent.mkdir(parents=True)
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
+        decoy_path, sheet_name="Summary", index=False
+    )
+
+    captured: dict[str, object] = {}
+
+    def _stub_create_export_packet(**kwargs):
+        captured.update(kwargs)
+        return (str(other_cwd / "out.pptx"), str(other_cwd / "out.xlsx"))
+
+    viz_stub = types.ModuleType("pa_core.viz")
+    viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sunburst = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
+    viz_utils_stub = types.ModuleType("pa_core.viz.utils")
+    viz_utils_stub.safe_to_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
+    monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr(
+        "pa_core.reporting.export_packet.create_export_packet",
+        _stub_create_export_packet,
+    )
+    monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+
+    curr_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "terminal_AnnReturn": [0.07],
+            "monthly_AnnVol": [0.11],
+            "terminal_ShortfallProb": [0.08],
+            "monthly_TE": [0.04],
+        }
+    )
+    if mode == "single":
+        monkeypatch.setattr(
+            "pa_core.facade.run_single",
+            lambda *_a, **_k: types.SimpleNamespace(
+                returns={"Total": np.array([[0.01, 0.02]])},
+                summary=curr_summary.copy(),
+                manifest={"seed": 202},
+                inputs={},
+                raw_returns={"Total": pd.DataFrame({"m1": [0.01]})},
+            ),
+        )
+        monkeypatch.setattr("pa_core.reporting.export_to_excel", lambda *_a, **_k: None)
+        monkeypatch.setattr("pa_core.sensitivity.one_factor_deltas", lambda *_a, **_k: {})
+    else:
+        monkeypatch.setattr(
+            "pa_core.sweep.run_parameter_sweep",
+            lambda *_a, **_k: [{"summary": curr_summary.copy(), "combination_id": 1}],
+        )
+        monkeypatch.setattr(
+            "pa_core.reporting.sweep_excel.export_sweep_results",
+            lambda _r, filename="Sweep.xlsx", **_k: Path(filename).write_text("stub"),
+        )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    monkeypatch.chdir(other_cwd)
+
+    mode_flags = ["--sensitivity"] if mode == "single" else []
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(other_cwd / f"curr_{mode}.xlsx"),
+            "--prev-manifest",
+            str(prior_manifest_path),
+            "--packet",
+            *mode_flags,
+        ]
+    )
+
+    assert isinstance(captured["prev_summary_df"], pd.DataFrame)
+    assert captured["prev_summary_df"].empty, "decoy at cli_args.output must never win"
+    assert captured["prev_manifest"] == prior_manifest

@@ -1396,6 +1396,187 @@ def test_prior_output_resolution_supports_absolute_and_legacy_basename_manifests
     assert isinstance(loaded_legacy, pd.DataFrame)
     assert loaded_legacy["monthly_TE"].iloc[0] == pytest.approx(0.025)
 
+    # 3. Legacy manifest with absolute cli_args.output and no artifact_paths
+    legacy_abs_manifest = {"cli_args": {"output": str(prior_output.resolve())}}
+    assert prior_output_path_fn(legacy_abs_manifest, manifest_path) == prior_output.resolve()
+    loaded_legacy_abs, path_legacy_abs = load_prior_summary(
+        legacy_abs_manifest, manifest_path=manifest_path
+    )
+    assert path_legacy_abs == prior_output.resolve()
+    assert isinstance(loaded_legacy_abs, pd.DataFrame)
+    assert loaded_legacy_abs["monthly_TE"].iloc[0] == pytest.approx(0.025)
+
+
+def test_prior_summary_missing_and_unreadable_workbooks(monkeypatch, tmp_path):
+    import runpy
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    results_page = repo_root / "dashboard" / "pages" / "4_Results.py"
+    module_dict = runpy.run_path(str(results_page), run_name="dashboard.pages.page_4_Results")
+    check_availability = module_dict["_check_previous_run_availability"]
+
+    prior_dir = tmp_path / "prior_workspace" / "runs" / "prior"
+    prior_dir.mkdir(parents=True)
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    # Plant a decoy at the relative cli_args.output path in the current working directory.
+    decoy_output = other_cwd / "runs" / "prior" / "Missing.xlsx"
+    decoy_output.parent.mkdir(parents=True)
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
+        decoy_output, sheet_name="Summary", index=False
+    )
+
+    # 1. Missing workbook recorded in artifact_paths must return (None, expected_path) and ignore decoy.
+    missing_manifest_path = prior_dir / "missing_manifest.json"
+    missing_manifest = {
+        "artifact_paths": {"output": "Missing.xlsx"},
+        "cli_args": {"output": "runs/prior/Missing.xlsx"},
+    }
+    missing_manifest_path.write_text(json.dumps(missing_manifest))
+    loaded_missing, path_missing = load_prior_summary(
+        missing_manifest, manifest_path=missing_manifest_path
+    )
+    assert loaded_missing is None
+    assert path_missing == prior_dir / "Missing.xlsx"
+
+    missing_avail = check_availability({"previous_run": str(missing_manifest_path)})
+    assert missing_avail.available is False
+    assert missing_avail.message is not None
+    assert "missing prior output workbook" in missing_avail.message
+
+    # 2. Unreadable workbook propagates read error from load_prior_summary and surfaces in Results.
+    corrupt_output = prior_dir / "Corrupt.xlsx"
+    corrupt_output.write_text("not-a-valid-excel-workbook")
+    corrupt_manifest_path = prior_dir / "corrupt_manifest.json"
+    corrupt_manifest = {
+        "artifact_paths": {"output": "Corrupt.xlsx"},
+        "cli_args": {"output": "runs/prior/Corrupt.xlsx"},
+    }
+    corrupt_manifest_path.write_text(json.dumps(corrupt_manifest))
+
+    with pytest.raises((OSError, ValueError)):
+        load_prior_summary(corrupt_manifest, manifest_path=corrupt_manifest_path)
+
+    corrupt_avail = check_availability({"previous_run": str(corrupt_manifest_path)})
+    assert corrupt_avail.available is False
+    assert corrupt_avail.message is not None
+    assert "unreadable prior output workbook" in corrupt_avail.message
+
+
+def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, tmp_path):
+    import runpy
+    from pathlib import Path
+
+    import yaml
+
+    from pa_core.cli import main
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    results_page = repo_root / "dashboard" / "pages" / "4_Results.py"
+    module_dict = runpy.run_path(str(results_page), run_name="dashboard.pages.page_4_Results")
+    check_availability = module_dict["_check_previous_run_availability"]
+
+    prior_cwd = tmp_path / "prior_workspace"
+    prior_cwd.mkdir()
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "returns",
+            }
+        )
+    )
+
+    # Produce a real prior run with a nested relative output path.
+    monkeypatch.chdir(prior_cwd)
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            "runs/prior/Outputs.xlsx",
+            "--seed",
+            "123",
+        ]
+    )
+
+    prior_manifest_path = prior_cwd / "runs" / "prior" / "manifest.json"
+    prior_manifest = json.loads(prior_manifest_path.read_text())
+    assert prior_manifest["cli_args"]["output"] == "runs/prior/Outputs.xlsx"
+    assert prior_manifest["artifact_paths"] == {"output": "Outputs.xlsx"}
+
+    # Change directories and plant a decoy workbook with TE=0.99 at the original relative CLI path.
+    monkeypatch.chdir(other_cwd)
+    decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_path.parent.mkdir(parents=True)
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
+        decoy_path, sheet_name="Summary", index=False
+    )
+
+    # 1. Results page / compare_runs loader view of the prior manifest.
+    availability = check_availability({"previous_run": str(prior_manifest_path)})
+    assert availability.available is True
+    assert isinstance(availability.prior_summary, pd.DataFrame)
+    loader_summary, loader_path = load_prior_summary(
+        prior_manifest, manifest_path=prior_manifest_path
+    )
+    assert loader_path == prior_manifest_path.parent / "Outputs.xlsx"
+    assert isinstance(loader_summary, pd.DataFrame)
+
+    # 2. CLI view of the exact same prior manifest from the same different working directory.
+    captured: dict[str, object] = {}
+
+    def _stub_create_export_packet(**kwargs):
+        captured.update(kwargs)
+        return (str(other_cwd / "out.pptx"), str(other_cwd / "out.xlsx"))
+
+    viz_stub = types.ModuleType("pa_core.viz")
+    viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
+    viz_utils_stub = types.ModuleType("pa_core.viz.utils")
+    viz_utils_stub.safe_to_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
+    monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr(
+        "pa_core.reporting.export_packet.create_export_packet",
+        _stub_create_export_packet,
+    )
+
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(other_cwd / "current.xlsx"),
+            "--prev-manifest",
+            str(prior_manifest_path),
+            "--seed",
+            "456",
+            "--packet",
+        ]
+    )
+
+    cli_prev_summary = captured["prev_summary_df"]
+    assert isinstance(cli_prev_summary, pd.DataFrame)
+    pd.testing.assert_frame_equal(cli_prev_summary, availability.prior_summary)
+    pd.testing.assert_frame_equal(cli_prev_summary, loader_summary)
+    assert (cli_prev_summary["monthly_TE"] != 0.99).all()
+
 
 def _load_offline_provider_client_class(
     monkeypatch: pytest.MonkeyPatch,

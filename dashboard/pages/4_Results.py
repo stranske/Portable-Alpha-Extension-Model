@@ -46,6 +46,7 @@ from pa_core.contracts import (
     validate_manifest_payload,
 )
 from pa_core.llm.compare_runs import load_prior_manifest, load_prior_summary
+from pa_core.manifest import resolve_manifest_output_path
 from pa_core.reporting.run_diff import build_run_diff
 
 _COMPARE_WITH_NONE_LABEL = "None"
@@ -89,21 +90,7 @@ class _ChosenPriorRun:
 
 
 def _prior_output_path(prior_manifest: dict | None, prior_manifest_path: Path) -> Path | None:
-    if not isinstance(prior_manifest, dict):
-        return None
-    artifact_paths = prior_manifest.get("artifact_paths")
-    output = artifact_paths.get("output") if isinstance(artifact_paths, dict) else None
-    if not isinstance(output, str) or not output.strip():
-        cli_args = prior_manifest.get("cli_args")
-        if not isinstance(cli_args, dict):
-            return None
-        output = cli_args.get("output")
-        if not isinstance(output, str) or not output.strip():
-            return None
-    output_path = Path(output).expanduser()
-    if not output_path.is_absolute():
-        output_path = prior_manifest_path.expanduser().parent / output_path
-    return output_path
+    return resolve_manifest_output_path(prior_manifest, manifest_path=prior_manifest_path)
 
 
 def _load_readable_manifest(manifest_path: Path) -> dict | None:

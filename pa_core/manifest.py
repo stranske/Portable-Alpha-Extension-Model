@@ -7,9 +7,12 @@ import warnings as _warnings
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import yaml
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 #: Emitted (and recorded in the manifest) when a run has no explicit seed.
 SEED_REPRODUCIBILITY_WARNING = (
@@ -146,3 +149,63 @@ class ManifestWriter:
             artifact_paths=normalized_artifacts,
         )
         self.path.write_text(json.dumps(asdict(manifest), indent=2))
+
+
+def resolve_manifest_output_path(
+    manifest_data: Mapping[str, Any] | None,
+    *,
+    manifest_path: str | Path | None = None,
+) -> Path | None:
+    """Resolve the output workbook path referenced by a run manifest.
+
+    Uses ``artifact_paths.output`` first and falls back to legacy
+    ``cli_args.output`` only when ``artifact_paths.output`` is missing or blank.
+    Absolute paths are preserved as-is; relative paths are resolved against the
+    directory containing ``manifest_path`` when provided.
+    """
+    if not isinstance(manifest_data, Mapping):
+        return None
+    artifact_paths = manifest_data.get("artifact_paths")
+    output = artifact_paths.get("output") if isinstance(artifact_paths, Mapping) else None
+    if not isinstance(output, str) or not output.strip():
+        cli_args = manifest_data.get("cli_args")
+        if not isinstance(cli_args, Mapping):
+            return None
+        output = cli_args.get("output")
+    if not isinstance(output, str) or not output.strip():
+        return None
+
+    output_path = Path(output).expanduser()
+    if not output_path.is_absolute() and manifest_path is not None:
+        output_path = Path(manifest_path).expanduser().parent / output_path
+    return output_path
+
+
+def load_manifest_summary(
+    manifest_data: Mapping[str, Any] | None,
+    *,
+    manifest_path: str | Path | None = None,
+    sheet_name: str | None = None,
+) -> tuple[pd.DataFrame | None, Path | None]:
+    """Load the Summary sheet referenced by a run manifest.
+
+    Resolves the workbook path via :func:`resolve_manifest_output_path`. Returns
+    ``(None, None)`` when no output path is recorded and ``(None, output_path)``
+    when the resolved workbook does not exist or is not a file. Workbook read
+    errors (for example ``ImportError``, ``OSError``, ``PermissionError``, and
+    ``ValueError``) propagate so callers can decide how to surface or handle
+    unreadable workbooks.
+    """
+    output_path = resolve_manifest_output_path(manifest_data, manifest_path=manifest_path)
+    if output_path is None:
+        return None, None
+    if not output_path.exists() or not output_path.is_file():
+        return None, output_path
+
+    import pandas as pd
+
+    from .contracts import SUMMARY_SHEET_NAME
+
+    target_sheet = SUMMARY_SHEET_NAME if sheet_name is None else sheet_name
+    frame = pd.read_excel(str(output_path), sheet_name=target_sheet)
+    return frame, output_path

@@ -1,21 +1,25 @@
+import importlib.util
 import json
 import sys
 import types
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 
 yaml: Any = pytest.importorskip("yaml")
 
-sys.modules.setdefault("streamlit", types.ModuleType("streamlit"))
-pptx_mod = types.ModuleType("pptx")
-pptx_util = types.ModuleType("pptx.util")
-pptx_mod.Presentation = object  # type: ignore[attr-defined]
-pptx_util.Inches = lambda x: x  # type: ignore[attr-defined]
-pptx_mod.util = pptx_util  # type: ignore[attr-defined]
-sys.modules.setdefault("pptx", pptx_mod)
-sys.modules.setdefault("pptx.util", pptx_util)
+if importlib.util.find_spec("streamlit") is None:
+    sys.modules.setdefault("streamlit", types.ModuleType("streamlit"))
+if importlib.util.find_spec("pptx") is None:
+    pptx_mod = types.ModuleType("pptx")
+    pptx_util = types.ModuleType("pptx.util")
+    pptx_mod.Presentation = object  # type: ignore[attr-defined]
+    pptx_util.Inches = lambda x: x  # type: ignore[attr-defined]
+    pptx_mod.util = pptx_util  # type: ignore[attr-defined]
+    sys.modules.setdefault("pptx", pptx_mod)
+    sys.modules.setdefault("pptx.util", pptx_util)
 
 from pa_core.cli import main  # noqa: E402
 
@@ -322,3 +326,64 @@ def test_manifest_records_previous_run(tmp_path):
 
     manifest2 = json.loads(out_file2.with_name("manifest.json").read_text())
     assert manifest2["previous_run"] == str(manifest1)
+
+
+def test_manifest_output_resolution_missing_workbook_and_decoy(monkeypatch, tmp_path):
+    from pa_core.manifest import load_manifest_summary, resolve_manifest_output_path
+
+    prior_dir = tmp_path / "prior_workspace" / "runs" / "prior"
+    prior_dir.mkdir(parents=True)
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    decoy_output = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_output.parent.mkdir(parents=True)
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
+        decoy_output, sheet_name="Summary", index=False
+    )
+
+    manifest_path = prior_dir / "manifest.json"
+    manifest_data = {
+        "artifact_paths": {"output": "Outputs.xlsx"},
+        "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+    }
+
+    resolved = resolve_manifest_output_path(manifest_data, manifest_path=manifest_path)
+    assert resolved == prior_dir / "Outputs.xlsx"
+
+    loaded, loaded_path = load_manifest_summary(manifest_data, manifest_path=manifest_path)
+    assert loaded is None
+    assert loaded_path == prior_dir / "Outputs.xlsx"
+
+    # Unreadable workbook at the resolved artifact path propagates read errors.
+    corrupt_workbook = prior_dir / "Outputs.xlsx"
+    corrupt_workbook.write_text("corrupt-xlsx")
+    with pytest.raises((OSError, ValueError)):
+        load_manifest_summary(manifest_data, manifest_path=manifest_path)
+
+
+def test_manifest_output_resolution_legacy_absolute_path(monkeypatch, tmp_path):
+    from pa_core.manifest import load_manifest_summary, resolve_manifest_output_path
+
+    legacy_dir = tmp_path / "legacy_run"
+    legacy_dir.mkdir()
+    legacy_output = legacy_dir / "Outputs.xlsx"
+    expected_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.031]})
+    expected_summary.to_excel(legacy_output, sheet_name="Summary", index=False)
+
+    manifest_path = tmp_path / "moved_manifest_dir" / "manifest.json"
+    manifest_path.parent.mkdir()
+    legacy_manifest = {"cli_args": {"output": str(legacy_output.resolve())}}
+
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    resolved = resolve_manifest_output_path(legacy_manifest, manifest_path=manifest_path)
+    assert resolved == legacy_output.resolve()
+
+    loaded, loaded_path = load_manifest_summary(legacy_manifest, manifest_path=manifest_path)
+    assert loaded_path == legacy_output.resolve()
+    assert isinstance(loaded, pd.DataFrame)
+    pd.testing.assert_frame_equal(loaded, expected_summary)

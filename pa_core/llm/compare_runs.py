@@ -33,6 +33,7 @@ from pa_core.llm.prompts import build_comparison_prompt
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
+from pa_core.manifest import load_manifest_summary, resolve_manifest_output_path
 
 # Substantive LLM requests use a user/human turn so Anthropic payloads keep
 # nonempty conversational messages (system-only content leaves messages empty).
@@ -119,22 +120,7 @@ def _prior_output_path(
     *,
     manifest_path: Path | None = None,
 ) -> Path | None:
-    if not isinstance(prior_manifest, Mapping):
-        return None
-    artifact_paths = prior_manifest.get("artifact_paths")
-    output = artifact_paths.get("output") if isinstance(artifact_paths, Mapping) else None
-    if not isinstance(output, str) or not output.strip():
-        cli_args = prior_manifest.get("cli_args")
-        if not isinstance(cli_args, Mapping):
-            return None
-        output = cli_args.get("output")
-    if not isinstance(output, str) or not output.strip():
-        return None
-
-    output_path = Path(output).expanduser()
-    if not output_path.is_absolute() and manifest_path is not None:
-        output_path = manifest_path.expanduser().parent / output_path
-    return output_path
+    return resolve_manifest_output_path(prior_manifest, manifest_path=manifest_path)
 
 
 def load_prior_summary(
@@ -149,14 +135,11 @@ def load_prior_summary(
     dashboard process may be launched from a different working directory.
     """
 
-    output_path = _prior_output_path(prior_manifest, manifest_path=manifest_path)
-    if output_path is None:
-        return None, None
-    if not output_path.exists() or not output_path.is_file():
-        return None, output_path
-
-    frame = pd.read_excel(output_path, sheet_name=SUMMARY_SHEET_NAME)
-    return frame, output_path
+    return load_manifest_summary(
+        prior_manifest,
+        manifest_path=manifest_path,
+        sheet_name=SUMMARY_SHEET_NAME,
+    )
 
 
 def _format_value(value: Any) -> str:

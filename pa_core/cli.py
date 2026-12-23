@@ -1043,18 +1043,20 @@ def _main(
     prev_manifest_data: dict[str, Any] | None = None
     prev_summary_df: pd.DataFrame = pd.DataFrame()
     if getattr(args, "prev_manifest", None):
+        from .manifest import load_manifest_summary
+
         try:
-            prev_manifest_path = Path(args.prev_manifest)
-            if prev_manifest_path.exists():
-                prev_manifest_data = json.loads(prev_manifest_path.read_text())
-                prev_out = (
-                    prev_manifest_data.get("cli_args", {}).get("output")
-                    if isinstance(prev_manifest_data, dict)
-                    else None
-                )
-                if prev_out and Path(prev_out).exists():
+            prev_manifest_path = Path(args.prev_manifest).expanduser()
+            if prev_manifest_path.exists() and prev_manifest_path.is_file():
+                loaded_prev_manifest = json.loads(prev_manifest_path.read_text())
+                if isinstance(loaded_prev_manifest, dict):
+                    prev_manifest_data = loaded_prev_manifest
                     try:
-                        prev_summary_df = pd.read_excel(prev_out, sheet_name="Summary")
+                        loaded_prev_summary, _ = load_manifest_summary(
+                            prev_manifest_data, manifest_path=prev_manifest_path
+                        )
+                        if loaded_prev_summary is not None:
+                            prev_summary_df = loaded_prev_summary
                     except (ImportError, OSError, PermissionError, ValueError):
                         prev_summary_df = pd.DataFrame()
         except (json.JSONDecodeError, OSError, PermissionError, TypeError):
