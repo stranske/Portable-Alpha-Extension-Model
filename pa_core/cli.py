@@ -1043,6 +1043,8 @@ def _main(
     prev_manifest_data: dict[str, Any] | None = None
     prev_summary_df: pd.DataFrame = pd.DataFrame()
     if getattr(args, "prev_manifest", None):
+        import zipfile
+
         from .manifest import load_manifest_summary
 
         try:
@@ -1057,7 +1059,14 @@ def _main(
                         )
                         if loaded_prev_summary is not None:
                             prev_summary_df = loaded_prev_summary
-                    except (ImportError, OSError, PermissionError, ValueError):
+                    except (
+                        ImportError,
+                        KeyError,
+                        OSError,
+                        PermissionError,
+                        ValueError,
+                        zipfile.BadZipFile,
+                    ):
                         prev_summary_df = pd.DataFrame()
         except (json.JSONDecodeError, OSError, PermissionError, TypeError):
             prev_manifest_data = None

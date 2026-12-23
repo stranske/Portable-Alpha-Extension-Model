@@ -362,6 +362,18 @@ def test_manifest_output_resolution_missing_workbook_and_decoy(monkeypatch, tmp_
     with pytest.raises((OSError, ValueError)):
         load_manifest_summary(manifest_data, manifest_path=manifest_path)
 
+    import zipfile
+
+    corrupt_workbook.write_bytes(b"PK\x03\x04corruptzip")
+    with pytest.raises(zipfile.BadZipFile):
+        load_manifest_summary(manifest_data, manifest_path=manifest_path)
+
+    padded_manifest = {"artifact_paths": {"output": "  Outputs.xlsx  "}}
+    assert (
+        resolve_manifest_output_path(padded_manifest, manifest_path=manifest_path)
+        == prior_dir / "Outputs.xlsx"
+    )
+
 
 def test_manifest_output_resolution_legacy_absolute_path(monkeypatch, tmp_path):
     from pa_core.manifest import load_manifest_summary, resolve_manifest_output_path

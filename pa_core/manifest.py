@@ -175,7 +175,7 @@ def resolve_manifest_output_path(
     if not isinstance(output, str) or not output.strip():
         return None
 
-    output_path = Path(output).expanduser()
+    output_path = Path(output.strip()).expanduser()
     if not output_path.is_absolute() and manifest_path is not None:
         output_path = Path(manifest_path).expanduser().parent / output_path
     return output_path

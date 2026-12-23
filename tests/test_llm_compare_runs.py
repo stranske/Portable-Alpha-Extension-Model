@@ -1415,6 +1415,7 @@ def test_prior_summary_missing_and_unreadable_workbooks(monkeypatch, tmp_path):
     results_page = repo_root / "dashboard" / "pages" / "4_Results.py"
     module_dict = runpy.run_path(str(results_page), run_name="dashboard.pages.page_4_Results")
     check_availability = module_dict["_check_previous_run_availability"]
+    load_packet_prior_inputs = module_dict["_load_packet_prior_inputs"]
 
     prior_dir = tmp_path / "prior_workspace" / "runs" / "prior"
     prior_dir.mkdir(parents=True)
@@ -1465,8 +1466,16 @@ def test_prior_summary_missing_and_unreadable_workbooks(monkeypatch, tmp_path):
     assert corrupt_avail.message is not None
     assert "unreadable prior output workbook" in corrupt_avail.message
 
+    # Results packet helper preserves prior manifest for config diffs while dropping unreadable summary.
+    packet_prev_manifest, packet_prev_summary = load_packet_prior_inputs(
+        {"previous_run": str(corrupt_manifest_path)}
+    )
+    assert packet_prev_manifest == corrupt_manifest
+    assert packet_prev_summary is None
 
-def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, tmp_path):
+
+@pytest.mark.parametrize("mode", ["single", "sweep"])
+def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, tmp_path, mode):
     import runpy
     from pathlib import Path
 
@@ -1479,23 +1488,32 @@ def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, t
     results_page = repo_root / "dashboard" / "pages" / "4_Results.py"
     module_dict = runpy.run_path(str(results_page), run_name="dashboard.pages.page_4_Results")
     check_availability = module_dict["_check_previous_run_availability"]
+    load_packet_prior_inputs = module_dict["_load_packet_prior_inputs"]
 
     prior_cwd = tmp_path / "prior_workspace"
     prior_cwd.mkdir()
     other_cwd = tmp_path / "other_workspace"
     other_cwd.mkdir()
 
-    cfg_path = tmp_path / "cfg.yaml"
+    analysis_mode = "single_with_sensitivity" if mode == "single" else "returns"
+    cfg_path = tmp_path / f"cfg_{mode}.yaml"
     cfg_path.write_text(
         yaml.safe_dump(
             {
                 "N_SIMULATIONS": 1,
                 "N_MONTHS": 1,
                 "financing_mode": "broadcast",
-                "analysis_mode": "returns",
+                "analysis_mode": analysis_mode,
             }
         )
     )
+    if mode == "single":
+        monkeypatch.setattr(
+            "pa_core.sim.sensitivity.one_factor_deltas", lambda *_a, **_k: pd.DataFrame()
+        )
+        monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+
+    mode_flags = ["--sensitivity"] if mode == "single" else []
 
     # Produce a real prior run with a nested relative output path.
     monkeypatch.chdir(prior_cwd)
@@ -1509,6 +1527,7 @@ def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, t
             "runs/prior/Outputs.xlsx",
             "--seed",
             "123",
+            *mode_flags,
         ]
     )
 
@@ -1529,6 +1548,11 @@ def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, t
     availability = check_availability({"previous_run": str(prior_manifest_path)})
     assert availability.available is True
     assert isinstance(availability.prior_summary, pd.DataFrame)
+    packet_manifest, packet_summary = load_packet_prior_inputs(
+        {"previous_run": str(prior_manifest_path)}
+    )
+    assert packet_manifest == prior_manifest
+    assert isinstance(packet_summary, pd.DataFrame)
     loader_summary, loader_path = load_prior_summary(
         prior_manifest, manifest_path=prior_manifest_path
     )
@@ -1545,6 +1569,7 @@ def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, t
     viz_stub = types.ModuleType("pa_core.viz")
     viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
     viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sunburst = types.SimpleNamespace(make=lambda _df: object())
     viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
     viz_utils_stub = types.ModuleType("pa_core.viz.utils")
     viz_utils_stub.safe_to_numpy = lambda x: x
@@ -1562,18 +1587,20 @@ def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, t
             "--index",
             str(idx_csv),
             "--output",
-            str(other_cwd / "current.xlsx"),
+            str(other_cwd / f"current_{mode}.xlsx"),
             "--prev-manifest",
             str(prior_manifest_path),
             "--seed",
             "456",
             "--packet",
+            *mode_flags,
         ]
     )
 
     cli_prev_summary = captured["prev_summary_df"]
     assert isinstance(cli_prev_summary, pd.DataFrame)
     pd.testing.assert_frame_equal(cli_prev_summary, availability.prior_summary)
+    pd.testing.assert_frame_equal(cli_prev_summary, packet_summary)
     pd.testing.assert_frame_equal(cli_prev_summary, loader_summary)
     assert (cli_prev_summary["monthly_TE"] != 0.99).all()
 
