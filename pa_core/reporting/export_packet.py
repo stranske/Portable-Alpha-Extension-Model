@@ -84,7 +84,8 @@ def _add_summary_table_slide(prs: Any, df: pd.DataFrame, title: str = "Executive
             val = head.iat[r, c]
             cell = table.cell(r + 1, c)
             cell.text = f"{val:.2%}" if isinstance(val, float) and 0 <= val <= 1 else str(val)
-            cell.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
+            if cell.text_frame.paragraphs[0].runs:
+                cell.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
 
 
 def _add_chart_slide(prs: Any, fig: Any, alt: str | None = None) -> None:
@@ -127,7 +128,8 @@ def _add_table_slide(prs: Any, df: pd.DataFrame, title: str = "Table") -> None:
             val = head.iat[r, c]
             cell = table.cell(r + 1, c)
             cell.text = f"{val:.3f}" if isinstance(val, float) else str(val)
-            cell.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
+            if cell.text_frame.paragraphs[0].runs:
+                cell.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
 
 
 def create_export_packet(

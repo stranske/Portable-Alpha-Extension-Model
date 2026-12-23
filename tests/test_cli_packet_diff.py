@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -539,11 +540,28 @@ def test_sweep_packet_prev_summary_empty_when_prev_output_missing(
     assert captured["prev_manifest"] == prev_manifest
 
 
+def _extract_titled_slide_rows(prs, slide_title: str) -> list[dict[str, str]] | None:
+    for slide in prs.slides:
+        texts = [shape.text for shape in slide.shapes if shape.has_text_frame]
+        if any(slide_title in text for text in texts):
+            tables = [shape.table for shape in slide.shapes if shape.has_table]
+            assert tables, f"Expected table on '{slide_title}' slide"
+            table = tables[0]
+            headers = [table.cell(0, c).text for c in range(len(table.columns))]
+            return [
+                {headers[c]: table.cell(r, c).text for c in range(len(table.columns))}
+                for r in range(1, len(table.rows))
+            ]
+    return None
+
+
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     monkeypatch, tmp_path, capsys, mode
 ):
     from pptx import Presentation
+
+    from pa_core.reporting import console as reporting_console
 
     prior_cwd = tmp_path / "prior_workspace"
     prior_cwd.mkdir()
@@ -576,31 +594,28 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
         )
     )
 
+    expected_metrics = {
+        "terminal_AnnReturn": (0.05, 0.07, 0.02),
+        "monthly_AnnVol": (0.12, 0.11, -0.01),
+        "terminal_ShortfallProb": (0.10, 0.08, -0.02),
+        "monthly_TE": (0.02, 0.045, 0.025),
+    }
     prior_summary = pd.DataFrame(
         {
             "Agent": ["Total"],
-            "terminal_AnnReturn": [0.05],
-            "monthly_AnnVol": [0.12],
-            "terminal_ShortfallProb": [0.10],
-            "monthly_TE": [0.02],
+            **{metric: [vals[0]] for metric, vals in expected_metrics.items()},
         }
     )
     curr_summary = pd.DataFrame(
         {
             "Agent": ["Total"],
-            "terminal_AnnReturn": [0.07],
-            "monthly_AnnVol": [0.11],
-            "terminal_ShortfallProb": [0.08],
-            "monthly_TE": [0.04],
+            **{metric: [vals[1]] for metric, vals in expected_metrics.items()},
         }
     )
     decoy_summary = pd.DataFrame(
         {
             "Agent": ["Total"],
-            "terminal_AnnReturn": [0.99],
-            "monthly_AnnVol": [0.99],
-            "terminal_ShortfallProb": [0.99],
-            "monthly_TE": [0.99],
+            **{metric: [0.99] for metric in expected_metrics},
         }
     )
 
@@ -648,6 +663,21 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
     monkeypatch.setattr("pa_core.reporting.export_packet._add_chart_slide", lambda *_a, **_k: None)
     monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+    monkeypatch.setenv("COLUMNS", "200")
+
+    console_diff_calls: list[tuple[pd.DataFrame | None, pd.DataFrame | None]] = []
+    real_print_run_diff = reporting_console.print_run_diff
+
+    def _spy_print_run_diff(cfg_diff_df, metric_diff_df, *, max_rows=8):
+        console_diff_calls.append(
+            (
+                cfg_diff_df.copy() if cfg_diff_df is not None else None,
+                metric_diff_df.copy() if metric_diff_df is not None else None,
+            )
+        )
+        return real_print_run_diff(cfg_diff_df, metric_diff_df, max_rows=max_rows)
+
+    monkeypatch.setattr(reporting_console, "print_run_diff", _spy_print_run_diff)
 
     if mode == "single":
         monkeypatch.setattr("pa_core.facade.run_single", _stub_run_single)
@@ -719,10 +749,38 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     else:
         assert "Export packet created" in stdout
         assert "Parameter sweep export packet created" not in stdout
+    assert "Config Changes vs Previous" in stdout
     assert "Metric Changes vs Previous" in stdout
-    assert "monthly_TE" in stdout
-    assert "0.0200" in stdout
     assert "0.9900" not in stdout
+
+    # Verify the console diff payload and rendered rows match the expected previous metrics.
+    assert len(console_diff_calls) == 1
+    console_cfg_diff, console_metric_diff = console_diff_calls[0]
+    assert isinstance(console_cfg_diff, pd.DataFrame)
+    mu_cfg_console = console_cfg_diff[console_cfg_diff["Parameter"] == "mu_H_annual"]
+    assert len(mu_cfg_console) == 1
+    assert mu_cfg_console["Previous"].iloc[0] == pytest.approx(0.04)
+    assert mu_cfg_console["Current"].iloc[0] == pytest.approx(0.06)
+
+    assert isinstance(console_metric_diff, pd.DataFrame)
+    assert set(console_metric_diff["Metric"]) == set(expected_metrics)
+    for metric, (prev_val, curr_val, delta_val) in expected_metrics.items():
+        metric_rows = console_metric_diff[console_metric_diff["Metric"] == metric]
+        assert len(metric_rows) == 1
+        assert metric_rows["Previous"].iloc[0] == pytest.approx(prev_val)
+        assert metric_rows["Current"].iloc[0] == pytest.approx(curr_val)
+        assert metric_rows["Delta"].iloc[0] == pytest.approx(delta_val)
+        assert metric_rows["Agent"].iloc[0] == "Total"
+        if mode == "sweep":
+            assert metric_rows["Combination"].iloc[0] == "Run1"
+
+        row_pattern = re.compile(
+            rf"{re.escape(metric)}.*{re.escape(f'{curr_val:.4f}')}.*"
+            rf"{re.escape(f'{prev_val:.4f}')}.*{re.escape(f'{delta_val:+.4f}')}"
+        )
+        assert any(
+            row_pattern.search(line) for line in stdout.splitlines()
+        ), f"Expected console diff row for {metric} in stdout:\n{stdout}"
 
     if mode == "sweep":
         packet_excel = other_cwd / f"current_{mode}_packet.xlsx"
@@ -734,39 +792,58 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     assert packet_excel.is_file()
     assert packet_pptx.is_file()
 
-    metric_diff_df = pd.read_excel(packet_excel, sheet_name="MetricDiff")
-    te_rows = metric_diff_df[metric_diff_df["Metric"] == "monthly_TE"]
-    assert len(te_rows) == 1
-    assert te_rows["Previous"].iloc[0] == pytest.approx(0.02)
-    assert te_rows["Current"].iloc[0] == pytest.approx(0.04)
-    assert te_rows["Delta"].iloc[0] == pytest.approx(0.02)
-    assert te_rows["Previous"].iloc[0] != pytest.approx(0.99)
+    # Verify packet Excel diff sheets built by export_packet.py:155-158.
+    config_diff_df = pd.read_excel(packet_excel, sheet_name="ConfigDiff")
+    mu_cfg_excel = config_diff_df[config_diff_df["Parameter"] == "mu_H_annual"]
+    assert len(mu_cfg_excel) == 1
+    assert mu_cfg_excel["Previous"].iloc[0] == pytest.approx(0.04)
+    assert mu_cfg_excel["Current"].iloc[0] == pytest.approx(0.06)
 
+    metric_diff_df = pd.read_excel(packet_excel, sheet_name="MetricDiff")
+    assert set(metric_diff_df["Metric"]) == set(expected_metrics)
+    for metric, (prev_val, curr_val, delta_val) in expected_metrics.items():
+        metric_rows = metric_diff_df[metric_diff_df["Metric"] == metric]
+        assert len(metric_rows) == 1
+        assert metric_rows["Previous"].iloc[0] == pytest.approx(prev_val)
+        assert metric_rows["Current"].iloc[0] == pytest.approx(curr_val)
+        assert metric_rows["Delta"].iloc[0] == pytest.approx(delta_val)
+        assert metric_rows["Previous"].iloc[0] != pytest.approx(0.99)
+        assert metric_rows["Agent"].iloc[0] == "Total"
+        if mode == "sweep":
+            assert metric_rows["Combination"].iloc[0] == "Run1"
+
+    # Verify packet PPTX diff slides built by export_packet.py:239-240.
     prs = Presentation(str(packet_pptx))
-    metric_slide = None
-    for slide in prs.slides:
-        texts = [shape.text for shape in slide.shapes if shape.has_text_frame]
-        if any("Metric Changes" in text for text in texts):
-            metric_slide = slide
-            break
-    assert metric_slide is not None, "Expected 'Metric Changes' slide in packet PPTX"
-    tables = [shape.table for shape in metric_slide.shapes if shape.has_table]
-    assert tables, "Expected metric diff table on 'Metric Changes' slide"
-    table = tables[0]
-    headers = [table.cell(0, c).text for c in range(len(table.columns))]
-    rows = [
-        {headers[c]: table.cell(r, c).text for c in range(len(table.columns))}
-        for r in range(1, len(table.rows))
-    ]
-    te_slide_rows = [row for row in rows if row.get("Metric") == "monthly_TE"]
-    assert len(te_slide_rows) == 1
-    assert te_slide_rows[0]["Previous"] == "0.020"
-    assert te_slide_rows[0]["Current"] == "0.040"
-    assert all(cell != "0.990" for row in rows for cell in row.values())
+    cfg_slide_rows = _extract_titled_slide_rows(prs, "Config Changes")
+    assert cfg_slide_rows is not None, "Expected 'Config Changes' slide in packet PPTX"
+    mu_cfg_slide = [row for row in cfg_slide_rows if row.get("Parameter") == "mu_H_annual"]
+    assert len(mu_cfg_slide) == 1
+    assert mu_cfg_slide[0]["Previous"] == "0.040"
+    assert mu_cfg_slide[0]["Current"] == "0.060"
+
+    metric_slide_rows = _extract_titled_slide_rows(prs, "Metric Changes")
+    assert metric_slide_rows is not None, "Expected 'Metric Changes' slide in packet PPTX"
+    assert {row.get("Metric") for row in metric_slide_rows} == set(expected_metrics)
+    for metric, (prev_val, curr_val, delta_val) in expected_metrics.items():
+        matching_rows = [row for row in metric_slide_rows if row.get("Metric") == metric]
+        assert len(matching_rows) == 1
+        assert matching_rows[0]["Previous"] == f"{prev_val:.3f}"
+        assert matching_rows[0]["Current"] == f"{curr_val:.3f}"
+        assert matching_rows[0]["Delta"] == f"{delta_val:.3f}"
+        assert matching_rows[0]["Agent"] == "Total"
+        if mode == "sweep":
+            assert matching_rows[0]["Combination"] == "Run1"
+    assert all(cell != "0.990" for row in metric_slide_rows for cell in row.values())
 
 
 @pytest.mark.parametrize("mode", ["single", "sweep"])
-def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(monkeypatch, tmp_path, mode):
+def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(
+    monkeypatch, tmp_path, capsys, mode
+):
+    from pptx import Presentation
+
+    from pa_core.reporting import export_packet as reporting_export_packet
+
     prior_cwd = tmp_path / "prior_workspace"
     prior_cwd.mkdir()
     other_cwd = tmp_path / "other_workspace"
@@ -798,15 +875,17 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(monkeypatc
 
     decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
     decoy_path.parent.mkdir(parents=True)
-    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
-        decoy_path, sheet_name="Summary", index=False
-    )
+    decoy_df = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]})
+    if mode == "sweep":
+        decoy_df = decoy_df.assign(Combination="Run1")
+    decoy_df.to_excel(decoy_path, sheet_name="Summary", index=False)
 
     captured: dict[str, object] = {}
+    real_create_export_packet = reporting_export_packet.create_export_packet
 
-    def _stub_create_export_packet(**kwargs):
+    def _spy_create_export_packet(**kwargs):
         captured.update(kwargs)
-        return (str(other_cwd / "out.pptx"), str(other_cwd / "out.xlsx"))
+        return real_create_export_packet(**kwargs)
 
     viz_stub = types.ModuleType("pa_core.viz")
     viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
@@ -817,9 +896,10 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(monkeypatc
     viz_utils_stub.safe_to_numpy = lambda x: x
     monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
     monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr("pa_core.reporting.export_packet._add_chart_slide", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "pa_core.reporting.export_packet.create_export_packet",
-        _stub_create_export_packet,
+        _spy_create_export_packet,
     )
     monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
 
@@ -875,6 +955,23 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(monkeypatc
         ]
     )
 
+    stdout = capsys.readouterr().out
+    assert "Metric Changes vs Previous" not in stdout
+    assert "0.9900" not in stdout
     assert isinstance(captured["prev_summary_df"], pd.DataFrame)
     assert captured["prev_summary_df"].empty, "decoy at cli_args.output must never win"
     assert captured["prev_manifest"] == prior_manifest
+
+    if mode == "sweep":
+        packet_excel = other_cwd / f"curr_{mode}_packet.xlsx"
+        packet_pptx = other_cwd / f"curr_{mode}_packet.pptx"
+    else:
+        packet_excel = other_cwd / f"curr_{mode}.xlsx"
+        packet_pptx = other_cwd / f"curr_{mode}.pptx"
+
+    assert packet_excel.is_file()
+    assert packet_pptx.is_file()
+    with pd.ExcelFile(packet_excel) as workbook:
+        assert "MetricDiff" not in workbook.sheet_names
+    prs = Presentation(str(packet_pptx))
+    assert _extract_titled_slide_rows(prs, "Metric Changes") is None
