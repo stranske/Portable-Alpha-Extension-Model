@@ -10,7 +10,7 @@ repos:
       - id: debug-statements
 
   - repo: https://github.com/charliermarsh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
@@ -22,7 +22,7 @@ repos:
         language_version: python3
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+    rev: v2.5.0
     hooks:
       - id: mypy
         args: [--config-file, pyproject.toml]
