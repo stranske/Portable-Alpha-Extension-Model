@@ -160,6 +160,12 @@ def test_wrong_schema_version_is_refused(tmp_path) -> None:
         load_fact_set_index_returns(path)
 
 
+def test_cli_requires_index_or_index_facts_without_validate_only() -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--config", "missing.yml"], emit_deprecation_warning=False)
+    assert exc_info.value.code == 2
+
+
 def test_cli_refuses_index_and_index_facts_together() -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(
