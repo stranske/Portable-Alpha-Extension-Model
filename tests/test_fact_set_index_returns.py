@@ -61,6 +61,7 @@ def test_reads_monthly_returns_in_date_order(tmp_path) -> None:
     series = load_fact_set_index_returns(path)
 
     assert list(series.values) == [0.01, 0.02, 0.03]
+    assert series.index.is_monotonic_increasing
     assert [str(d.date()) for d in series.index] == [
         "2024-01-31",
         "2024-02-29",
