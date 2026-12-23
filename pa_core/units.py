@@ -194,10 +194,10 @@ def convert_covariance(cov: object, *, from_unit: Unit, to_unit: Unit) -> np.nda
     from_unit = _coerce_unit(from_unit)
     to_unit = _coerce_unit(to_unit)
     if from_unit == to_unit:
-        return np.asarray(cov, dtype=float)
+        return cast(np.ndarray, np.asarray(cov, dtype=float))
     if from_unit == "annual":
         return annual_cov_to_monthly(cov)  # type: ignore[arg-type]
-    return np.asarray(cov, dtype=float) * MONTHS_PER_YEAR
+    return cast(np.ndarray, np.asarray(cov, dtype=float) * MONTHS_PER_YEAR)
 
 
 def convert_return_series(
