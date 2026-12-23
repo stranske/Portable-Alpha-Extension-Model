@@ -448,7 +448,13 @@ def _main(
             "broadcast shares one financing path across all sims)"
         ),
     )
-    parser.add_argument("--index", required=False, help="Index returns CSV")
+    index_input = parser.add_mutually_exclusive_group()
+    index_input.add_argument("--index", required=False, help="Index returns CSV")
+    index_input.add_argument(
+        "--index-facts",
+        required=False,
+        help="Index returns as a fact-set/v1 JSON file (perf.period_return facts)",
+    )
     parser.add_argument(
         "--index-frequency",
         choices=["daily", "weekly", "monthly", "quarterly"],
@@ -694,8 +700,8 @@ def _main(
     # delegates to facade run/export helpers without duplicating simulation logic. This keeps
     # test expectations in tests/expected_cli_outputs.py stable when output lines move.
     args = parser.parse_args(argv)
-    if not args.index and not args.validate_only:
-        parser.error("--index is required unless --validate-only is set")
+    if not args.index and not args.index_facts and not args.validate_only:
+        parser.error("--index or --index-facts is required unless --validate-only is set")
 
     run_timer = RunTimer()
     run_end_emitted = False
@@ -1061,7 +1067,7 @@ def _main(
     # Echo backend selection at start (asserted in tests/expected_cli_outputs.py::MAIN_BACKEND_STDOUT).
     print(f"[BACKEND] Using backend: {backend_choice}")
 
-    from .data import load_index_returns
+    from .data import load_fact_set_index_returns, load_index_returns
     from .facade import run_single
     from .logging_utils import setup_json_logging
     from .manifest import ManifestWriter
@@ -1135,17 +1141,20 @@ def _main(
     if financing_warning is not None:
         print(f"⚠️  {financing_warning}")
 
-    idx_series = load_index_returns(args.index)
+    if args.index_facts:
+        idx_series = load_fact_set_index_returns(args.index_facts)
+    else:
+        idx_series = load_index_returns(args.index)
 
-    # Ensure idx_series is a pandas Series for type safety
-    if isinstance(idx_series, pd.DataFrame):
-        idx_series = idx_series.squeeze()
-        if not isinstance(idx_series, pd.Series):
-            raise ValueError("Index data must be convertible to pandas Series")
-    elif not isinstance(idx_series, pd.Series):
-        raise ValueError("Index data must be a pandas Series")
+        # Ensure idx_series is a pandas Series for type safety
+        if isinstance(idx_series, pd.DataFrame):
+            idx_series = idx_series.squeeze()
+            if not isinstance(idx_series, pd.Series):
+                raise ValueError("Index data must be convertible to pandas Series")
+        elif not isinstance(idx_series, pd.Series):
+            raise ValueError("Index data must be a pandas Series")
 
-    idx_series.attrs["source_path"] = str(args.index)
+        idx_series.attrs["source_path"] = str(args.index)
 
     # Handle frequency validation and resampling
     from .data.loaders import (
