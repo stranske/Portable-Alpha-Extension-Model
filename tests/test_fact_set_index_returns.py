@@ -62,6 +62,11 @@ def test_reads_monthly_returns_in_date_order(tmp_path) -> None:
 
     assert list(series.values) == [0.01, 0.02, 0.03]
     assert series.index.is_monotonic_increasing
+    assert list(zip([str(d.date()) for d in series.index], series.attrs["fact_refs"])) == [
+        ("2024-01-31", "var:2024-01"),
+        ("2024-02-29", "var:2024-02"),
+        ("2024-03-31", "var:2024-03"),
+    ]
     assert [str(d.date()) for d in series.index] == [
         "2024-01-31",
         "2024-02-29",
