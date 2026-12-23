@@ -59,7 +59,51 @@ def mypy_250_python(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return python
 
 
-def _run_fixture_mypy(python: Path, fixture_dir: Path, *targets: str) -> subprocess.CompletedProcess[str]:
+def _mypy_version_from_autofix_env(env_text: str) -> str:
+    match = re.search(r"^MYPY_VERSION=(.+)$", env_text, re.MULTILINE)
+    assert match is not None, "MYPY_VERSION missing from autofix-versions.env"
+    return match.group(1).strip()
+
+
+def _mypy_version_from_pyproject(pyproject_text: str) -> str:
+    data = tomllib.loads(pyproject_text)
+    dev_deps = data["project"]["optional-dependencies"]["dev"]
+    mypy_dep = next(dep for dep in dev_deps if dep.startswith("mypy=="))
+    return mypy_dep.removeprefix("mypy==")
+
+
+def _mypy_version_from_requirements_dev(requirements_text: str) -> str:
+    match = re.search(r"^mypy==(\S+)", requirements_text, re.MULTILINE)
+    assert match is not None, "mypy pin missing from requirements-dev.txt"
+    return match.group(1)
+
+
+def _mypy_pin_triplet(repo_root: Path) -> tuple[str, str, str]:
+    env_pin = _mypy_version_from_autofix_env(
+        (repo_root / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
+    )
+    pyproject_pin = _mypy_version_from_pyproject(
+        (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    requirements_pin = _mypy_version_from_requirements_dev(
+        (repo_root / "requirements-dev.txt").read_text(encoding="utf-8")
+    )
+    return env_pin, pyproject_pin, requirements_pin
+
+
+def _assert_mypy_pins_aligned(repo_root: Path) -> str:
+    env_pin, pyproject_pin, requirements_pin = _mypy_pin_triplet(repo_root)
+    assert env_pin == pyproject_pin == requirements_pin, (
+        env_pin,
+        pyproject_pin,
+        requirements_pin,
+    )
+    return env_pin
+
+
+def _run_fixture_mypy(
+    python: Path, fixture_dir: Path, *targets: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             str(python),
@@ -77,19 +121,24 @@ def _run_fixture_mypy(python: Path, fixture_dir: Path, *targets: str) -> subproc
     )
 
 
-def test_mypy_ci_pin_contract_is_2_4_1() -> None:
-    """Autofix, pyproject, and requirements-dev stay aligned on mypy 2.4.1."""
-    expected = "2.4.1"
-    env_text = (ROOT / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
-    match = re.search(r"^MYPY_VERSION=(.+)$", env_text, re.MULTILINE)
-    assert match is not None
-    assert match.group(1) == expected
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    dev_deps = data["project"]["optional-dependencies"]["dev"]
-    mypy_dep = next(dep for dep in dev_deps if dep.startswith("mypy=="))
-    assert mypy_dep == f"mypy=={expected}"
-    dev_txt = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
-    assert re.search(rf"^mypy=={expected}\b", dev_txt, re.MULTILINE)
+def test_mypy_ci_pin_contract_sources_agree() -> None:
+    """Autofix, pyproject, and requirements-dev declare the same mypy pin."""
+    _assert_mypy_pins_aligned(ROOT)
+
+
+@pytest.mark.parametrize("fixture_dir", ["aligned_241", "aligned_250"])
+def test_mypy_pin_sync_fixture_green(fixture_dir: str) -> None:
+    """Aligned miniature pin trees pass for both current and future sync targets."""
+    _assert_mypy_pins_aligned(FIXTURE_ROOT / "pin_sync" / fixture_dir)
+
+
+def test_mypy_pin_sync_fixture_red_mismatch() -> None:
+    """A mismatched miniature pin tree fails the alignment contract."""
+    fixture_root = FIXTURE_ROOT / "pin_sync" / "mismatched"
+    env_pin, pyproject_pin, requirements_pin = _mypy_pin_triplet(fixture_root)
+    assert len({env_pin, pyproject_pin, requirements_pin}) > 1
+    with pytest.raises(AssertionError):
+        _assert_mypy_pins_aligned(fixture_root)
 
 
 def test_mypy_25_fixture_snippets_fail_without_casts(mypy_250_python: Path) -> None:
@@ -143,8 +192,7 @@ def test_covariance_unit_helpers_pass_mypy_25_no_any_return(mypy_250_python: Pat
     covariance_hits = [
         line
         for line in output.splitlines()
-        if "[no-any-return]" in line
-        and any(site in line for site in _COVARIANCE_NO_ANY_SITES)
+        if "[no-any-return]" in line and any(site in line for site in _COVARIANCE_NO_ANY_SITES)
     ]
     assert not covariance_hits, output
 
