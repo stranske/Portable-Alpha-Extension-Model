@@ -179,6 +179,12 @@ def test_interpreter_has_mypy_250_and_numpy(
     assert _interpreter_has_mypy_250_and_numpy() is expected
 
 
+def test_mypy_250_python_reuses_active_interpreter_when_eligible(mypy_250_python: Path) -> None:
+    """Session fixture short-circuits to sys.executable when mypy >= 2.5.0 and numpy are present."""
+    if _interpreter_has_mypy_250_and_numpy():
+        assert mypy_250_python == Path(sys.executable)
+
+
 def test_mypy_ci_pin_contract_sources_agree() -> None:
     """Autofix, pyproject, and requirements-dev declare the same mypy pin."""
     _assert_mypy_pins_aligned(ROOT)
@@ -201,9 +207,10 @@ def test_mypy_pin_sync_fixture_red_mismatch() -> None:
 
 def test_mypy_25_fixture_snippets_fail_without_casts(mypy_250_python: Path, tmp_path: Path) -> None:
     broken = FIXTURE_ROOT / "without_cast"
+    cache_dir = tmp_path / "mypy-cache-without-cast"
     completed = _run_fixture_mypy(
         mypy_250_python,
-        tmp_path / "mypy-cache-without-cast",
+        cache_dir,
         broken,
         "config_snippet.py",
         "units_snippet.py",
@@ -213,13 +220,16 @@ def test_mypy_25_fixture_snippets_fail_without_casts(mypy_250_python: Path, tmp_
     assert output.count("[no-any-return]") == 2
     assert "config_snippet.py:11:" in output
     assert "units_snippet.py:11:" in output
+    assert any(cache_dir.iterdir())
+    assert not (broken / ".mypy_cache").exists()
 
 
 def test_mypy_25_fixture_snippets_pass_with_casts(mypy_250_python: Path, tmp_path: Path) -> None:
     fixed = FIXTURE_ROOT / "with_cast"
+    cache_dir = tmp_path / "mypy-cache-with-cast"
     completed = _run_fixture_mypy(
         mypy_250_python,
-        tmp_path / "mypy-cache-with-cast",
+        cache_dir,
         fixed,
         "config_snippet.py",
         "units_snippet.py",
@@ -227,15 +237,18 @@ def test_mypy_25_fixture_snippets_pass_with_casts(mypy_250_python: Path, tmp_pat
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
     assert "no-any-return" not in output
+    assert any(cache_dir.iterdir())
+    assert not (fixed / ".mypy_cache").exists()
 
 
 def test_covariance_unit_helpers_pass_mypy_25_no_any_return(
     mypy_250_python: Path, tmp_path: Path
 ) -> None:
     """Regression for sync-core finding on annual_cov_to_monthly / convert_covariance."""
+    cache_dir = tmp_path / "mypy-cache-pa-core"
     completed = _run_mypy(
         mypy_250_python,
-        tmp_path / "mypy-cache-pa-core",
+        cache_dir,
         cwd=ROOT,
         args=[
             "pa_core",
@@ -248,6 +261,7 @@ def test_covariance_unit_helpers_pass_mypy_25_no_any_return(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
+    assert any(cache_dir.iterdir())
 
 
 def test_annual_cov_to_monthly_divides_by_twelve() -> None:
