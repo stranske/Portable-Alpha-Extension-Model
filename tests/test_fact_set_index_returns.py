@@ -7,6 +7,7 @@ import pytest
 
 from pa_core.cli import main
 from pa_core.data import load_fact_set_index_returns
+from pa_core.data.fact_set_returns import load_fact_set_index_returns as _loader_impl
 
 
 def _period_return_fact(
@@ -43,6 +44,10 @@ def _write_fact_set(tmp_path, facts: list[dict[str, object]]) -> tuple[object, s
     path.write_text(text, encoding="utf-8")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     return path, digest
+
+
+def test_load_fact_set_index_returns_exported_from_pa_core_data() -> None:
+    assert load_fact_set_index_returns is _loader_impl
 
 
 def test_reads_monthly_returns_in_date_order(tmp_path) -> None:
