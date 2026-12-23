@@ -414,6 +414,206 @@ def test_render_comparison_llm_panel_generates_output_and_downloads(monkeypatch)
     assert captured["questions"] == question
 
 
+def _two_combination_dashboard_summary(*, reverse: bool = False) -> pd.DataFrame:
+    run0 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run0",
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.025,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run0",
+            "monthly_TE": 0.005798,
+            "monthly_CVaR": -0.031,
+            "monthly_BreachProb": 0.0125,
+        },
+    ]
+    run1 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run1",
+            "monthly_TE": 0.0,
+            "monthly_CVaR": -0.025,
+            "monthly_BreachProb": 0.0,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run1",
+            "monthly_TE": 0.006346,
+            "monthly_CVaR": -0.044,
+            "monthly_BreachProb": 0.017917,
+        },
+    ]
+    return pd.DataFrame(run1 + run0 if reverse else run0 + run1)
+
+
+def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_selection_switch(
+    monkeypatch, tmp_path
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as backend
+    from dashboard.components import llm_settings
+
+    results_module = runpy.run_path(str(Path("dashboard/pages/4_Results.py")))
+    render_comparison_panel = results_module["_render_comparison_panel"]
+
+    fake_st = FakeStreamlit(button_value=True)
+    render_comparison_panel.__globals__["st"] = fake_st
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(
+        llm_settings,
+        "read_secret",
+        {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-key"}.get,
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    fleet_events: list[Any] = []
+    monkeypatch.setattr(backend, "record_fleet_event", fleet_events.append)
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        backend,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: prompts.append(prompt) or f"Narrative #{len(prompts)}",
+    )
+
+    current_output = tmp_path / "SweepOutputs.xlsx"
+    prior_output = tmp_path / "PriorSweepOutputs.xlsx"
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+
+    _two_combination_dashboard_summary(reverse=False).to_excel(
+        current_output, sheet_name="Summary", index=False
+    )
+    _two_combination_dashboard_summary(reverse=True).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path.write_text(
+        json.dumps({"seed": 42, "cli_args": {"output": str(prior_output)}})
+    )
+    current_manifest = {"seed": 42, "previous_run": str(prior_manifest_path)}
+
+    def _render(combination: str, *, button: bool) -> None:
+        fake_st.button_value = button
+        fake_st.messages.clear()
+        fake_st.downloads.clear()
+        loaded_summary, _ = app.load_results_workbook(str(current_output))
+        render_comparison_panel(
+            summary=loaded_summary,
+            manifest_data=current_manifest,
+            xlsx=str(current_output),
+            combination=combination,
+            render_panel=comparison_module.render_comparison_llm_panel,
+        )
+
+    _render("Run1", button=True)
+
+    assert len(prompts) == 1
+    assert '"combination": "Run1"' in prompts[0]
+    assert "0.006346" in prompts[0]
+    assert "0.005798" not in prompts[0]
+    assert [item.file_name for item in fake_st.downloads] == [
+        "comparison_llm_SweepOutputs_Run1.txt",
+        "comparison_llm_SweepOutputs_Run1.json",
+    ]
+    run1_txt = fake_st.downloads[0].data
+    run1_json = json.loads(fake_st.downloads[1].data)
+    assert "Combination: Run1" in run1_txt
+    assert run1_json["combination"] == "Run1"
+    assert run1_json["prior_combination"] == "Run1"
+    assert run1_json["metric_catalog_a"] == run1_json["metric_catalog_b"]
+    assert run1_json["metric_catalog_a"]["monthly_TE"] == pytest.approx(0.006346)
+    assert len(fleet_events) == 1
+    assert fleet_events[0].metric_delta == pytest.approx(0.0)
+    assert fleet_events[0].extra["combination"] == "Run1"
+
+    # Switching selection invalidates cache and regenerates exports for Run0 with zero delta.
+    _render("Run0", button=False)
+    assert fake_st.downloads == []
+    assert len(prompts) == 1
+
+    _render("Run0", button=True)
+    assert len(prompts) == 2
+    assert '"combination": "Run0"' in prompts[1]
+    assert "0.005798" in prompts[1]
+    assert "0.006346" not in prompts[1]
+    assert [item.file_name for item in fake_st.downloads] == [
+        "comparison_llm_SweepOutputs_Run0.txt",
+        "comparison_llm_SweepOutputs_Run0.json",
+    ]
+    run0_json = json.loads(fake_st.downloads[1].data)
+    assert run0_json["comparison_id"] != run1_json["comparison_id"]
+    assert run0_json["combination"] == "Run0"
+    assert run0_json["metric_catalog_a"] == run0_json["metric_catalog_b"]
+    assert run0_json["metric_catalog_a"]["monthly_TE"] == pytest.approx(0.005798)
+    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("mode", ["missing_prior", "ambiguous"])
+def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta(
+    monkeypatch, tmp_path, mode
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as backend
+    from dashboard.components import llm_settings
+
+    fake_st = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(
+        llm_settings,
+        "read_secret",
+        {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-key"}.get,
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    fleet_events: list[Any] = []
+    monkeypatch.setattr(backend, "record_fleet_event", fleet_events.append)
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        backend,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    current_summary = _two_combination_dashboard_summary(reverse=False)
+    if mode == "missing_prior":
+        prior_summary = _two_combination_dashboard_summary(reverse=False).assign(
+            Combination=lambda df: df["Combination"].replace({"Run0": "Run2", "Run1": "Run3"})
+        )
+        selected_combo = "Run1"
+    else:
+        prior_summary = _two_combination_dashboard_summary(reverse=True)
+        selected_combo = None
+
+    comparison_module.render_comparison_llm_panel(
+        summary_df=current_summary,
+        manifest_data={"seed": 42},
+        run_key=f"withheld-{mode}",
+        prior_summary_df=prior_summary,
+        prior_manifest_data={"seed": 42},
+        combination=selected_combo,
+    )
+
+    assert prompts == []
+    assert len(fleet_events) == 1
+    assert fleet_events[0].metric_delta is None
+    assert fleet_events[0].validation_status == "withheld"
+    assert len(fake_st.downloads) == 2
+    txt_export = next(item.data for item in fake_st.downloads if item.mime == "text/plain")
+    json_export = json.loads(
+        next(item.data for item in fake_st.downloads if item.mime == "application/json")
+    )
+    assert "Comparison withheld:" in txt_export
+    assert "delta=" not in txt_export
+    assert json_export["status"] == "withheld"
+    assert json_export["metric_catalog_a"] == {}
+    assert json_export["metric_catalog_b"] == {}
+    assert json_export["withheld_reason"]
+
+
 def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
     import pa_core.llm.compare_runs as backend
     from contextlib import nullcontext

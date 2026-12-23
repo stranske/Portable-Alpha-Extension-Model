@@ -315,27 +315,149 @@ def validate_summary_frame(summary_df: pd.DataFrame) -> bool:
 
 
 SUMMARY_TOTAL_AGENT_LABEL = "Total"
+SUMMARY_COMBINATION_COLUMN = "Combination"
+SUMMARY_COMBINATION_ID_COLUMN = "combination_id"
 
 
-def select_portfolio_total_metrics(
-    summary_df: pd.DataFrame, columns: Sequence[str]
-) -> dict[str, float]:
-    """Return portfolio metrics read strictly from the ``Agent == "Total"`` row.
+@dataclass(frozen=True)
+class PortfolioTotalSelection:
+    """Resolved portfolio Total row and combination identity for a Summary frame."""
 
-    Sleeve rows are never averaged: TE, CVaR, and breach probability are not
-    additive across sleeves, so a mean of sleeve rows changes when the same
-    portfolio is split differently. When the Agent column or Total row is absent,
-    or a requested column has no numeric Total value, that metric is omitted so
-    callers can render it as unavailable.
-    """
+    status: str
+    combination: str | None
+    available_combinations: tuple[str, ...]
+    metrics: dict[str, float]
+    row_index: Any | None = None
+    reason: str | None = None
+
+    @property
+    def is_resolved(self) -> bool:
+        return self.status == "selected"
+
+
+def sweep_combination_label(combination_id: Any) -> str:
+    """Return the canonical Summary ``Combination`` label for a sweep point."""
+
+    if isinstance(combination_id, float) and combination_id.is_integer():
+        combination_id = int(combination_id)
+    text = str(combination_id).strip()
+    if text.startswith("Run") and len(text) > 3:
+        return text
+    return f"Run{text}"
+
+
+def _natural_sort_key(label: str) -> tuple[tuple[int, int | str], ...]:
+    parts = re.split(r"(\d+)", label)
+    return tuple((0, int(part)) if part.isdigit() else (1, part.lower()) for part in parts if part)
+
+
+def _normalize_combination_label(value: Any, *, from_combination_id: bool = False) -> str | None:
+    if value is None or pd.isna(value):
+        return None
+    if from_combination_id:
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, int):
+            return sweep_combination_label(value)
+        if isinstance(value, float):
+            return sweep_combination_label(int(value) if value.is_integer() else value)
+        text = str(value).strip()
+        if not text:
+            return None
+        return sweep_combination_label(text) if text.isdigit() else text
+    text = str(value).strip()
+    return text or None
+
+
+def _summary_combination_series(summary_df: pd.DataFrame) -> tuple[pd.Series | None, bool]:
+    if SUMMARY_COMBINATION_COLUMN in summary_df.columns:
+        return (
+            summary_df[SUMMARY_COMBINATION_COLUMN].map(
+                lambda value: _normalize_combination_label(value, from_combination_id=False)
+            ),
+            False,
+        )
+    if SUMMARY_COMBINATION_ID_COLUMN in summary_df.columns:
+        return (
+            summary_df[SUMMARY_COMBINATION_ID_COLUMN].map(
+                lambda value: _normalize_combination_label(value, from_combination_id=True)
+            ),
+            True,
+        )
+    return None, False
+
+
+def _normalize_requested_combination(combination: str | int | None) -> str | None:
+    if combination is None:
+        return None
+    if isinstance(combination, bool):
+        return str(combination)
+    if isinstance(combination, int):
+        return str(combination)
+    if isinstance(combination, float) and combination.is_integer():
+        return str(int(combination))
+    text = str(combination).strip()
+    return text or None
+
+
+def _match_combination_mask(
+    labels: pd.Series,
+    combination: str | int | None,
+    *,
+    requested: str,
+    used_combination_id: bool,
+) -> tuple[pd.Series, str]:
+    mask = labels == requested
+    if mask.any():
+        return mask, requested
+    if (isinstance(combination, int) and not isinstance(combination, bool)) or (
+        used_combination_id and requested.isdigit()
+    ):
+        alt = sweep_combination_label(requested)
+        alt_mask = labels == alt
+        if alt_mask.any():
+            return alt_mask, alt
+    return mask, requested
+
+
+def list_summary_combinations(summary_df: pd.DataFrame) -> tuple[str, ...]:
+    """Return canonical combination labels that have a Total row in ``summary_df``."""
 
     if not isinstance(summary_df, pd.DataFrame) or SUMMARY_AGENT_COLUMN not in summary_df.columns:
-        return {}
+        return ()
     agent = summary_df[SUMMARY_AGENT_COLUMN].astype(str).str.strip().str.lower()
     total_rows = summary_df[agent == SUMMARY_TOTAL_AGENT_LABEL.lower()]
     if total_rows.empty:
-        return {}
-    total_row = total_rows.iloc[0]
+        return ()
+    labels, _ = _summary_combination_series(total_rows)
+    if labels is None:
+        return ()
+    unique_labels = {str(label) for label in labels.tolist() if label is not None}
+    return tuple(sorted(unique_labels, key=_natural_sort_key))
+
+
+def filter_summary_combination(
+    summary_df: pd.DataFrame, combination: str | int | None
+) -> pd.DataFrame:
+    """Return rows belonging to ``combination`` with a normalized index."""
+
+    if not isinstance(summary_df, pd.DataFrame):
+        return summary_df
+    requested = _normalize_requested_combination(combination)
+    if requested is None:
+        return summary_df.copy()
+    labels, used_id_col = _summary_combination_series(summary_df)
+    if labels is None:
+        return summary_df.iloc[0:0].copy()
+    mask, _ = _match_combination_mask(
+        labels, combination, requested=requested, used_combination_id=used_id_col
+    )
+    return summary_df.loc[mask].reset_index(drop=True)
+
+
+def _extract_row_metrics(
+    summary_df: pd.DataFrame, total_row: pd.Series, columns: Sequence[str]
+) -> dict[str, float]:
     metrics: dict[str, float] = {}
     for column in columns:
         if column not in summary_df.columns:
@@ -345,3 +467,151 @@ def select_portfolio_total_metrics(
             continue
         metrics[column] = float(value)
     return metrics
+
+
+def select_portfolio_total(
+    summary_df: pd.DataFrame,
+    columns: Sequence[str] = (),
+    *,
+    combination: str | int | None = None,
+) -> PortfolioTotalSelection:
+    """Resolve one portfolio ``Agent == "Total"`` row and extract its metrics.
+
+    Sleeve rows and distinct sweep combinations are never averaged, and a
+    multi-Total Summary never silently falls back to the first Total row when
+    the requested combination is missing or ambiguous.
+    """
+
+    requested = _normalize_requested_combination(combination)
+    if not isinstance(summary_df, pd.DataFrame) or SUMMARY_AGENT_COLUMN not in summary_df.columns:
+        return PortfolioTotalSelection(
+            status="missing_total",
+            combination=requested,
+            available_combinations=(),
+            metrics={},
+            reason="Summary does not contain an Agent column.",
+        )
+
+    agent = summary_df[SUMMARY_AGENT_COLUMN].astype(str).str.strip().str.lower()
+    total_rows = summary_df[agent == SUMMARY_TOTAL_AGENT_LABEL.lower()]
+    if total_rows.empty:
+        return PortfolioTotalSelection(
+            status="missing_total",
+            combination=requested,
+            available_combinations=(),
+            metrics={},
+            reason="Summary does not contain a Total row.",
+        )
+
+    labels, used_id_col = _summary_combination_series(total_rows)
+    available = (
+        tuple(
+            sorted(
+                {str(label) for label in labels.tolist() if label is not None},
+                key=_natural_sort_key,
+            )
+        )
+        if labels is not None
+        else ()
+    )
+
+    if requested is None:
+        if len(total_rows) == 1:
+            resolved_combo = (
+                str(labels.iloc[0])
+                if labels is not None and labels.iloc[0] is not None
+                else None
+            )
+            total_row = total_rows.iloc[0]
+            return PortfolioTotalSelection(
+                status="selected",
+                combination=resolved_combo,
+                available_combinations=available,
+                metrics=_extract_row_metrics(summary_df, total_row, columns),
+                row_index=total_rows.index[0],
+            )
+        if available:
+            reason = (
+                f"Multiple Total rows found ({', '.join(available)}); "
+                "select a specific combination."
+            )
+        else:
+            reason = (
+                "Multiple Total rows found without combination identifiers; "
+                "cannot resolve a single portfolio Total."
+            )
+        return PortfolioTotalSelection(
+            status="ambiguous",
+            combination=None,
+            available_combinations=available,
+            metrics={},
+            reason=reason,
+        )
+
+    if labels is None:
+        return PortfolioTotalSelection(
+            status="missing_combination",
+            combination=requested,
+            available_combinations=(),
+            metrics={},
+            reason=(
+                f"Combination '{requested}' was requested, but Summary has no "
+                "combination identifiers."
+            ),
+        )
+
+    mask, matched_label = _match_combination_mask(
+        labels, combination, requested=requested, used_combination_id=used_id_col
+    )
+    matched_rows = total_rows[mask]
+    if matched_rows.empty:
+        available_text = (
+            f" Available combinations: {', '.join(available)}."
+            if available
+            else " No combination labels are available."
+        )
+        return PortfolioTotalSelection(
+            status="missing_combination",
+            combination=requested,
+            available_combinations=available,
+            metrics={},
+            reason=f"Combination '{requested}' not found in Summary.{available_text}",
+        )
+    if len(matched_rows) > 1:
+        return PortfolioTotalSelection(
+            status="ambiguous",
+            combination=matched_label,
+            available_combinations=available,
+            metrics={},
+            reason=(
+                f"Multiple Total rows match combination '{matched_label}'; "
+                "cannot resolve a single portfolio Total."
+            ),
+        )
+
+    total_row = matched_rows.iloc[0]
+    return PortfolioTotalSelection(
+        status="selected",
+        combination=matched_label,
+        available_combinations=available,
+        metrics=_extract_row_metrics(summary_df, total_row, columns),
+        row_index=matched_rows.index[0],
+    )
+
+
+def select_portfolio_total_metrics(
+    summary_df: pd.DataFrame,
+    columns: Sequence[str],
+    *,
+    combination: str | int | None = None,
+) -> dict[str, float]:
+    """Return portfolio metrics read strictly from the resolved ``Agent == "Total"`` row.
+
+    Sleeve rows and sweep combinations are never averaged: TE, CVaR, and breach
+    probability are not additive across sleeves or sweep points. When the Agent
+    column or Total row is absent, the selection is ambiguous or missing, or a
+    requested column has no numeric Total value, that metric is omitted so
+    callers can render it as unavailable.
+    """
+
+    return select_portfolio_total(summary_df, columns, combination=combination).metrics

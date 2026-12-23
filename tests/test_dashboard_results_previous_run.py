@@ -123,14 +123,18 @@ class _FakeStreamlit:
 
 
 class _ResultsContainer:
+    def __init__(self, sink: list[tuple[str, str]] | None = None) -> None:
+        self._sink = sink
+
     def __enter__(self) -> "_ResultsContainer":
         return self
 
     def __exit__(self, *args: object) -> bool:
         return False
 
-    def metric(self, *args: object, **kwargs: object) -> None:
-        return None
+    def metric(self, label: str, value: str, **_kwargs: object) -> None:
+        if self._sink is not None:
+            self._sink.append((str(label), str(value)))
 
 
 class _ResultsStreamlit:
@@ -140,9 +144,36 @@ class _ResultsStreamlit:
         self.titles: list[str] = []
         self.plot_count = 0
         self.downloads: list[str] = []
+        self.metrics: list[tuple[str, str]] = []
+        self.captions: list[str] = []
+        self.warnings: list[str] = []
+        self.infos: list[str] = []
+        self.selectboxes: list[tuple[str, list[str], str]] = []
 
     def title(self, value: str) -> None:
         self.titles.append(value)
+
+    def caption(self, value: str) -> None:
+        self.captions.append(str(value))
+
+    def warning(self, value: str) -> None:
+        self.warnings.append(str(value))
+
+    def info(self, value: str) -> None:
+        self.infos.append(str(value))
+
+    def selectbox(
+        self, label: str, options: list[str], index: int = 0, key: str | None = None
+    ) -> str:
+        chosen = (
+            str(self.session_state[key])
+            if key is not None and key in self.session_state
+            else str(options[index])
+        )
+        if key is not None:
+            self.session_state[key] = chosen
+        self.selectboxes.append((label, list(options), chosen))
+        return chosen
 
     def slider(self, *_args: object, **kwargs: object) -> object:
         return kwargs.get("value", _args[-1])
@@ -160,7 +191,7 @@ class _ResultsStreamlit:
         return None
 
     def columns(self, count: int) -> list[_ResultsContainer]:
-        return [_ResultsContainer() for _ in range(count)]
+        return [_ResultsContainer(self.metrics) for _ in range(count)]
 
     def tabs(self, names: list[str]) -> list[_ResultsContainer]:
         return [_ResultsContainer() for _ in names]
@@ -173,6 +204,63 @@ class _ResultsStreamlit:
 
     def download_button(self, label: str, *_args: object, **_kwargs: object) -> None:
         self.downloads.append(label)
+
+
+def _two_combination_summary(*, reverse: bool = False) -> pd.DataFrame:
+    run0 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run0",
+            "terminal_AnnReturn": 0.0500,
+            "monthly_TE": 0.0000,
+            "monthly_CVaR": -0.0250,
+            "monthly_BreachProb": 0.0000,
+        },
+        {
+            "Agent": "ActiveExt",
+            "Combination": "Run0",
+            "terminal_AnnReturn": 0.0120,
+            "monthly_TE": 0.0040,
+            "monthly_CVaR": -0.0200,
+            "monthly_BreachProb": 0.0100,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run0",
+            "terminal_AnnReturn": 0.0620,
+            "monthly_TE": 0.005798,
+            "monthly_CVaR": -0.0310,
+            "monthly_BreachProb": 0.0125,
+        },
+    ]
+    run1 = [
+        {
+            "Agent": "Base",
+            "Combination": "Run1",
+            "terminal_AnnReturn": 0.0500,
+            "monthly_TE": 0.0000,
+            "monthly_CVaR": -0.0250,
+            "monthly_BreachProb": 0.0000,
+        },
+        {
+            "Agent": "ActiveExt",
+            "Combination": "Run1",
+            "terminal_AnnReturn": 0.0340,
+            "monthly_TE": 0.0055,
+            "monthly_CVaR": -0.0350,
+            "monthly_BreachProb": 0.0160,
+        },
+        {
+            "Agent": "Total",
+            "Combination": "Run1",
+            "terminal_AnnReturn": 0.0840,
+            "monthly_TE": 0.006346,
+            "monthly_CVaR": -0.0440,
+            "monthly_BreachProb": 0.017917,
+        },
+    ]
+    rows = run1 + run0 if reverse else run0 + run1
+    return pd.DataFrame(rows)
 
 
 def test_main_renders_data_and_export_controls(tmp_path) -> None:
@@ -213,6 +301,199 @@ def test_main_renders_data_and_export_controls(tmp_path) -> None:
     assert fake_st.titles == ["Results"]
     assert fake_st.plot_count == 1
     assert fake_st.downloads == ["Download XLSX"]
+
+
+def test_main_binds_cards_and_panels_to_selected_combination_in_both_row_orders(tmp_path) -> None:
+    """Two-combination Summary renders identical cards in both row orders and updates on switch."""
+
+    def _run_results(summary: pd.DataFrame, *, selected: str | None) -> tuple[
+        dict[str, str], dict[str, object], dict[str, object], _ResultsStreamlit
+    ]:
+        module = _load_results_module()
+        main = module["main"]
+        fake_st = _ResultsStreamlit()
+        workbook = tmp_path / "sweep_results.xlsx"
+        workbook.write_bytes(b"placeholder")
+        if selected is not None:
+            fake_st.session_state[f"results_selected_combination::{workbook.resolve()}"] = selected
+        explain_calls: dict[str, object] = {}
+        compare_calls: dict[str, object] = {}
+        main.__globals__.update(
+            {
+                "st": fake_st,
+                "render_settings_sidebar": lambda _default: (str(workbook), "theme.toml"),
+                "apply_theme": lambda _theme: None,
+                "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+                "manifest_path_for_output": lambda _xlsx: tmp_path / "missing-manifest.json",
+                "_render_explain_results": lambda **kwargs: explain_calls.update(kwargs),
+                "_render_comparison_panel": lambda **kwargs: compare_calls.update(kwargs),
+                "PLOTS": {"Headline": "headline"},
+                "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+                "render_png_download": lambda *_args, **_kwargs: None,
+                "render_async_export_button": lambda *_args, **_kwargs: None,
+            }
+        )
+        main()
+        return dict(fake_st.metrics), explain_calls, compare_calls, fake_st
+
+    forward = _two_combination_summary(reverse=False)
+    reversed_df = _two_combination_summary(reverse=True)
+
+    # Default selection ("Run0") is identical across both row orders and never averages Overlay Total.
+    cards_fwd_0, explain_fwd_0, compare_fwd_0, st_fwd_0 = _run_results(forward, selected=None)
+    cards_rev_0, explain_rev_0, compare_rev_0, st_rev_0 = _run_results(reversed_df, selected=None)
+
+    expected_run0 = {
+        "Tracking Error": "0.58%",
+        "monthly_CVaR": "-3.10%",
+        "Breach Prob": "1.25%",
+        "Overlay Total": "6.20%",
+    }
+    assert cards_fwd_0 == expected_run0
+    assert cards_rev_0 == expected_run0
+    assert st_fwd_0.selectboxes[0][:2] == ("Combination", ["Run0", "Run1"])
+    assert st_rev_0.selectboxes[0][:2] == ("Combination", ["Run0", "Run1"])
+    assert explain_fwd_0["combination"] == "Run0"
+    assert explain_rev_0["combination"] == "Run0"
+    assert compare_fwd_0["combination"] == "Run0"
+    assert compare_rev_0["combination"] == "Run0"
+    assert any("Run0" in caption for caption in st_fwd_0.captions)
+
+    # Switching selection to "Run1" updates both return and risk cards identically across row orders.
+    cards_fwd_1, explain_fwd_1, compare_fwd_1, st_fwd_1 = _run_results(forward, selected="Run1")
+    cards_rev_1, explain_rev_1, compare_rev_1, _st_rev_1 = _run_results(
+        reversed_df, selected="Run1"
+    )
+
+    expected_run1 = {
+        "Tracking Error": "0.63%",
+        "monthly_CVaR": "-4.40%",
+        "Breach Prob": "1.79%",
+        "Overlay Total": "8.40%",
+    }
+    assert cards_fwd_1 == expected_run1
+    assert cards_rev_1 == expected_run1
+    assert explain_fwd_1["combination"] == "Run1"
+    assert explain_rev_1["combination"] == "Run1"
+    assert compare_fwd_1["combination"] == "Run1"
+    assert compare_rev_1["combination"] == "Run1"
+    assert any("Run1" in caption for caption in st_fwd_1.captions)
+
+
+def test_main_ambiguous_multi_total_without_combination_never_averages_or_picks_first(
+    tmp_path,
+) -> None:
+    module = _load_results_module()
+    main = module["main"]
+    fake_st = _ResultsStreamlit()
+    workbook = tmp_path / "ambiguous.xlsx"
+    workbook.write_bytes(b"placeholder")
+    ambiguous_summary = _two_combination_summary(reverse=False).drop(columns=["Combination"])
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(workbook), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (ambiguous_summary, None),
+            "manifest_path_for_output": lambda _xlsx: tmp_path / "missing-manifest.json",
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": lambda **_kwargs: None,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": lambda *_args, **_kwargs: None,
+        }
+    )
+
+    main()
+
+    assert dict(fake_st.metrics) == {
+        "Tracking Error": "N/A",
+        "monthly_CVaR": "N/A",
+        "Breach Prob": "N/A",
+        "Overlay Total": "N/A",
+    }
+    assert fake_st.warnings
+
+
+def test_explain_panel_updates_cache_and_exports_when_combination_changes(monkeypatch) -> None:
+    import dashboard.components.explain_results as explain_module
+    import pa_core.llm.result_explain as core_explain
+    from test_dashboard_explain_results import FakeStreamlit
+
+    fake_st = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(explain_module, "st", fake_st)
+    monkeypatch.setattr(explain_module, "default_api_key", lambda provider: "test-key")
+    monkeypatch.setattr(explain_module, "resolve_api_key_input", lambda raw: raw)
+    monkeypatch.setattr(
+        explain_module,
+        "resolve_llm_provider_config",
+        lambda **kwargs: types.SimpleNamespace(
+            provider_name="openai",
+            model_name="gpt-4o-mini",
+            credentials={"api_key": "test-key"},
+        ),
+    )
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        core_explain,
+        "create_llm",
+        lambda _cfg: types.SimpleNamespace(
+            invoke=lambda prompt: prompts.append(prompt)
+            or types.SimpleNamespace(content=f"Narrative #{len(prompts)}")
+        ),
+    )
+    monkeypatch.setattr(core_explain, "_is_tracing_enabled", lambda enabled: False)
+    monkeypatch.setattr(core_explain, "record_fleet_event", lambda *args, **kwargs: None)
+
+    summary = _two_combination_summary(reverse=False)
+    manifest = {"seed": 42, "run_name": "sweep-demo"}
+
+    explain_module.render_explain_results_panel(
+        summary_df=summary,
+        manifest=manifest,
+        xlsx_path="/tmp/SweepOutputs.xlsx",
+        combination="Run0",
+    )
+    run0_downloads = list(fake_st.downloads)
+    assert [item.file_name for item in run0_downloads] == [
+        "explain_results_SweepOutputs_Run0.txt",
+        "explain_results_SweepOutputs_Run0.json",
+    ]
+    run0_json = json.loads(run0_downloads[1].data)
+    assert run0_json["combination"] == "Run0"
+    assert run0_json["payload"]["metric_catalog"]["tracking_error"]["value"] == 0.005798
+
+    # Switching selection invalidates the active cache view and exports the new point.
+    fake_st.downloads.clear()
+    fake_st.messages.clear()
+    fake_st.button_value = False
+    explain_module.render_explain_results_panel(
+        summary_df=summary,
+        manifest=manifest,
+        xlsx_path="/tmp/SweepOutputs.xlsx",
+        combination="Run1",
+    )
+    assert fake_st.downloads == []
+    assert len(prompts) == 1
+
+    fake_st.button_value = True
+    explain_module.render_explain_results_panel(
+        summary_df=summary,
+        manifest=manifest,
+        xlsx_path="/tmp/SweepOutputs.xlsx",
+        combination="Run1",
+    )
+    assert len(prompts) == 2
+    assert [item.file_name for item in fake_st.downloads] == [
+        "explain_results_SweepOutputs_Run1.txt",
+        "explain_results_SweepOutputs_Run1.json",
+    ]
+    run1_json = json.loads(fake_st.downloads[1].data)
+    assert run1_json["combination"] == "Run1"
+    assert run1_json["payload"]["metric_catalog"]["tracking_error"]["value"] == 0.006346
+    assert run1_json["payload_fingerprint"] != run0_json["payload_fingerprint"]
+    assert "Combination: Run1" in fake_st.downloads[0].data
 
 
 def test_render_comparison_panel_calls_component_when_previous_run_readable(tmp_path) -> None:

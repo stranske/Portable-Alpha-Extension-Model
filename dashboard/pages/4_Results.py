@@ -30,15 +30,15 @@ from dashboard.components.explain_results import (
 from dashboard.glossary import tooltip
 from dashboard.utils import RESULTS_EMPTY_STATE_MESSAGE, current_results_path
 from pa_core.contracts import (
-    SUMMARY_AGENT_COLUMN,
     SUMMARY_ANN_RETURN_COLUMN,
     SUMMARY_BREACH_PROB_COLUMN,
     SUMMARY_CVAR_COLUMN,
     SUMMARY_SHEET_NAME,
     SUMMARY_TE_COLUMN,
     SUMMARY_TRACKING_ERROR_LEGACY_COLUMN,
+    list_summary_combinations,
     manifest_path_for_output,
-    select_portfolio_total_metrics,
+    select_portfolio_total,
 )
 from pa_core.llm.compare_runs import load_prior_manifest, load_prior_summary
 
@@ -169,10 +169,25 @@ def _check_previous_run_availability(
 
 
 def _render_explain_results(
-    *, summary: pd.DataFrame, manifest_data: dict | None, xlsx: str
+    *,
+    summary: pd.DataFrame,
+    manifest_data: dict | None,
+    xlsx: str,
+    combination: str | None = None,
 ) -> None:
     try:
-        render_explain_results_panel(summary_df=summary, manifest=manifest_data, xlsx_path=xlsx)
+        panel_kwargs: dict[str, object] = {
+            "summary_df": summary,
+            "manifest": manifest_data,
+            "xlsx_path": xlsx,
+        }
+        params = inspect.signature(render_explain_results_panel).parameters
+        accepts_var_kw = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+        )
+        if accepts_var_kw or "combination" in params:
+            panel_kwargs["combination"] = combination
+        render_explain_results_panel(**panel_kwargs)
     except ModuleNotFoundError:
         st.info("LLM features unavailable. Install .[llm] to enable Explain Results.")
     except Exception:
@@ -184,6 +199,7 @@ def _render_comparison_panel(
     summary: pd.DataFrame,
     manifest_data: dict | None,
     xlsx: str,
+    combination: str | None = None,
     render_panel: Callable[..., None] = render_comparison_llm_panel,
 ) -> _PreviousRunAvailability:
     """Render comparison panel or a specific availability message."""
@@ -192,9 +208,15 @@ def _render_comparison_panel(
     availability = _check_previous_run_availability(manifest_data)
     if availability.available and availability.prior_manifest_path is not None:
         run_key = f"{Path(xlsx).resolve()}::{availability.prior_manifest_path.resolve()}"
-        current_fingerprint = _payload_fingerprint(summary, manifest_data)
+        current_fingerprint = _payload_fingerprint(
+            summary, manifest_data, combination=combination
+        )
         prior_fingerprint = (
-            _payload_fingerprint(availability.prior_summary, availability.prior_manifest)
+            _payload_fingerprint(
+                availability.prior_summary,
+                availability.prior_manifest,
+                combination=combination,
+            )
             if availability.prior_summary is not None
             else ""
         )
@@ -213,6 +235,8 @@ def _render_comparison_panel(
             panel_kwargs["prior_manifest_data"] = availability.prior_manifest
         if accepts_var_kw or "input_fingerprint" in params:
             panel_kwargs["input_fingerprint"] = f"{current_fingerprint}::{prior_fingerprint}"
+        if accepts_var_kw or "combination" in params:
+            panel_kwargs["combination"] = combination
         render_panel(**panel_kwargs)
     elif availability.message:
         st.info(availability.message)
@@ -224,12 +248,37 @@ def _default_results_path() -> str:
     return current_results_path(st.session_state) or _DEF_XLSX
 
 
-def _overlay_total_return(summary: pd.DataFrame) -> float | None:
-    if {SUMMARY_AGENT_COLUMN, SUMMARY_ANN_RETURN_COLUMN} <= set(summary.columns):
-        total_rows = summary[summary[SUMMARY_AGENT_COLUMN] == "Total"]
-        if not total_rows.empty:
-            return float(total_rows[SUMMARY_ANN_RETURN_COLUMN].mean())
-    return None
+def _resolve_selected_combination(summary: pd.DataFrame, xlsx: str) -> str | None:
+    """Render and return the selected sweep combination for a multi-Total Summary."""
+
+    available = list_summary_combinations(summary)
+    if not available:
+        return None
+    if len(available) == 1:
+        selected = available[0]
+        if hasattr(st, "caption"):
+            st.caption(f"Combination: {selected}")
+        return selected
+    selector_key = f"results_selected_combination::{Path(xlsx).resolve()}"
+    if selector_key in st.session_state and st.session_state[selector_key] not in available:
+        st.session_state.pop(selector_key, None)
+    selected = st.selectbox(
+        "Combination",
+        list(available),
+        index=0,
+        key=selector_key,
+    )
+    if hasattr(st, "caption"):
+        st.caption(f"Selected combination: {selected}")
+    return str(selected)
+
+
+def _overlay_total_return(
+    summary: pd.DataFrame, *, combination: str | int | None = None
+) -> float | None:
+    return select_portfolio_total(
+        summary, (SUMMARY_ANN_RETURN_COLUMN,), combination=combination
+    ).metrics.get(SUMMARY_ANN_RETURN_COLUMN)
 
 
 def _format_total_metric(total_metrics: dict[str, float], column: str) -> str:
@@ -262,6 +311,8 @@ def main() -> None:
 
     months = st.sidebar.slider("Months", 1, summary.shape[0], summary.shape[0])
 
+    selected_combination = _resolve_selected_combination(summary, xlsx)
+
     st.subheader("Key Metrics")
     col1, col2, col3, col4 = st.columns(4)
     te_column = None
@@ -269,14 +320,22 @@ def main() -> None:
         te_column = SUMMARY_TE_COLUMN
     elif SUMMARY_TRACKING_ERROR_LEGACY_COLUMN in summary:
         te_column = SUMMARY_TRACKING_ERROR_LEGACY_COLUMN
-    total_metrics = select_portfolio_total_metrics(
-        summary,
-        tuple(
-            col
-            for col in (te_column, SUMMARY_CVAR_COLUMN, SUMMARY_BREACH_PROB_COLUMN)
-            if col is not None
-        ),
+    metric_columns = tuple(
+        col
+        for col in (
+            te_column,
+            SUMMARY_CVAR_COLUMN,
+            SUMMARY_BREACH_PROB_COLUMN,
+            SUMMARY_ANN_RETURN_COLUMN,
+        )
+        if col is not None
     )
+    total_selection = select_portfolio_total(
+        summary,
+        metric_columns,
+        combination=selected_combination,
+    )
+    total_metrics = total_selection.metrics
     if te_column is not None:
         col1.metric(
             "Tracking Error",
@@ -295,16 +354,40 @@ def main() -> None:
             _format_total_metric(total_metrics, SUMMARY_BREACH_PROB_COLUMN),
             help=tooltip("breach probability"),
         )
-    total_return = _overlay_total_return(summary)
+    total_return = total_metrics.get(SUMMARY_ANN_RETURN_COLUMN)
     if total_return is not None:
         col4.metric(
             "Overlay Total",
             f"{total_return:.2%}",
             help=tooltip("overlay total"),
         )
+    elif SUMMARY_ANN_RETURN_COLUMN in summary and total_selection.status in {
+        "ambiguous",
+        "missing_combination",
+    }:
+        col4.metric(
+            "Overlay Total",
+            "N/A",
+            help=tooltip("overlay total"),
+        )
+    if total_selection.status in {"ambiguous", "missing_combination"} and total_selection.reason:
+        if hasattr(st, "warning"):
+            st.warning(total_selection.reason)
+        elif hasattr(st, "info"):
+            st.info(total_selection.reason)
 
-    _render_explain_results(summary=summary, manifest_data=manifest_data, xlsx=xlsx)
-    _render_comparison_panel(summary=summary, manifest_data=manifest_data, xlsx=xlsx)
+    _render_explain_results(
+        summary=summary,
+        manifest_data=manifest_data,
+        xlsx=xlsx,
+        combination=selected_combination,
+    )
+    _render_comparison_panel(
+        summary=summary,
+        manifest_data=manifest_data,
+        xlsx=xlsx,
+        combination=selected_combination,
+    )
 
     if "Config" in summary.columns:
         config_options = summary["Config"].unique().tolist()

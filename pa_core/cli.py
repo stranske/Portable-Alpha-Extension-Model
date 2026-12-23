@@ -1336,11 +1336,13 @@ def _main(
         except (json.JSONDecodeError, FileNotFoundError, PermissionError):
             manifest_data = None
 
+        from .contracts import SUMMARY_COMBINATION_COLUMN, sweep_combination_label
+
         summary_frames = []
         for res in results:
             summary = res["summary"].copy()
             summary["terminal_ShortfallProb"] = summary.get("terminal_ShortfallProb", 0.0)
-            summary["Combination"] = f"Run{res['combination_id']}"
+            summary[SUMMARY_COMBINATION_COLUMN] = sweep_combination_label(res["combination_id"])
             summary_frames.append(summary)
         all_summary = (
             pd.concat(summary_frames, ignore_index=True) if summary_frames else pd.DataFrame()

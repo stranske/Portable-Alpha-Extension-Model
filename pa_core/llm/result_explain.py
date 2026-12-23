@@ -12,7 +12,12 @@ from uuid import uuid4
 
 import pandas as pd
 
-from pa_core.contracts import select_portfolio_total_metrics
+from pa_core.contracts import (
+    PortfolioTotalSelection,
+    filter_summary_combination,
+    select_portfolio_total,
+    select_portfolio_total_metrics,
+)
 from pa_core.llm.langsmith_fleet import (
     FleetContext,
     config_fingerprint,
@@ -106,12 +111,19 @@ def _find_metric_column(details_df: pd.DataFrame, aliases: Sequence[str]) -> str
     return None
 
 
-def _coerce_metric_value(details_df: pd.DataFrame, column: str) -> float | None:
-    # Portfolio metrics come only from the Total row; sleeve rows are never averaged.
-    return select_portfolio_total_metrics(details_df, (column,)).get(column)
+def _coerce_metric_value(
+    details_df: pd.DataFrame, column: str, *, combination: str | int | None = None
+) -> float | None:
+    # Portfolio metrics come only from the resolved Total row; sleeve rows and
+    # sweep combinations are never averaged.
+    return select_portfolio_total_metrics(details_df, (column,), combination=combination).get(
+        column
+    )
 
 
-def _build_metric_catalog(details_df: pd.DataFrame) -> dict[str, dict[str, Any]]:
+def _build_metric_catalog(
+    details_df: pd.DataFrame, *, combination: str | int | None = None
+) -> dict[str, dict[str, Any]]:
     catalog: dict[str, dict[str, Any]] = {}
     labels = {
         "tracking_error": "Tracking Error",
@@ -123,20 +135,59 @@ def _build_metric_catalog(details_df: pd.DataFrame) -> dict[str, dict[str, Any]]
         "cvar": "CVaR",
         "breach_probability": "Breach Probability",
     }
+    resolved_columns: dict[str, str] = {}
     for metric_key, aliases in _METRIC_ALIAS_GROUPS.items():
         col_name = _find_metric_column(details_df, aliases)
-        if not col_name:
-            continue
-        metric_value = _coerce_metric_value(details_df, col_name)
+        if col_name:
+            resolved_columns[metric_key] = col_name
+    if not resolved_columns:
+        return catalog
+    selection = select_portfolio_total(
+        details_df, tuple(resolved_columns.values()), combination=combination
+    )
+    if not selection.is_resolved:
+        return catalog
+    for metric_key, col_name in resolved_columns.items():
+        metric_value = selection.metrics.get(col_name)
         if metric_value is None:
             continue
-        catalog[metric_key] = {
+        entry: dict[str, Any] = {
             "metric": metric_codes[metric_key],
             "label": labels[metric_key],
             "value": metric_value,
             "column": col_name,
         }
+        if selection.combination is not None:
+            entry["combination"] = selection.combination
+        catalog[metric_key] = entry
     return catalog
+
+
+def _withheld_explanation_details(
+    selection: PortfolioTotalSelection,
+    requested_combination: str | int | None,
+) -> tuple[str, str, str]:
+    error_category = (
+        "ambiguous_combination" if selection.status == "ambiguous" else "missing_combination"
+    )
+    reason = selection.reason or (
+        f"Combination '{requested_combination}' could not be resolved unambiguously."
+        if requested_combination is not None
+        else "Multiple portfolio Total rows found without a selected combination."
+    )
+    if selection.available_combinations:
+        choices = ", ".join(selection.available_combinations)
+        guidance = (
+            f"Choose one of the available combinations ({choices}) in Results or pass "
+            "`combination=<label>` before generating an explanation."
+        )
+    else:
+        guidance = (
+            "Provide a Summary containing a single Total row or combination identifiers "
+            "and pass `combination=<label>`."
+        )
+    text = f"Explanation withheld: {reason} {guidance}"
+    return error_category, reason, text
 
 
 def _build_basic_statistics(details_df: pd.DataFrame) -> dict[str, dict[str, float]]:
@@ -283,6 +334,7 @@ def explain_results_details(
     details_df: pd.DataFrame,
     manifest: Mapping[str, Any] | None = None,
     *,
+    combination: str | int | None = None,
     questions: Sequence[str] | str | None = None,
     llm_config: LLMProviderConfig | None = None,
     tracing_enabled: bool | None = None,
@@ -295,6 +347,8 @@ def explain_results_details(
         Results details table (typically the Summary sheet).
     manifest
         Optional run manifest payload.
+    combination
+        Optional sweep combination label to bind metrics and analysis to.
 
     Returns
     -------
@@ -305,16 +359,93 @@ def explain_results_details(
     if not isinstance(details_df, pd.DataFrame):
         raise TypeError("details_df must be a pandas DataFrame")
 
+    selection = select_portfolio_total(details_df, (), combination=combination)
+    is_withheld = selection.status in {"ambiguous", "missing_combination"} or (
+        combination is not None and not selection.is_resolved
+    )
+    if is_withheld:
+        withheld_category, reason, withheld_text = _withheld_explanation_details(
+            selection, combination
+        )
+        withheld_analysis_output: dict[str, Any] = {
+            "rows": int(details_df.shape[0]),
+            "columns": [str(col) for col in details_df.columns.tolist()],
+            "manifest_highlights": _manifest_highlights(manifest),
+            "combination_status": selection.status,
+            "available_combinations": list(selection.available_combinations),
+        }
+        if selection.combination is not None:
+            withheld_analysis_output["combination"] = selection.combination
+        withheld_payload: dict[str, Any] = {
+            "analysis_output": withheld_analysis_output,
+            "metric_catalog": {},
+            "trace_url": None,
+            "status": "withheld",
+            "error_category": withheld_category,
+            "combination": selection.combination,
+            "available_combinations": list(selection.available_combinations),
+            "withheld_reason": reason,
+        }
+        full_text = _with_disclaimer(withheld_text)
+        extra_fields: dict[str, Any] = {
+            "rows": withheld_analysis_output["rows"],
+            "columns": len(withheld_analysis_output["columns"]),
+            "withheld_reason": reason,
+        }
+        if selection.combination is not None:
+            extra_fields["combination"] = selection.combination
+        try:
+            record_fleet_event(
+                FleetContext(
+                    operation="result-explanation",
+                    run_id=str(_manifest_highlights(manifest).get("run_name") or uuid4().hex),
+                    provider=llm_config.provider_name if llm_config is not None else None,
+                    model=llm_config.model_name if llm_config is not None else None,
+                    status="withheld" if os.getenv("LANGSMITH_API_KEY") else "no_secret",
+                    error_category=withheld_category,
+                    config_hash=(
+                        config_fingerprint(
+                            {
+                                "provider": llm_config.provider_name,
+                                "model": llm_config.model_name,
+                            }
+                        )
+                        if llm_config is not None
+                        else None
+                    ),
+                    seed=_manifest_highlights(manifest).get("seed"),
+                    metric_delta=None,
+                    dashboard_surface="results-details",
+                    prompt_hash=None,
+                    output_hash=hash_reference(full_text),
+                    artifact_ref=_manifest_cli_output_ref(manifest),
+                    validation_status="withheld",
+                    extra=extra_fields,
+                )
+            )
+        except Exception:
+            logger.warning("Failed to record result-explanation fleet event", exc_info=True)
+        return full_text, None, withheld_payload
+
+    resolved_combination = selection.combination if selection.is_resolved else None
+    scoped_df = (
+        filter_summary_combination(details_df, resolved_combination)
+        if resolved_combination is not None
+        else details_df
+    )
+
     analysis_output: dict[str, Any] = {
-        "rows": int(details_df.shape[0]),
-        "columns": [str(col) for col in details_df.columns.tolist()],
-        "basic_statistics": _build_basic_statistics(details_df),
-        "tail_sample_rows": _build_tail_samples(details_df),
-        "key_quantiles": _build_quantiles(details_df),
+        "rows": int(scoped_df.shape[0]),
+        "columns": [str(col) for col in scoped_df.columns.tolist()],
+        "basic_statistics": _build_basic_statistics(scoped_df),
+        "tail_sample_rows": _build_tail_samples(scoped_df),
+        "key_quantiles": _build_quantiles(scoped_df),
         "manifest_highlights": _manifest_highlights(manifest),
-        "stress_delta_summary": _build_stress_delta_summary(details_df),
+        "stress_delta_summary": _build_stress_delta_summary(scoped_df),
     }
-    metric_catalog = _build_metric_catalog(details_df)
+    if resolved_combination is not None:
+        analysis_output["combination"] = resolved_combination
+    metric_catalog = _build_metric_catalog(scoped_df, combination=resolved_combination)
     payload: dict[str, Any] = {
         "analysis_output": analysis_output,
         "metric_catalog": metric_catalog,
@@ -322,11 +453,22 @@ def explain_results_details(
         "status": "success",
         "error_category": None,
     }
+    if resolved_combination is not None:
+        payload["combination"] = resolved_combination
 
-    prompt_input = {
+    prompt_input: dict[str, Any] = {
         "analysis_output": analysis_output,
         "metric_catalog": metric_catalog,
     }
+    if resolved_combination is not None:
+        prompt_input["combination"] = resolved_combination
+
+    fleet_extra: dict[str, Any] = {
+        "rows": analysis_output["rows"],
+        "columns": len(analysis_output["columns"]),
+    }
+    if resolved_combination is not None:
+        fleet_extra["combination"] = resolved_combination
 
     config = llm_config
     if config is None:
@@ -346,10 +488,7 @@ def explain_results_details(
                     dashboard_surface="results-details",
                     artifact_ref=_manifest_cli_output_ref(manifest),
                     validation_status="prepared",
-                    extra={
-                        "rows": analysis_output["rows"],
-                        "columns": len(analysis_output["columns"]),
-                    },
+                    extra=fleet_extra,
                 )
             )
         except Exception:
@@ -426,10 +565,7 @@ def explain_results_details(
                     output_hash=output_hash,
                     artifact_ref=_manifest_cli_output_ref(manifest),
                     validation_status="generated" if status == "success" else "failed",
-                    extra={
-                        "rows": analysis_output["rows"],
-                        "columns": len(analysis_output["columns"]),
-                    },
+                    extra=fleet_extra,
                 )
             )
         except Exception:
