@@ -357,15 +357,11 @@ def test_superseded_fact_is_ignored(tmp_path: Path) -> None:
         (lambda fact: fact.update({"return_basis": "pre-tax"}), "return_basis"),
         (lambda fact: fact.update({"currency": "usd"}), "currency"),
         (
-            lambda fact: fact.update(
-                {"evidence": {**fact["evidence"], "fact_ref": "other_var"}}
-            ),
+            lambda fact: fact.update({"evidence": {**fact["evidence"], "fact_ref": "other_var"}}),
             "fact_ref",
         ),
         (
-            lambda fact: fact.update(
-                {"evidence": {**fact["evidence"], "source_id": "b" * 64}}
-            ),
+            lambda fact: fact.update({"evidence": {**fact["evidence"], "source_id": "b" * 64}}),
             "source_id",
         ),
         (lambda fact: fact["evidence"].pop("locator", None), "locator"),
