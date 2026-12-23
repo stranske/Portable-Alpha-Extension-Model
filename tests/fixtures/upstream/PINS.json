@@ -1,0 +1,13 @@
+{
+  "pins": [
+    {
+      "name": "inv-man-intake-real-documents-returns",
+      "repo": "stranske/Inv-Man-Intake",
+      "commit": "ec9b4399149f994c24f34e41b12689ba3e53bbf0",
+      "command": "bash scripts/emit_real_document_returns_run.sh <dir>",
+      "files": {
+        "facts.json": "daa0d4dbcb69da3dfc8147d16a65c15cb93841b9a71b0ea041b6c871c78e32fe"
+      }
+    }
+  ]
+}
