@@ -1064,6 +1064,7 @@ def _main(
                         KeyError,
                         OSError,
                         PermissionError,
+                        SyntaxError,
                         ValueError,
                         zipfile.BadZipFile,
                     ):

@@ -27,24 +27,12 @@ def load_driver():
 def checkout(tmp_path):
     root, _ = load_driver()
     active = tmp_path / "active"
-    files = [Path("pa_core/cli.py"), Path("tests/test_cli_packet_diff.py")]
-    # Issue #2336 replay.py is a pinned historical evidence driver that mutates
-    # the pre-#2619 guard in pa_core/cli.py; provide a fixture checkout carrying
-    # that anchor so isolation tests remain valid after pa_core/cli.py evolves.
-    fixtures = {
-        files[0]: (
-            b"from pathlib import Path\n\n"
-            b"def _load_prev(prev_out):\n"
-            b"    if prev_out and Path(prev_out).exists():\n"
-            b"        return prev_out\n"
-            b"    return None\n"
-        ),
-    }
+    files = [Path("pa_core/manifest.py"), Path("tests/test_cli_packet_diff.py")]
     for relative in files:
         target = active / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(fixtures.get(relative, (root / relative).read_bytes()))
-    cache = active / "pa_core/__pycache__/cli.cpython-312.pyc"
+        target.write_bytes((root / relative).read_bytes())
+    cache = active / "pa_core/__pycache__/manifest.cpython-312.pyc"
     cache.parent.mkdir(parents=True)
     cache.write_bytes(b"existing caller cache")
     return active, files

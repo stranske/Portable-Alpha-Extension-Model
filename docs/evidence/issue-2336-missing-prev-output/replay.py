@@ -65,14 +65,14 @@ def snapshot(root, private):
 
 
 def replay(root, output, timeout, revision):
-    source = root / "pa_core/cli.py"
+    source = root / "pa_core/manifest.py"
     caller = root / "tests/test_cli_packet_diff.py"
     before = source.read_bytes()
     caller_before = caller.read_bytes()
-    needle = b"if prev_out and Path(prev_out).exists():"
+    needle = b"if not output_path.exists() or not output_path.is_file():"
     if before.count(needle) != 1:
         raise RuntimeError("Mutation anchor is not unique")
-    mutant = before.replace(needle, b"if prev_out:")
+    mutant = before.replace(needle, b"if False:")
     case = {"mutant_sha256": digest(mutant), "phases": []}
     controls = {
         "source_sha256": digest(before),
@@ -84,7 +84,7 @@ def replay(root, output, timeout, revision):
     try:
         for phase, content, expected in [("red", mutant, 1), ("green", before, 0)]:
             source.write_bytes(content)
-            for cache in (root / "pa_core/__pycache__").glob("cli.*.pyc"):
+            for cache in (root / "pa_core/__pycache__").glob("manifest.*.pyc"):
                 cache.unlink()
             junit = output / (phase + ".xml")
             argv = [

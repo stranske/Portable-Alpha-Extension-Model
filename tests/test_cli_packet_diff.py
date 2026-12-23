@@ -977,10 +977,13 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(
     assert _extract_titled_slide_rows(prs, "Metric Changes") is None
 
 
+@pytest.mark.parametrize("corrupt_kind", ["truncated-zip", "corrupt-xml"])
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores_decoy(
-    monkeypatch, tmp_path, capsys, mode
+    monkeypatch, tmp_path, capsys, mode, corrupt_kind
 ):
+    import zipfile
+
     from pptx import Presentation
 
     from pa_core.reporting import export_packet as reporting_export_packet
@@ -1006,8 +1009,26 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
 
     prior_dir = prior_cwd / "runs" / "prior"
     prior_dir.mkdir(parents=True)
-    # Truncated zip header causes openpyxl/pandas to raise zipfile.BadZipFile.
-    (prior_dir / "Outputs.xlsx").write_bytes(b"PK\x03\x04corruptzip")
+    prior_workbook = prior_dir / "Outputs.xlsx"
+    if corrupt_kind == "truncated-zip":
+        # Truncated zip header causes openpyxl/pandas to raise zipfile.BadZipFile.
+        prior_workbook.write_bytes(b"PK\x03\x04corruptzip")
+    else:
+        # Valid zip container with malformed xl/workbook.xml causes XMLSyntaxError / ParseError.
+        seed_workbook = prior_dir / "seed.xlsx"
+        pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+            seed_workbook, sheet_name="Summary", index=False
+        )
+        with (
+            zipfile.ZipFile(seed_workbook, "r") as zin,
+            zipfile.ZipFile(prior_workbook, "w") as zout,
+        ):
+            for item in zin.infolist():
+                if item.filename == "xl/workbook.xml":
+                    zout.writestr(item, "<broken-xml")
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+        seed_workbook.unlink()
     prior_manifest_path = prior_dir / "manifest.json"
     prior_manifest = {
         "artifact_paths": {"output": "Outputs.xlsx"},
