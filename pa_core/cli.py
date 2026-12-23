@@ -448,7 +448,13 @@ def _main(
             "broadcast shares one financing path across all sims)"
         ),
     )
-    parser.add_argument("--index", required=False, help="Index returns CSV")
+    index_group = parser.add_mutually_exclusive_group()
+    index_group.add_argument("--index", required=False, help="Index returns CSV")
+    index_group.add_argument(
+        "--index-facts",
+        required=False,
+        help="Index returns fact-set/v1 JSON file",
+    )
     parser.add_argument(
         "--index-frequency",
         choices=["daily", "weekly", "monthly", "quarterly"],
@@ -694,8 +700,8 @@ def _main(
     # delegates to facade run/export helpers without duplicating simulation logic. This keeps
     # test expectations in tests/expected_cli_outputs.py stable when output lines move.
     args = parser.parse_args(argv)
-    if not args.index and not args.validate_only:
-        parser.error("--index is required unless --validate-only is set")
+    if not args.index and not args.index_facts and not args.validate_only:
+        parser.error("--index or --index-facts is required unless --validate-only is set")
 
     run_timer = RunTimer()
     run_end_emitted = False
@@ -1061,7 +1067,7 @@ def _main(
     # Echo backend selection at start (asserted in tests/expected_cli_outputs.py::MAIN_BACKEND_STDOUT).
     print(f"[BACKEND] Using backend: {backend_choice}")
 
-    from .data import load_index_returns
+    from .data import load_fact_set_index_returns, load_index_returns
     from .facade import run_single
     from .logging_utils import setup_json_logging
     from .manifest import ManifestWriter
@@ -1135,7 +1141,11 @@ def _main(
     if financing_warning is not None:
         print(f"⚠️  {financing_warning}")
 
-    idx_series = load_index_returns(args.index)
+    index_source = args.index_facts if args.index_facts else args.index
+    if args.index_facts:
+        idx_series = load_fact_set_index_returns(args.index_facts)
+    else:
+        idx_series = load_index_returns(args.index)
 
     # Ensure idx_series is a pandas Series for type safety
     if isinstance(idx_series, pd.DataFrame):
@@ -1145,7 +1155,7 @@ def _main(
     elif not isinstance(idx_series, pd.Series):
         raise ValueError("Index data must be a pandas Series")
 
-    idx_series.attrs["source_path"] = str(args.index)
+    idx_series.attrs["source_path"] = str(index_source)
 
     # Handle frequency validation and resampling
     from .data.loaders import (
@@ -1299,7 +1309,7 @@ def _main(
         manifest_json = output_path.with_name("manifest.json")
         mw = ManifestWriter(manifest_json)
         # Only include args.output in data_files if it exists
-        data_files = [args.index, args.config]
+        data_files = [index_source, args.config]
         if args.output and output_path.exists():
             data_files.append(args.output)
         mw.write(
@@ -1854,7 +1864,7 @@ def _main(
         out_path = Path(flags.save_xlsx or "Outputs.xlsx")
         manifest_json = out_path.with_name("manifest.json")
         mw = ManifestWriter(manifest_json)
-        data_files = [args.index, args.config]
+        data_files = [index_source, args.config]
         if out_path.exists():
             data_files.append(str(out_path))
         mw.write(
