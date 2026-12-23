@@ -10,6 +10,10 @@ import pytest
 
 from pa_core.cli import main as cli_main
 from pa_core.data import load_fact_set_index_returns
+from pa_core.data.fact_set_returns import _schema_bytes
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_DOCS_SCHEMA_DIR = _REPO_ROOT / "docs" / "contracts" / "schemas"
 
 _TEST_DOC_HASH = "a" * 64
 
@@ -417,3 +421,36 @@ def test_cli_loads_index_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     expected_sha256 = hashlib.sha256(facts_path.read_bytes()).hexdigest()
     assert manifest["data_files"][str(facts_path)] == expected_sha256
+
+
+def test_packaged_contract_schemas_match_docs() -> None:
+    for path in sorted(_DOCS_SCHEMA_DIR.glob("*.json")):
+        assert _schema_bytes(path.name) == path.read_bytes()
+
+
+def test_missing_producer_rejected(tmp_path: Path) -> None:
+    facts_path = tmp_path / "no_producer.json"
+    payload = {
+        "schema_version": "fact-set/v1",
+        "dictionary_version": "1",
+        "facts": [
+            _make_fact(variable_id="var_jan", period_end="2026-01-31", value=0.01),
+        ],
+    }
+    facts_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="producer|schema validation"):
+        load_fact_set_index_returns(facts_path)
+
+
+def test_missing_dictionary_version_rejected(tmp_path: Path) -> None:
+    facts_path = tmp_path / "no_dictionary.json"
+    payload = {
+        "schema_version": "fact-set/v1",
+        "producer": "tests/missing-dictionary",
+        "facts": [
+            _make_fact(variable_id="var_jan", period_end="2026-01-31", value=0.01),
+        ],
+    }
+    facts_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="dictionary_version|schema validation"):
+        load_fact_set_index_returns(facts_path)

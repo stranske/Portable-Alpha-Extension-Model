@@ -106,6 +106,7 @@ include = ["pa_core*", "archive*", "scripts*", "dashboard*", "data*", "templates
 [tool.setuptools.package-data]
 data = ["*.csv"]
 templates = ["*.csv", "*.yaml"]
+"pa_core.contract_schemas" = ["*.json"]
 
 [build-system]
 requires = ["setuptools>=82.0.1"]
@@ -140,6 +141,8 @@ dependencies = [
     "python-pptx",
     "xlsxwriter",
     "PyYAML>=6.0.3",
+    "jsonschema",
+    "referencing",
 ]
 
 [project.optional-dependencies]

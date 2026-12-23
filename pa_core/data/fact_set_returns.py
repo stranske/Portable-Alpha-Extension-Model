@@ -6,6 +6,7 @@ import math
 import re
 from datetime import date
 from functools import lru_cache
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +29,26 @@ PERIOD_END_RE = re.compile(
 CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 RETURN_BASIS_VALUES = frozenset({"net", "gross"})
 
-_CONTRACTS_ROOT = Path(__file__).resolve().parents[2] / "docs" / "contracts"
-_SCHEMA_DIR = _CONTRACTS_ROOT / "schemas"
+_CHECKOUT_SCHEMA_DIR = (
+    Path(__file__).resolve().parents[2] / "docs" / "contracts" / "schemas"
+)
+
+
+def _schema_bytes(name: str) -> bytes:
+    checkout_path = _CHECKOUT_SCHEMA_DIR / name
+    if checkout_path.is_file():
+        return checkout_path.read_bytes()
+    packaged = resources.files("pa_core.contract_schemas").joinpath(name)
+    if packaged.is_file():
+        return packaged.read_bytes()
+    raise FileNotFoundError(
+        f"contract schema {name!r} not found in checkout ({checkout_path}) "
+        "or packaged wheel data (pa_core.contract_schemas)"
+    )
 
 
 def _load_schema(name: str) -> dict[str, Any]:
-    loaded: Any = json.loads((_SCHEMA_DIR / name).read_text(encoding="utf-8"))
+    loaded: Any = json.loads(_schema_bytes(name).decode("utf-8"))
     if not isinstance(loaded, dict):
         raise RuntimeError(f"schema {name} must be a JSON object")
     return loaded
