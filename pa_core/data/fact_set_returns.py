@@ -86,6 +86,7 @@ def load_fact_set_index_returns(path: str | Path, *, entity_ref: str | None = No
     if not selected:
         raise ValueError(f"No perf.period_return facts found for entity_ref {selected_entity!r}")
 
+    # File order is not guaranteed; sort so index, values, and fact_refs are chronological.
     selected.sort(key=lambda row: row[0])
     period_ends = [row[0] for row in selected]
     if len(period_ends) != len(set(period_ends)):
