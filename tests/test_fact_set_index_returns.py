@@ -68,6 +68,7 @@ def test_reads_monthly_returns_in_date_order(tmp_path) -> None:
     ]
     assert series.attrs["fact_refs"] == ["var:2024-01", "var:2024-02", "var:2024-03"]
     assert series.attrs["source_sha256"] == expected_sha
+    assert series.attrs["source_path"] == str(path)
     assert series.attrs["frequency"] == "monthly"
     assert series.name == "index:sp500"
 
