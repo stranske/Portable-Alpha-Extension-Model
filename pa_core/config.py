@@ -59,7 +59,7 @@ def annual_vol_to_monthly(value: float) -> float:
 
 def annual_cov_to_monthly(cov: np.ndarray) -> np.ndarray:
     """Convert an annual covariance matrix to monthly units."""
-    return np.asarray(cov, dtype=float) / MONTHS_PER_YEAR
+    return cast(np.ndarray, np.asarray(cov, dtype=float) / MONTHS_PER_YEAR)
 
 
 __all__ = [
