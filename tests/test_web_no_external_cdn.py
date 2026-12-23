@@ -275,3 +275,27 @@ def test_offline_source_manifest_lists_every_app_module() -> None:
         if str(p.relative_to(REPO_ROOT)) not in listed
     ]
     assert missing == [], f"app modules missing from offline manifest: {missing}"
+
+
+def test_dashboard_utils_import_without_jsonschema_or_referencing() -> None:
+    """Offline web omits jsonschema/referencing; dashboard CSV paths must still import."""
+    import sys
+    from importlib.abc import MetaPathFinder
+
+    class _BlockOptionalDeps(MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname.split(".")[0] in ("jsonschema", "referencing"):
+                raise ModuleNotFoundError(f"blocked for offline acceptance: {fullname}")
+            return None
+
+    sys.meta_path.insert(0, _BlockOptionalDeps())
+    try:
+        import importlib
+
+        importlib.invalidate_caches()
+        from dashboard import utils
+
+        assert callable(utils.load_index_returns)
+    finally:
+        sys.meta_path.pop(0)
+        importlib.invalidate_caches()

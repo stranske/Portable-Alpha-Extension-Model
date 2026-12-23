@@ -8,11 +8,12 @@ from datetime import date
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 EXPECTED_SCHEMA_VERSION = "fact-set/v1"
 EXPECTED_FACT_SCHEMA_VERSION = "tracked-variable/v1"
@@ -56,6 +57,9 @@ def _load_schema(name: str) -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def _fact_set_validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
     fact_set = _load_schema("fact-set-v1.schema.json")
     tracked_variable = _load_schema("tracked-variable-v1.schema.json")
     evidence = _load_schema("evidence-object-v1.schema.json")
@@ -71,6 +75,9 @@ def _fact_set_validator() -> Draft202012Validator:
 
 @lru_cache(maxsize=1)
 def _tracked_variable_validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
     tracked_variable = _load_schema("tracked-variable-v1.schema.json")
     evidence = _load_schema("evidence-object-v1.schema.json")
     registry = Registry().with_resources(
