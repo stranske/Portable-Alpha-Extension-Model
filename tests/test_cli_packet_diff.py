@@ -556,8 +556,9 @@ def _extract_titled_slide_rows(prs, slide_title: str) -> list[dict[str, str]] | 
 
 
 @pytest.mark.parametrize("mode", ["single", "sweep"])
+@pytest.mark.parametrize("output_name", ["Outputs.xlsx", " Outputs.xlsx"], ids=["plain", "space"])
 def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
-    monkeypatch, tmp_path, capsys, mode
+    monkeypatch, tmp_path, capsys, mode, output_name
 ):
     from pptx import Presentation
 
@@ -696,6 +697,7 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     mode_flags = ["--sensitivity"] if mode == "single" else []
 
     # 1. Write prior run using a nested relative output path.
+    prior_output = f"runs/prior/{output_name}"
     monkeypatch.chdir(prior_cwd)
     main(
         [
@@ -704,7 +706,7 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
             "--index",
             str(idx_csv),
             "--output",
-            "runs/prior/Outputs.xlsx",
+            prior_output,
             "--seed",
             "101",
             *mode_flags,
@@ -715,12 +717,12 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
     prior_manifest_path = prior_cwd / "runs" / "prior" / "manifest.json"
     assert prior_manifest_path.is_file()
     prior_manifest = json.loads(prior_manifest_path.read_text())
-    assert prior_manifest["cli_args"]["output"] == "runs/prior/Outputs.xlsx"
-    assert prior_manifest["artifact_paths"] == {"output": "Outputs.xlsx"}
+    assert prior_manifest["cli_args"]["output"] == prior_output
+    assert prior_manifest["artifact_paths"] == {"output": output_name}
 
     # 2. Switch directories and plant a decoy workbook with TE=0.99 at the original relative CLI path.
     monkeypatch.chdir(other_cwd)
-    decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_path = other_cwd / prior_output
     decoy_path.parent.mkdir(parents=True, exist_ok=True)
     decoy_df = decoy_summary.assign(Combination="Run1") if mode == "sweep" else decoy_summary
     decoy_df.to_excel(decoy_path, sheet_name="Summary", index=False)

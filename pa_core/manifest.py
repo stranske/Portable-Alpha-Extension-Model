@@ -160,8 +160,8 @@ def resolve_manifest_output_path(
 
     Uses ``artifact_paths.output`` first and falls back to legacy
     ``cli_args.output`` only when ``artifact_paths.output`` is missing or blank.
-    Absolute paths are preserved as-is; relative paths are resolved against the
-    directory containing ``manifest_path`` when provided.
+    Whitespace in a nonblank path is preserved. Relative paths are resolved
+    against the directory containing ``manifest_path`` when provided.
     """
     if not isinstance(manifest_data, Mapping):
         return None
@@ -175,7 +175,7 @@ def resolve_manifest_output_path(
     if not isinstance(output, str) or not output.strip():
         return None
 
-    output_path = Path(output.strip()).expanduser()
+    output_path = Path(output).expanduser()
     if not output_path.is_absolute() and manifest_path is not None:
         output_path = Path(manifest_path).expanduser().parent / output_path
     return output_path

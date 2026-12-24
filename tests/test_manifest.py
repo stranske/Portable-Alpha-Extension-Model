@@ -402,31 +402,33 @@ def test_manifest_output_resolution_missing_workbook_and_decoy(monkeypatch, tmp_
     padded_manifest = {"artifact_paths": {"output": "  Outputs.xlsx  "}}
     assert (
         resolve_manifest_output_path(padded_manifest, manifest_path=manifest_path)
-        == prior_dir / "Outputs.xlsx"
+        == prior_dir / "  Outputs.xlsx  "
     )
 
 
-def test_manifest_output_resolution_legacy_absolute_path(monkeypatch, tmp_path):
+@pytest.mark.parametrize("output_name", ["Outputs.xlsx", "Outputs.xlsx "], ids=["plain", "space"])
+def test_manifest_output_resolution_legacy_absolute_path(monkeypatch, tmp_path, output_name):
     from pa_core.manifest import load_manifest_summary, resolve_manifest_output_path
 
     legacy_dir = tmp_path / "legacy_run"
     legacy_dir.mkdir()
-    legacy_output = legacy_dir / "Outputs.xlsx"
+    legacy_output = legacy_dir / output_name
     expected_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.031]})
-    expected_summary.to_excel(legacy_output, sheet_name="Summary", index=False)
+    with legacy_output.open("wb") as workbook:
+        expected_summary.to_excel(workbook, sheet_name="Summary", index=False)
 
     manifest_path = tmp_path / "moved_manifest_dir" / "manifest.json"
     manifest_path.parent.mkdir()
-    legacy_manifest = {"cli_args": {"output": str(legacy_output.resolve())}}
+    legacy_manifest = {"cli_args": {"output": str(legacy_output)}}
 
     other_cwd = tmp_path / "other_cwd"
     other_cwd.mkdir()
     monkeypatch.chdir(other_cwd)
 
     resolved = resolve_manifest_output_path(legacy_manifest, manifest_path=manifest_path)
-    assert resolved == legacy_output.resolve()
+    assert resolved == legacy_output
 
     loaded, loaded_path = load_manifest_summary(legacy_manifest, manifest_path=manifest_path)
-    assert loaded_path == legacy_output.resolve()
+    assert loaded_path == legacy_output
     assert isinstance(loaded, pd.DataFrame)
     pd.testing.assert_frame_equal(loaded, expected_summary)
