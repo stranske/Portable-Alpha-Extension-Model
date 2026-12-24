@@ -27,6 +27,22 @@ scenarios:
     direction: increase
     enforce: true
 
+  - id: external_return_up
+    description: Doubling the external PA mean return should raise ExternalPA annualized return.
+    vary_mult: {mu_M: 2.0}
+    agent: ExternalPA
+    metric: terminal_AnnReturn
+    direction: increase
+    enforce: true
+
+  - id: activeext_return_up
+    description: Doubling the active-extension mean return should raise ActiveExt annualized return.
+    vary_mult: {mu_E: 2.0}
+    agent: ActiveExt
+    metric: terminal_AnnReturn
+    direction: increase
+    enforce: true
+
   - id: correlations_up_raise_total_vol
     description: Cranking all correlations to 0.9 (killing diversification) should raise Total portfolio vol.
     vary_set:
@@ -63,6 +79,8 @@ scenarios:
 priority_params:
   - sigma_H
   - mu_H
+  - mu_M
+  - mu_E
   - rho_idx_H
   - internal_pa_financing_mean_month
   - active_share

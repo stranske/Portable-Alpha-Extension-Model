@@ -1,13 +1,15 @@
 # PAEM baseline coverage manifest
 
 - Input parameters: **103**
-- Exercised by a scenario: **10** (9.7%)
+- Exercised by a scenario: **12** (11.7%)
 - Observed read at runtime: **61**
 
 ## Priority parameters
 
 - [x] `sigma_H`
 - [x] `mu_H`
+- [x] `mu_M`
+- [x] `mu_E`
 - [x] `rho_idx_H`
 - [x] `internal_pa_financing_mean_month`
 - [x] `active_share`
@@ -25,7 +27,9 @@ not independent influence for each individual correlation.
 | --- | --- | --- | --- |
 | `active_share` | yes | yes | enforced directional scenario |
 | `internal_pa_financing_mean_month` | yes | yes | enforced directional scenario |
+| `mu_E` | yes | yes | enforced directional scenario |
 | `mu_H` | yes | yes | enforced directional scenario |
+| `mu_M` | yes | yes | enforced directional scenario |
 | `rho_E_M` | yes | yes | enforced directional scenario |
 | `rho_H_E` | yes | yes | enforced directional scenario |
 | `rho_H_M` | yes | yes | enforced directional scenario |

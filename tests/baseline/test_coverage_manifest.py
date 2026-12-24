@@ -24,6 +24,12 @@ def _touched_inputs(catalog) -> set[str]:
     return keys
 
 
+def _enforced_inputs(catalog) -> set[str]:
+    """All inputs varied by enforced scenarios, including joint correlations."""
+    enforced = [scen for scen in catalog["scenarios"] if scen.get("enforce")]
+    return _touched_inputs({"scenarios": enforced})
+
+
 @functools.lru_cache(maxsize=1)
 def _observations():
     catalog = load_catalog(CATALOG_PATH)
@@ -65,12 +71,32 @@ def test_priority_inputs_are_exercised():
     assert not manifest.unknown_catalog_keys
 
 
-def test_enforced_priority_scenarios_have_computational_reads():
+def test_enforced_scenarios_have_computational_reads():
     catalog = load_catalog(CATALOG_PATH)
-    required = _touched_inputs(
-        {"scenarios": [scen for scen in catalog["scenarios"] if scen.get("enforce")]}
+    _require_reads(_manifest(), _enforced_inputs(catalog))
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "priority_param"),
+    (
+        ("external_return_up", "mu_M"),
+        ("activeext_return_up", "mu_E"),
+    ),
+)
+def test_enforced_mean_return_scenarios_read_priority_param(catalog, scenario_id, priority_param):
+    scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
+    reads: set[str] = set()
+    adapter.run(_variant_patch(scen), read_keys=reads)
+    assert priority_param in reads, (
+        f"{scenario_id}: expected computational read of {priority_param!r}, got {sorted(reads)!r}"
     )
-    _require_reads(_manifest(), required)
+
+
+def test_joint_correlation_fields_retain_computational_read_gate(catalog):
+    required = _enforced_inputs(catalog)
+    assert "rho_idx_H" in required
+    assert "rho_E_M" in required
+    assert "rho_H_E" in required
 
 
 def test_serialization_only_bypass_does_not_satisfy_read_gate(monkeypatch):
