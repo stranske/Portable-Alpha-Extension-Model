@@ -68,6 +68,9 @@ def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
         assert module["_monthly_mean_to_annual_percent"](capital.mu_h) == pytest.approx(
             4.0, abs=0.1
         )
+        assert module["_monthly_mean_to_annual_percent"](alpha_shares.mu_h) == pytest.approx(
+            4.0, abs=0.1
+        )
     finally:
         st.session_state.clear()
 

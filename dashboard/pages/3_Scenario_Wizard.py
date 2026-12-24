@@ -987,6 +987,8 @@ def _render_step_1_analysis_mode(config: Any) -> Any:
         # Update config if mode changed
         if selected_mode != config.analysis_mode:
             config = get_default_config(selected_mode)
+        else:
+            config.analysis_mode = selected_mode
 
     with col2:
         st.markdown("**Simulation Settings:**")
