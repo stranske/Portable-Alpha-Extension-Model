@@ -3,10 +3,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 import streamlit as st
 
 from pa_core.backend import SUPPORTED_BACKENDS
 from pa_core.config import ModelConfig
+from pa_core.units import convert_mean
 from pa_core.wizard_schema import AnalysisMode, RiskMetric, get_default_config
 
 
@@ -47,6 +49,59 @@ def _stale_step_2_state() -> _SessionState:
             "wizard_active_share": 0.7,
         }
     )
+
+
+def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        capital = get_default_config(AnalysisMode.CAPITAL)
+        assert capital.analysis_mode == AnalysisMode.CAPITAL
+
+        alpha_shares = get_default_config(AnalysisMode.ALPHA_SHARES)
+        assert alpha_shares.analysis_mode == AnalysisMode.ALPHA_SHARES
+
+        expected_annual_mu_pct = (
+            convert_mean(capital.mu_h, from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert expected_annual_mu_pct == pytest.approx(4.0, abs=0.1)
+        assert module["_monthly_mean_to_annual_percent"](capital.mu_h) == pytest.approx(
+            4.0, abs=0.1
+        )
+    finally:
+        st.session_state.clear()
+
+
+def test_step_1_mode_change_exports_matching_analysis_mode(monkeypatch) -> None:
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+
+        monkeypatch.setattr(module["st"], "subheader", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "markdown", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "info", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "caption", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            module["st"], "columns", lambda spec, *args, **kwargs: [_Column(), _Column()]
+        )
+
+        def selectbox(_label, options, index=0, **kwargs):
+            return AnalysisMode.CAPITAL
+
+        def number_input(label: str, *args: Any, **kwargs: Any) -> Any:
+            return kwargs.get("value")
+
+        monkeypatch.setattr(module["st"], "selectbox", selectbox)
+        monkeypatch.setattr(module["st"], "number_input", number_input)
+
+        updated = module["_render_step_1_analysis_mode"](config)
+        yaml_dict = module["_build_yaml_from_config"](updated)
+
+        assert updated.analysis_mode == AnalysisMode.CAPITAL
+        assert yaml_dict["analysis_mode"] == "capital"
+    finally:
+        st.session_state.clear()
 
 
 def test_step_1_render_clamps_default_simulations_to_widget_min(monkeypatch) -> None:

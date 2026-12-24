@@ -314,6 +314,7 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         {"Number of simulations": 1, "Number of months": 1, "financing_mode": "broadcast"}
     )
     cfg = _make_view(base)
+    cfg.analysis_mode = mode
 
     if mode == AnalysisMode.CAPITAL:
         # Start with a non-zero internal allocation for capital sweep

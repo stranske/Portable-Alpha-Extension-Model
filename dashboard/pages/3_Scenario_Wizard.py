@@ -37,7 +37,8 @@ from dashboard.utils import (
 )
 from pa_core import cli as pa_cli
 from pa_core.backend import SUPPORTED_BACKENDS
-from pa_core.config import load_config
+from pa_core.config import DEFAULT_MEAN_CONVERSION, load_config
+from pa_core.units import convert_mean, convert_volatility
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
@@ -720,6 +721,38 @@ def _validate_regime_inputs(
         coerced_transition.append(coerced_row)
 
     return normalized_regimes, coerced_transition, regime_names
+
+
+def _monthly_mean_to_annual_percent(monthly_mean: float) -> float:
+    """Convert stored monthly mean return to an annual percentage for widget display."""
+    annual = convert_mean(
+        float(monthly_mean),
+        from_unit="monthly",
+        to_unit="annual",
+        method=DEFAULT_MEAN_CONVERSION,
+    )
+    return annual * 100.0
+
+
+def _annual_percent_to_monthly_mean(annual_percent: float) -> float:
+    """Convert widget annual percentage input to stored monthly mean return."""
+    return convert_mean(
+        float(annual_percent) / 100.0,
+        from_unit="annual",
+        to_unit="monthly",
+        method=DEFAULT_MEAN_CONVERSION,
+    )
+
+
+def _monthly_vol_to_annual_percent(monthly_vol: float) -> float:
+    """Convert stored monthly volatility to an annual percentage for widget display."""
+    annual = convert_volatility(float(monthly_vol), from_unit="monthly", to_unit="annual")
+    return annual * 100.0
+
+
+def _annual_percent_to_monthly_vol(annual_percent: float) -> float:
+    """Convert widget annual percentage input to stored monthly volatility."""
+    return convert_volatility(float(annual_percent) / 100.0, from_unit="annual", to_unit="monthly")
 
 
 def _normalize_sleeve_constraint_scope(scope: str | None) -> str:
@@ -1563,76 +1596,70 @@ def _render_step_3_returns_risk(config: Any) -> Any:
     with col1:
         st.markdown("**Expected Returns (Annual %):**")
 
-        config.mu_h = (
+        config.mu_h = _annual_percent_to_monthly_mean(
             st.number_input(
                 "In-House Alpha Return [annual %]",
-                value=config.mu_h * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_h),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from in-house alpha generation",
             )
-            / 100
         )
 
-        config.mu_e = (
+        config.mu_e = _annual_percent_to_monthly_mean(
             st.number_input(
                 "Extension Alpha Return [annual %]",
-                value=config.mu_e * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_e),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from active extension strategies",
             )
-            / 100
         )
 
-        config.mu_m = (
+        config.mu_m = _annual_percent_to_monthly_mean(
             st.number_input(
                 "External PA Alpha Return [annual %]",
-                value=config.mu_m * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_m),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from external PA managers",
             )
-            / 100
         )
 
     with col2:
         st.markdown("**Volatility (Annual %):**")
 
-        config.sigma_h = (
+        config.sigma_h = _annual_percent_to_monthly_vol(
             st.number_input(
                 "In-House Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_h * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_h),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of in-house alpha",
             )
-            / 100
         )
 
-        config.sigma_e = (
+        config.sigma_e = _annual_percent_to_monthly_vol(
             st.number_input(
                 "Extension Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_e * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_e),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of active extension alpha",
             )
-            / 100
         )
 
-        config.sigma_m = (
+        config.sigma_m = _annual_percent_to_monthly_vol(
             st.number_input(
                 "External PA Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_m * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_m),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of external PA alpha",
             )
-            / 100
         )
 
     # Risk metrics selection
