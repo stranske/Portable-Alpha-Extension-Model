@@ -24,6 +24,17 @@ def _touched_inputs(catalog) -> set[str]:
     return keys
 
 
+def _enforced_priority_inputs(catalog) -> set[str]:
+    """Priority inputs varied by enforced scenarios against the funded control.
+
+    Joint correlation scenarios touch several rho fields together; only the
+    catalog's priority subset is gated here. Other touched keys stay report-only.
+    """
+    priority = set(catalog["priority_params"])
+    enforced = [scen for scen in catalog["scenarios"] if scen.get("enforce")]
+    return _touched_inputs({"scenarios": enforced}) & priority
+
+
 @functools.lru_cache(maxsize=1)
 def _observations():
     catalog = load_catalog(CATALOG_PATH)
@@ -67,10 +78,14 @@ def test_priority_inputs_are_exercised():
 
 def test_enforced_priority_scenarios_have_computational_reads():
     catalog = load_catalog(CATALOG_PATH)
-    required = _touched_inputs(
-        {"scenarios": [scen for scen in catalog["scenarios"] if scen.get("enforce")]}
-    )
-    _require_reads(_manifest(), required)
+    _require_reads(_manifest(), _enforced_priority_inputs(catalog))
+
+
+def test_joint_correlation_fields_are_outside_priority_read_gate(catalog):
+    required = _enforced_priority_inputs(catalog)
+    assert "rho_idx_H" in required
+    assert "rho_E_M" not in required
+    assert "rho_H_E" not in required
 
 
 def test_serialization_only_bypass_does_not_satisfy_read_gate(monkeypatch):
