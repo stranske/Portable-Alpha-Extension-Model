@@ -82,7 +82,12 @@ def test_directional(scen, baseline_summary, record_property):
     ),
 )
 def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
-    catalog, baseline_summary, scenario_id, untouched_mean, unchanged_agents
+    catalog,
+    baseline_summary,
+    scenario_id,
+    untouched_mean,
+    unchanged_agents,
+    record_property,
 ):
     """Each enforced mean-return scenario varies one input; the other sleeve mean stays at base."""
     scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
@@ -90,16 +95,35 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     touched = set((scen.get("vary_mult") or {}).keys()) | set((scen.get("vary_set") or {}).keys())
     assert untouched_mean not in touched
     assert untouched_mean not in patch
-    assert adapter.base_field(untouched_mean) == float(
-        getattr(adapter._base_config(), untouched_mean)
-    )
+    control_untouched = adapter.base_field(untouched_mean)
+    assert control_untouched == float(getattr(adapter._base_config(), untouched_mean))
     variant = adapter.run(patch)
+    target_agent = scen["agent"]
+    target_control = adapter.metric(baseline_summary, target_agent, "terminal_AnnReturn")
+    target_variant = adapter.metric(variant, target_agent, "terminal_AnnReturn")
+    assert target_variant != target_control, (
+        f"{scenario_id}: seed {adapter.SEED} must move {target_agent}.terminal_AnnReturn "
+        f"when {next(iter(touched))} changes (control={target_control:.8g}, "
+        f"variant={target_variant:.8g})"
+    )
+    record_property(
+        "seeded_mean_isolation",
+        (
+            f"{scenario_id} seed={adapter.SEED} touched={sorted(touched)!r} "
+            f"{target_agent}.terminal_AnnReturn {target_control:.8g}->{target_variant:.8g}"
+        ),
+    )
     for agent in unchanged_agents:
         control = adapter.metric(baseline_summary, agent, "terminal_AnnReturn")
         observed = adapter.metric(variant, agent, "terminal_AnnReturn")
+        record_property(
+            "seeded_mean_isolation",
+            f"{scenario_id} seed={adapter.SEED} {agent}.terminal_AnnReturn control=variant={control:.8g}",
+        )
         assert observed == control, (
-            f"{scenario_id}: {agent}.terminal_AnnReturn must stay at funded control "
-            f"when only {next(iter(touched))} changes (control={control:.8g}, variant={observed:.8g})"
+            f"{scenario_id}: seed {adapter.SEED} {agent}.terminal_AnnReturn must stay at funded "
+            f"control when only {next(iter(touched))} changes (control={control:.8g}, "
+            f"variant={observed:.8g}); untouched {untouched_mean}={control_untouched:.8g}"
         )
 
 
