@@ -314,7 +314,6 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         {"Number of simulations": 1, "Number of months": 1, "financing_mode": "broadcast"}
     )
     cfg = _make_view(base)
-    cfg.analysis_mode = mode
 
     if mode == AnalysisMode.CAPITAL:
         # Start with a non-zero internal allocation for capital sweep
@@ -351,4 +350,6 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         cfg.sigma_e = returns_defaults.sigma_e * 0.9
         cfg.sigma_m = returns_defaults.sigma_m * 0.9
 
+    # Always apply after mode-specific adjustments (ModelConfig defaults may differ).
+    cfg.analysis_mode = mode
     return cfg
