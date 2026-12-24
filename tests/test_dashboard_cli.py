@@ -58,6 +58,20 @@ def test_build_pa_core_args_omits_seed_when_disabled():
     assert "--seed" not in args
 
 
+def test_build_pa_core_args_includes_analysis_mode():
+    args = dashboard_cli.build_pa_core_args(
+        "config.yaml",
+        "index.csv",
+        "output.xlsx",
+        use_seed=False,
+        seed_value=None,
+        analysis_mode="capital",
+    )
+
+    mode_idx = args.index("--mode")
+    assert args[mode_idx + 1] == "capital"
+
+
 def test_run_sleeve_suggestions_forwards_seed(monkeypatch):
     captured = {}
 

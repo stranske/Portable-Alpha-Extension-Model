@@ -987,8 +987,7 @@ def _render_step_1_analysis_mode(config: Any) -> Any:
         # Update config if mode changed
         if selected_mode != config.analysis_mode:
             config = get_default_config(selected_mode)
-        else:
-            config.analysis_mode = selected_mode
+        config.analysis_mode = selected_mode
 
     with col2:
         st.markdown("**Simulation Settings:**")
@@ -2404,6 +2403,7 @@ def main() -> None:
                             output,
                             use_seed=use_seed,
                             seed_value=int(seed_value) if use_seed else None,
+                            analysis_mode=model_config.analysis_mode,
                         )
 
                         with st.spinner("🔄 Running simulation..."):
