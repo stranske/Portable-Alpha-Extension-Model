@@ -977,7 +977,10 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(
     assert _extract_titled_slide_rows(prs, "Metric Changes") is None
 
 
-@pytest.mark.parametrize("corrupt_kind", ["truncated-zip", "corrupt-xml", "corrupt-deflate"])
+@pytest.mark.parametrize(
+    "corrupt_kind",
+    ["truncated-zip", "corrupt-xml", "corrupt-deflate", "missing-summary-sheet"],
+)
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores_decoy(
     monkeypatch, tmp_path, capsys, mode, corrupt_kind
@@ -1029,6 +1032,11 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
                 else:
                     zout.writestr(item, zin.read(item.filename))
         seed_workbook.unlink()
+    elif corrupt_kind == "missing-summary-sheet":
+        # Valid workbook missing the Summary sheet causes pandas to raise ValueError.
+        pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+            prior_workbook, sheet_name="Other", index=False
+        )
     else:
         # Valid zip container with a corrupted deflate stream causes zlib.error.
         seed_workbook = prior_dir / "seed.xlsx"
@@ -1239,3 +1247,75 @@ def test_cli_prev_manifest_unreadable_binary_manifest_degrades_gracefully(monkey
     assert captured["prev_manifest"] is None
     assert isinstance(captured["prev_summary_df"], pd.DataFrame)
     assert captured["prev_summary_df"].empty
+
+
+def test_cli_relative_prev_manifest_path_prefers_manifest_artifact_over_decoy(
+    monkeypatch, tmp_path
+):
+    prior_cwd = tmp_path / "prior_workspace"
+    prior_dir = prior_cwd / "runs" / "prior"
+    prior_dir.mkdir(parents=True)
+    other_cwd = tmp_path / "other_workspace"
+    other_cwd.mkdir()
+
+    expected_prior = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "terminal_AnnReturn": [0.05],
+            "monthly_AnnVol": [0.12],
+            "terminal_ShortfallProb": [0.10],
+            "monthly_TE": [0.02],
+        }
+    )
+    expected_prior.to_excel(prior_dir / "Outputs.xlsx", sheet_name="Summary", index=False)
+    prior_manifest = {
+        "artifact_paths": {"output": "Outputs.xlsx"},
+        "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+        "config": {"N_SIMULATIONS": 1, "mu_H_annual": 0.04},
+    }
+    (prior_dir / "manifest.json").write_text(json.dumps(prior_manifest))
+
+    # Plant a decoy at the original relative cli_args.output path inside other_cwd.
+    decoy_path = other_cwd / "runs" / "prior" / "Outputs.xlsx"
+    decoy_path.parent.mkdir(parents=True)
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.99]}).to_excel(
+        decoy_path, sheet_name="Summary", index=False
+    )
+
+    cfg_path = tmp_path / "cfg_rel_prev.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "returns",
+                "mu_H_annual": 0.06,
+            }
+        )
+    )
+
+    captured: dict[str, object] = {}
+    _stub_sweep_packet_cli(monkeypatch, tmp_path, captured)
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    monkeypatch.chdir(other_cwd)
+
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(other_cwd / "sweep.xlsx"),
+            "--prev-manifest",
+            "../prior_workspace/runs/prior/manifest.json",
+            "--packet",
+        ]
+    )
+
+    assert captured["prev_manifest"] == prior_manifest
+    assert isinstance(captured["prev_summary_df"], pd.DataFrame)
+    pd.testing.assert_frame_equal(captured["prev_summary_df"], expected_prior)

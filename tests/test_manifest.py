@@ -382,6 +382,23 @@ def test_manifest_output_resolution_missing_workbook_and_decoy(monkeypatch, tmp_
     with pytest.raises(zlib.error):
         load_manifest_summary(manifest_data, manifest_path=manifest_path)
 
+    # Valid workbook missing the Summary sheet raises ValueError instead of falling back to decoy.
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+        corrupt_workbook, sheet_name="Other", index=False
+    )
+    with pytest.raises(ValueError, match="Summary"):
+        load_manifest_summary(manifest_data, manifest_path=manifest_path)
+
+    # Relative manifest_path also resolves artifact_paths.output beside the manifest, not CWD decoy.
+    expected_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]})
+    expected_summary.to_excel(corrupt_workbook, sheet_name="Summary", index=False)
+    rel_manifest_path = Path("../prior_workspace/runs/prior/manifest.json")
+    rel_loaded, rel_resolved = load_manifest_summary(manifest_data, manifest_path=rel_manifest_path)
+    assert rel_resolved is not None
+    assert rel_resolved.resolve() == corrupt_workbook.resolve()
+    assert isinstance(rel_loaded, pd.DataFrame)
+    pd.testing.assert_frame_equal(rel_loaded, expected_summary)
+
     padded_manifest = {"artifact_paths": {"output": "  Outputs.xlsx  "}}
     assert (
         resolve_manifest_output_path(padded_manifest, manifest_path=manifest_path)

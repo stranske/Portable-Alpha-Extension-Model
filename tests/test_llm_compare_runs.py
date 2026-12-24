@@ -1473,6 +1473,32 @@ def test_prior_summary_missing_and_unreadable_workbooks(monkeypatch, tmp_path):
     assert packet_prev_manifest == corrupt_manifest
     assert packet_prev_summary is None
 
+    # 3. Valid workbook missing the Summary sheet propagates ValueError and surfaces in Results.
+    missing_sheet_output = prior_dir / "NoSummary.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+        missing_sheet_output, sheet_name="Other", index=False
+    )
+    missing_sheet_manifest_path = prior_dir / "no_summary_manifest.json"
+    missing_sheet_manifest = {
+        "artifact_paths": {"output": "NoSummary.xlsx"},
+        "cli_args": {"output": "runs/prior/Missing.xlsx"},
+    }
+    missing_sheet_manifest_path.write_text(json.dumps(missing_sheet_manifest))
+
+    with pytest.raises(ValueError, match="Summary"):
+        load_prior_summary(missing_sheet_manifest, manifest_path=missing_sheet_manifest_path)
+
+    no_summary_avail = check_availability({"previous_run": str(missing_sheet_manifest_path)})
+    assert no_summary_avail.available is False
+    assert no_summary_avail.message is not None
+    assert "unreadable prior output workbook" in no_summary_avail.message
+
+    no_summary_packet_manifest, no_summary_packet_df = load_packet_prior_inputs(
+        {"previous_run": str(missing_sheet_manifest_path)}
+    )
+    assert no_summary_packet_manifest == missing_sheet_manifest
+    assert no_summary_packet_df is None
+
 
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_results_and_cli_read_same_prior_summary_for_one_manifest(monkeypatch, tmp_path, mode):
