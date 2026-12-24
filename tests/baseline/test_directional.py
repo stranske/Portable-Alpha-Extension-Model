@@ -75,16 +75,17 @@ def test_directional(scen, baseline_summary, record_property):
 
 
 @pytest.mark.parametrize(
-    ("scenario_id", "untouched_mean", "unchanged_agents"),
+    ("scenario_id", "touched_mean", "untouched_mean", "unchanged_agents"),
     (
-        ("external_return_up", "mu_E", ("ActiveExt", "InternalPA")),
-        ("activeext_return_up", "mu_M", ("ExternalPA", "InternalPA")),
+        ("external_return_up", "mu_M", "mu_E", ("ActiveExt", "InternalPA")),
+        ("activeext_return_up", "mu_E", "mu_M", ("ExternalPA", "InternalPA")),
     ),
 )
 def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     catalog,
     baseline_summary,
     scenario_id,
+    touched_mean,
     untouched_mean,
     unchanged_agents,
     record_property,
@@ -93,6 +94,7 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
     patch = _variant_patch(scen)
     touched = set((scen.get("vary_mult") or {}).keys()) | set((scen.get("vary_set") or {}).keys())
+    assert touched == {touched_mean}
     assert untouched_mean not in touched
     assert untouched_mean not in patch
     control_untouched = adapter.base_field(untouched_mean)
