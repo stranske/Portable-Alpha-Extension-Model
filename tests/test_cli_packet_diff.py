@@ -981,7 +981,13 @@ def test_cli_prev_manifest_missing_artifact_never_falls_back_to_decoy(
 
 @pytest.mark.parametrize(
     "corrupt_kind",
-    ["truncated-zip", "corrupt-xml", "corrupt-deflate", "missing-summary-sheet"],
+    [
+        "truncated-zip",
+        "corrupt-xml",
+        "missing-sheet-name",
+        "corrupt-deflate",
+        "missing-summary-sheet",
+    ],
 )
 @pytest.mark.parametrize("mode", ["single", "sweep"])
 def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores_decoy(
@@ -1018,21 +1024,25 @@ def test_cli_prev_manifest_unreadable_workbook_preserves_config_diff_and_ignores
     if corrupt_kind == "truncated-zip":
         # Truncated zip header causes openpyxl/pandas to raise zipfile.BadZipFile.
         prior_workbook.write_bytes(b"PK\x03\x04corruptzip")
-    elif corrupt_kind == "corrupt-xml":
-        # Valid zip container with malformed xl/workbook.xml causes XMLSyntaxError / ParseError.
+    elif corrupt_kind in {"corrupt-xml", "missing-sheet-name"}:
         seed_workbook = prior_dir / "seed.xlsx"
         pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
-            seed_workbook, sheet_name="Summary", index=False
+            seed_workbook, sheet_name="Summary", index=False, engine="openpyxl"
         )
         with (
             zipfile.ZipFile(seed_workbook, "r") as zin,
             zipfile.ZipFile(prior_workbook, "w") as zout,
         ):
             for item in zin.infolist():
+                data = zin.read(item)
                 if item.filename == "xl/workbook.xml":
-                    zout.writestr(item, "<broken-xml")
-                else:
-                    zout.writestr(item, zin.read(item.filename))
+                    if corrupt_kind == "missing-sheet-name":
+                        # openpyxl raises TypeError for a sheet without a name.
+                        assert b'name="Summary"' in data
+                        data = data.replace(b'name="Summary"', b"", 1)
+                    else:
+                        data = b"<broken-xml"
+                zout.writestr(item, data)
         seed_workbook.unlink()
     elif corrupt_kind == "missing-summary-sheet":
         # Valid workbook missing the Summary sheet causes pandas to raise ValueError.

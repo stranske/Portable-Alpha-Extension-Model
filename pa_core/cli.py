@@ -1055,6 +1055,7 @@ def _main(
             OSError,
             PermissionError,
             SyntaxError,
+            TypeError,
             ValueError,
             zipfile.BadZipFile,
             zlib.error,
