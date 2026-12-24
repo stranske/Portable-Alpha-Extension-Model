@@ -126,6 +126,83 @@ def test_sweep_packet_passes_prev_diff(monkeypatch, tmp_path, read_error):
     assert captured["prev_manifest"] == prev_manifest
 
 
+def test_sweep_packet_summary_includes_swept_parameters(monkeypatch, tmp_path):
+    config_path = tmp_path / "cfg.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "returns",
+            }
+        )
+    )
+
+    def _stub_run_parameter_sweep(*_args, **_kwargs):
+        summary = pd.DataFrame(
+            {
+                "Agent": ["Base"],
+                "terminal_AnnReturn": [0.06],
+                "monthly_AnnVol": [0.11],
+                "terminal_ShortfallProb": [0.08],
+            }
+        )
+        return [
+            {"summary": summary, "combination_id": 1, "parameters": {"mu_H": 0.01}},
+            {"summary": summary, "combination_id": 2, "parameters": {"mu_H": 0.02}},
+        ]
+
+    captured: dict[str, object] = {}
+
+    def _stub_export_sweep_results(_results, filename="Sweep.xlsx", **_kwargs):
+        Path(filename).write_text("stub")
+
+    def _stub_create_export_packet(**kwargs):
+        captured.update(kwargs)
+        return (str(tmp_path / "out.pptx"), str(tmp_path / "out.xlsx"))
+
+    viz_stub = types.ModuleType("pa_core.viz")
+    viz_stub.risk_return = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.sharpe_ladder = types.SimpleNamespace(make=lambda _df: object())
+    viz_stub.theme = types.SimpleNamespace(DEFAULT_SHORTFALL_PROB=0.1)
+    viz_utils_stub = types.ModuleType("pa_core.viz.utils")
+    viz_utils_stub.safe_to_numpy = lambda x: x
+    monkeypatch.setitem(sys.modules, "pa_core.viz", viz_stub)
+    monkeypatch.setitem(sys.modules, "pa_core.viz.utils", viz_utils_stub)
+    monkeypatch.setattr("pa_core.sweep.run_parameter_sweep", _stub_run_parameter_sweep)
+    monkeypatch.setattr(
+        "pa_core.reporting.sweep_excel.export_sweep_results",
+        _stub_export_sweep_results,
+    )
+    monkeypatch.setattr(
+        "pa_core.reporting.export_packet.create_export_packet",
+        _stub_create_export_packet,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_csv = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    out_file = tmp_path / "sweep.xlsx"
+
+    main(
+        [
+            "--config",
+            str(config_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(out_file),
+            "--packet",
+        ]
+    )
+
+    summary_df = captured["summary_df"]
+    assert isinstance(summary_df, pd.DataFrame)
+    assert "mu_H" in summary_df.columns
+    assert set(summary_df["mu_H"].tolist()) == {0.01, 0.02}
+    assert "Combination" in summary_df.columns
+
+
 def test_packet_includes_stress_delta(monkeypatch, tmp_path):
     config_path = tmp_path / "cfg.yaml"
     config_path.write_text(

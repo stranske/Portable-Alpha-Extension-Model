@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pa_core.reporting.sweep_excel import export_sweep_results
+from pa_core.reporting.sweep_excel import consolidate_sweep_summary, export_sweep_results
 from pa_core.sim.metrics import summary_table
 from tests.cvar_diagnostics import CVAR_DIAGNOSTIC_COLUMNS
 
@@ -136,6 +136,67 @@ def test_export_sweep_results_includes_parameter_columns_in_summary(
     }
     documented = json.loads(meta["sweep_parameter_keys"])
     assert param_key in documented
+
+
+def test_consolidate_sweep_summary_includes_parameter_columns() -> None:
+    results = [
+        {
+            "combination_id": 1,
+            "parameters": {"mu_H": 0.01},
+            "summary": pd.DataFrame(
+                {"Agent": ["Base"], "terminal_AnnReturn": [0.05], "monthly_AnnVol": [0.1]}
+            ),
+        },
+        {
+            "combination_id": 2,
+            "parameters": {"mu_H": 0.02},
+            "summary": pd.DataFrame(
+                {"Agent": ["Base"], "terminal_AnnReturn": [0.06], "monthly_AnnVol": [0.11]}
+            ),
+        },
+    ]
+    combined = consolidate_sweep_summary(results)
+    assert "mu_H" in combined.columns
+    assert "Combination" in combined.columns
+    assert set(combined["mu_H"].tolist()) == {0.01, 0.02}
+
+
+def test_create_export_packet_summary_includes_swept_parameters(tmp_path: Path) -> None:
+    from pa_core.reporting.export_packet import create_export_packet
+
+    summary = pd.DataFrame(
+        {
+            "Agent": ["Base", "Base"],
+            "terminal_AnnReturn": [0.05, 0.06],
+            "monthly_AnnVol": [0.1, 0.11],
+            "mu_H": [0.01, 0.02],
+            "Combination": ["Run1", "Run2"],
+        }
+    )
+
+    class _Fig:
+        def to_image(self, format: str = "png", engine: str = "kaleido") -> bytes:
+            return ONE_PX_PNG
+
+    pptx_path, excel_path = create_export_packet(
+        figs=[_Fig()],
+        summary_df=summary,
+        raw_returns_dict={"Summary": summary},
+        inputs_dict={},
+        base_filename=tmp_path / "sweep_packet",
+    )
+
+    wb = openpyxl.load_workbook(excel_path)
+    header = [cell.value for cell in next(wb["Summary"].iter_rows(max_row=1))]
+    assert "mu_H" in header
+
+    presentation = pptx.Presentation(pptx_path)
+    summary_slide = presentation.slides[2]
+    table = next(shape.table for shape in summary_slide.shapes if shape.has_table)
+    slide_header = [table.cell(0, col).text for col in range(len(summary.columns))]
+    assert "mu_H" in slide_header
+    assert Path(pptx_path).exists()
+    assert Path(excel_path).exists()
 
 
 def test_export_sweep_results_writes_summary_when_empty(tmp_path: Path) -> None:
