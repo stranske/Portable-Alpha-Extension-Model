@@ -103,7 +103,7 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
         )
 
 
-@pytest.mark.parametrize("scenario_id", ("external_return_up",))
+@pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
 def test_enforced_mean_return_scenario_fails_if_direction_reversed(baseline_summary, scenario_id):
     """Guardrail: reversing expected direction must surface the named directional failure."""
     scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
