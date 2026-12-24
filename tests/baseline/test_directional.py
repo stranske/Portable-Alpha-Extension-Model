@@ -74,6 +74,27 @@ def test_directional(scen, baseline_summary, record_property):
         pytest.skip("[report-only / finding] " + msg)
 
 
+@pytest.mark.parametrize(
+    ("scenario_id", "untouched_mean"),
+    (
+        ("external_return_up", "mu_E"),
+        ("activeext_return_up", "mu_M"),
+    ),
+)
+def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
+    catalog, scenario_id, untouched_mean
+):
+    """Each enforced mean-return scenario varies one input; the other sleeve mean stays at base."""
+    scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
+    patch = _variant_patch(scen)
+    touched = set((scen.get("vary_mult") or {}).keys()) | set((scen.get("vary_set") or {}).keys())
+    assert untouched_mean not in touched
+    assert untouched_mean not in patch
+    assert adapter.base_field(untouched_mean) == float(
+        getattr(adapter._base_config(), untouched_mean)
+    )
+
+
 def test_internal_financing_contribution_reaches_internal_pa(baseline_summary):
     """Real funded consumer must respond even though a config read alone could pass."""
     field = "internal_pa_financing_mean_month"
