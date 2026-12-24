@@ -124,10 +124,13 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
         f"when {next(iter(touched))} changes (control={target_control:.8g}, "
         f"variant={target_variant:.8g})"
     )
+    touched_value = float(patch[touched_mean])
+    assert touched_value != control_untouched
     record_property(
         "seeded_mean_isolation",
         (
             f"{scenario_id} seed={adapter.SEED} touched={sorted(touched)!r} "
+            f"{touched_mean}={touched_value:.8g} {untouched_mean}={control_untouched:.8g} "
             f"{target_agent}.terminal_AnnReturn {target_control:.8g}->{target_variant:.8g}"
         ),
     )
