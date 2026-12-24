@@ -527,6 +527,103 @@ def test_compare_runs_withholds_missing_or_ambiguous_selection(
     assert fleet_events[0].prompt_hash is None
 
 
+def _lone_prior_run2_summary() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "Combination": ["Run2"],
+            "monthly_TE": [0.01],
+            "monthly_CVaR": [-0.02],
+        }
+    )
+
+
+@pytest.mark.parametrize("blank_prior", [" ", ""])
+def test_compare_runs_blank_prior_combination_withholds_like_omitted(
+    monkeypatch, blank_prior: str
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    current_df = _two_combination_sweep_summary(reverse=False)
+    prior_df = _lone_prior_run2_summary()
+    kwargs = {
+        "current_summary": current_df,
+        "current_manifest": {"seed": 42},
+        "prior_summary": prior_df,
+        "prior_manifest": {"seed": 42},
+        "combination": "Run1",
+        "questions": "What changed?",
+    }
+    omitted_text, _, omitted_payload = compare_runs_module.compare_runs(
+        **kwargs,
+        prior_combination=None,
+    )
+    assert recorded_prompts == []
+    blank_text, _, blank_payload = compare_runs_module.compare_runs(
+        **kwargs,
+        prior_combination=blank_prior,
+    )
+    assert recorded_prompts == []
+
+    for text, payload in ((omitted_text, omitted_payload), (blank_text, blank_payload)):
+        assert text.startswith("Comparison withheld:")
+        assert "delta=" not in text
+        assert payload.status == "withheld"
+        assert payload.error_category == "missing_prior_combination"
+        assert payload.metric_catalog_a == {}
+        assert payload.metric_catalog_b == {}
+        assert payload.prompt == ""
+
+    assert len(fleet_events) == 2
+    for event in fleet_events:
+        assert event.metric_delta is None
+        assert event.validation_status == "withheld"
+        assert event.prompt_hash is None
+
+
+def test_compare_runs_withheld_guidance_suggests_only_uniquely_resolvable_shared_labels(
+    monkeypatch,
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda *a, **k: None)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda *a, **k: "SHOULD NOT RUN",
+    )
+
+    current_df = pd.DataFrame(
+        [
+            {"Agent": "Total", "Combination": "Run1", "monthly_TE": 0.01, "monthly_CVaR": -0.02},
+            {"Agent": "Total", "Combination": "Run1", "monthly_TE": 0.02, "monthly_CVaR": -0.03},
+            {"Agent": "Total", "Combination": "Run0", "monthly_TE": 0.03, "monthly_CVaR": -0.04},
+        ]
+    )
+    prior_df = _two_combination_sweep_summary(reverse=False)
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        questions="What changed?",
+    )
+
+    assert payload.status == "withheld"
+    assert "Run0" in text
+    assert "Run1" not in text.split("Guidance:")[-1]
+
+
 def test_compare_runs_returns_text_trace_and_payload(monkeypatch, tmp_path):
     current_summary = pd.DataFrame(
         {"Agent": ["Base", "Total"], "monthly_TE": [0.05, 0.03], "monthly_CVaR": [-0.08, -0.05]}

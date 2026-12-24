@@ -335,6 +335,47 @@ def build_metric_catalog(
     )
 
 
+def _omitted_combination_request(combination: str | int | None) -> str | int | None:
+    """Treat whitespace-only combination requests as omitted.
+
+    Integer sweep labels and explicit non-blank overrides are preserved.
+    """
+
+    if combination is None or isinstance(combination, bool):
+        return None
+    if isinstance(combination, int):
+        return combination
+    if isinstance(combination, float) and combination.is_integer():
+        return int(combination)
+    text = str(combination).strip()
+    return text if text else None
+
+
+def resolve_comparison_combination_requests(
+    current_summary: pd.DataFrame,
+    *,
+    combination: str | int | None = None,
+    prior_combination: str | int | None = None,
+) -> tuple[str | int | None, str | int | None]:
+    """Resolve effective combination requests for compare execution and cache identity."""
+
+    requested_combination = _omitted_combination_request(combination)
+    current_selection = select_portfolio_total(
+        current_summary, _COMPARE_METRIC_COLUMNS, combination=requested_combination
+    )
+    requested_prior_override = _omitted_combination_request(prior_combination)
+    requested_prior_combination = (
+        requested_prior_override
+        if requested_prior_override is not None
+        else (
+            requested_combination
+            if requested_combination is not None
+            else (current_selection.combination if current_selection.is_resolved else None)
+        )
+    )
+    return requested_combination, requested_prior_combination
+
+
 def _describe_selection_issue(
     side: str,
     selection: PortfolioTotalSelection,
@@ -362,29 +403,56 @@ def _describe_selection_issue(
 def _build_withheld_comparison_text(
     *,
     reasons: list[str],
-    current_available: tuple[str, ...],
-    prior_available: tuple[str, ...],
+    current_summary: pd.DataFrame,
+    prior_summary: pd.DataFrame,
+    current_selection: PortfolioTotalSelection,
+    prior_selection: PortfolioTotalSelection,
 ) -> str:
-    shared = [combo for combo in current_available if combo in set(prior_available)]
+    candidate_labels = sorted(
+        set(current_selection.available_combinations) & set(prior_selection.available_combinations)
+    )
+    shared: list[str] = []
+    for combo in candidate_labels:
+        current_pick = select_portfolio_total(
+            current_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+        )
+        prior_pick = select_portfolio_total(
+            prior_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+        )
+        if current_pick.is_resolved and prior_pick.is_resolved:
+            shared.append(combo)
+    duplicate_total_sides: list[str] = []
+    if current_selection.status == "ambiguous" and not current_selection.available_combinations:
+        duplicate_total_sides.append("current")
+    if prior_selection.status == "ambiguous" and not prior_selection.available_combinations:
+        duplicate_total_sides.append("prior")
+    duplicate_note = ""
+    if duplicate_total_sides:
+        duplicate_note = (
+            " Duplicate Total rows without distinct combination labels on "
+            f"{' and '.join(duplicate_total_sides)} prevent a matching sweep-point comparison."
+        )
     if shared:
         guidance = (
             f"Guidance: Choose a shared combination ({', '.join(shared)}) in Results or pass "
             "`combination=<label>` to compare matching sweep points."
         )
-    elif current_available or prior_available:
+    elif current_selection.available_combinations or prior_selection.available_combinations:
         parts: list[str] = []
-        if current_available:
-            parts.append(f"current: {', '.join(current_available)}")
-        if prior_available:
-            parts.append(f"prior: {', '.join(prior_available)}")
+        if current_selection.available_combinations:
+            parts.append(f"current: {', '.join(current_selection.available_combinations)}")
+        if prior_selection.available_combinations:
+            parts.append(f"prior: {', '.join(prior_selection.available_combinations)}")
         guidance = (
             "Guidance: Choose a matching sweep combination or pass explicit `combination` / "
             f"`prior_combination` values ({'; '.join(parts)})."
+            f"{duplicate_note}"
         )
     else:
         guidance = (
             "Guidance: Ensure both Summary sheets identify each sweep combination (e.g. via "
             "the `Combination` column) and select one combination before comparing."
+            f"{duplicate_note}"
         )
     reason_block = "\n".join(f"- {reason}" for reason in reasons)
     return (
@@ -526,24 +594,20 @@ def compare_runs(
     )
     resolved_model = provider_config.model_name if provider_config is not None else model_name
 
-    current_selection = select_portfolio_total(
-        current_summary, _COMPARE_METRIC_COLUMNS, combination=combination
+    requested_combination, requested_prior_combination = resolve_comparison_combination_requests(
+        current_summary,
+        combination=combination,
+        prior_combination=prior_combination,
     )
-    requested_prior_combination: str | int | None = (
-        prior_combination
-        if prior_combination is not None
-        else (
-            combination
-            if combination is not None
-            else (current_selection.combination if current_selection.is_resolved else None)
-        )
+    current_selection = select_portfolio_total(
+        current_summary, _COMPARE_METRIC_COLUMNS, combination=requested_combination
     )
     prior_selection = select_portfolio_total(
         prior_summary, _COMPARE_METRIC_COLUMNS, combination=requested_prior_combination
     )
 
     current_withheld = current_selection.status in {"ambiguous", "missing_combination"} or (
-        combination is not None and not current_selection.is_resolved
+        requested_combination is not None and not current_selection.is_resolved
     )
     prior_withheld = prior_selection.status in {"ambiguous", "missing_combination"} or (
         requested_prior_combination is not None and not prior_selection.is_resolved
@@ -552,7 +616,9 @@ def compare_runs(
     if current_withheld or prior_withheld:
         reasons: list[str] = []
         if current_withheld:
-            reasons.append(_describe_selection_issue("current", current_selection, combination))
+            reasons.append(
+                _describe_selection_issue("current", current_selection, requested_combination)
+            )
         if prior_withheld:
             reasons.append(
                 _describe_selection_issue("prior", prior_selection, requested_prior_combination)
@@ -572,13 +638,19 @@ def compare_runs(
         withheld_reason = "; ".join(reasons)
         text = _build_withheld_comparison_text(
             reasons=reasons,
-            current_available=current_selection.available_combinations,
-            prior_available=prior_selection.available_combinations,
+            current_summary=current_summary,
+            prior_summary=prior_summary,
+            current_selection=current_selection,
+            prior_selection=prior_selection,
         )
         resolved_current_combo = (
             current_selection.combination
             if current_selection.is_resolved
-            else (str(combination).strip() or None if combination is not None else None)
+            else (
+                str(requested_combination).strip() or None
+                if requested_combination is not None
+                else None
+            )
         )
         resolved_prior_combo = (
             prior_selection.combination
@@ -789,4 +861,5 @@ __all__ = [
     "format_config_diff",
     "load_prior_manifest",
     "load_prior_summary",
+    "resolve_comparison_combination_requests",
 ]
