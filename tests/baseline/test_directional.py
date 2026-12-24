@@ -64,6 +64,10 @@ def test_directional(scen, baseline_summary, record_property):
     record_property("directional", msg)
     if scen["id"] == "active_share_up_raise_te":
         assert variant > control, "Active share must strictly increase tracking error -- " + msg
+    if scen["id"] == "external_return_up":
+        assert variant > control, "mu_M must strictly raise ExternalPA return -- " + msg
+    if scen["id"] == "activeext_return_up":
+        assert variant > control, "mu_E must strictly raise ActiveExt return -- " + msg
     if scen.get("enforce"):
         assert holds, "Economically wrong direction -- " + msg
     elif not holds:
