@@ -108,6 +108,13 @@ def _record_active_share(read_keys, derived_reads):
         yield
 
 
+def validated_config(patch: Mapping[str, Any] | None = None):
+    base = _base_config()
+    data = base.model_dump()
+    data.update({**BASE_PATCH, **(patch or {})})
+    return type(base).model_validate(data)
+
+
 def run(
     patch: Mapping[str, Any] | None = None,
     *,
@@ -117,9 +124,7 @@ def run(
     """Run the simulation with an input patch; return the summary indexed by Agent."""
     from pa_core.facade import RunOptions, run_single
 
-    data = _base_config().model_dump()
-    data.update({**BASE_PATCH, **(patch or {})})
-    cfg = _base_config().__class__.model_validate(data)
+    cfg = validated_config(patch)
     observed_cfg = ReadRecordingConfig(cfg, read_keys) if read_keys is not None else cfg
     if read_keys is not None or derived_reads is not None:
         with _record_active_share(read_keys, derived_reads):

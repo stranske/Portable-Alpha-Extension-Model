@@ -65,16 +65,20 @@ def test_directional(scen, baseline_summary, record_property):
         reads: set[str] = set()
         variant_summary = adapter.run(patch, read_keys=reads)
         priority = _PRIORITY_READ_BY_SCENARIO[scen["id"]]
-        assert (
-            priority in reads
-        ), f"{scen['id']}: expected computational read of {priority!r}, got {sorted(reads)!r}"
+        assert priority in reads, (
+            f"{scen['id']}: expected computational read of {priority!r}, got {sorted(reads)!r}"
+        )
         record_property("computational_read", f"{scen['id']}: read {priority!r}")
     else:
         variant_summary = adapter.run(patch)
     variant = adapter.metric(variant_summary, scen["agent"], metric_col)
+    _assert_direction(scen, variant, control, record_property)
+
+
+def _assert_direction(scen, variant, control, record_property):
     holds = evaluate_direction(scen["direction"], variant, control)
     msg = (
-        f"{scen['id']}: {scen['agent']}.{metric_col} "
+        f"{scen['id']}: {scen['agent']}.{scen['metric']} "
         f"control={control:.6g} variant={variant:.6g} {scen['direction']} -> {holds}"
     )
     record_property("directional", msg)
@@ -113,8 +117,10 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     assert touched == {touched_mean}
     assert untouched_mean not in touched
     assert untouched_mean not in patch
-    control_untouched = adapter.base_field(untouched_mean)
-    assert control_untouched == float(getattr(adapter._base_config(), untouched_mean))
+    control_config = adapter.validated_config()
+    variant_config = adapter.validated_config(patch)
+    control_untouched = getattr(control_config, untouched_mean)
+    assert getattr(variant_config, untouched_mean) == control_untouched
     variant = adapter.run(patch)
     target_agent = scen["agent"]
     target_control = adapter.metric(baseline_summary, target_agent, "terminal_AnnReturn")
@@ -124,8 +130,8 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
         f"when {next(iter(touched))} changes (control={target_control:.8g}, "
         f"variant={target_variant:.8g})"
     )
-    touched_value = float(patch[touched_mean])
-    assert touched_value != control_untouched
+    touched_value = getattr(variant_config, touched_mean)
+    assert touched_value != getattr(control_config, touched_mean)
     record_property(
         "seeded_mean_isolation",
         (
@@ -149,45 +155,15 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
 
 
 @pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
-def test_reversed_catalog_direction_surfaces_directional_failure(baseline_summary, scenario_id):
-    """Disposable-checkout guard: wrong catalog direction fails with the named assertion."""
+def test_reversed_catalog_direction_surfaces_directional_failure(
+    baseline_summary, scenario_id, record_property
+):
     scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
+    control = adapter.metric(baseline_summary, scen["agent"], scen["metric"])
+    variant = adapter.metric(adapter.run(_variant_patch(scen)), scen["agent"], scen["metric"])
     reversed_scen = {**scen, "direction": "decrease"}
-    metric_col = reversed_scen["metric"]
-    control = adapter.metric(baseline_summary, reversed_scen["agent"], metric_col)
-    variant = adapter.metric(
-        adapter.run(_variant_patch(reversed_scen)), reversed_scen["agent"], metric_col
-    )
-    holds = evaluate_direction(reversed_scen["direction"], variant, control)
-    msg = (
-        f"{reversed_scen['id']}: {reversed_scen['agent']}.{metric_col} "
-        f"control={control:.6g} variant={variant:.6g} {reversed_scen['direction']} -> {holds}"
-    )
     with pytest.raises(AssertionError, match="Economically wrong direction"):
-        if reversed_scen["id"] == "external_return_up":
-            assert variant > control, "mu_M must strictly raise ExternalPA return -- " + msg
-        if reversed_scen["id"] == "activeext_return_up":
-            assert variant > control, "mu_E must strictly raise ActiveExt return -- " + msg
-        if reversed_scen.get("enforce"):
-            assert holds, "Economically wrong direction -- " + msg
-
-
-@pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
-def test_enforced_mean_return_scenario_fails_if_direction_reversed(baseline_summary, scenario_id):
-    """Guardrail: reversing expected direction must surface the named directional failure."""
-    scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
-    metric_col = scen["metric"]
-    control = adapter.metric(baseline_summary, scen["agent"], metric_col)
-    variant = adapter.metric(adapter.run(_variant_patch(scen)), scen["agent"], metric_col)
-    msg = (
-        f"{scen['id']}: {scen['agent']}.{metric_col} "
-        f"control={control:.6g} variant={variant:.6g} decrease -> "
-        f"{evaluate_direction('decrease', variant, control)}"
-    )
-    with pytest.raises(AssertionError, match="Economically wrong direction"):
-        assert evaluate_direction("decrease", variant, control), (
-            "Economically wrong direction -- " + msg
-        )
+        _assert_direction(reversed_scen, variant, control, record_property)
 
 
 def test_internal_financing_contribution_reaches_internal_pa(baseline_summary):
