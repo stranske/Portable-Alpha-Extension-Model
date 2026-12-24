@@ -784,7 +784,6 @@ def main() -> None:
 
             prev_manifest_data = chosen_prior.manifest
             prev_summary_df = chosen_prior.summary
-            prev_manifest_path = chosen_prior.manifest_path
 
             stress_delta_df = None
             try:

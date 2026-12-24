@@ -459,8 +459,10 @@ def test_explain_panel_updates_cache_and_exports_when_combination_changes(monkey
         core_explain,
         "create_llm",
         lambda _cfg: types.SimpleNamespace(
-            invoke=lambda prompt: prompts.append(prompt)
-            or types.SimpleNamespace(content=f"Narrative #{len(prompts)}")
+            invoke=lambda prompt: (
+                prompts.append(prompt)
+                or types.SimpleNamespace(content=f"Narrative #{len(prompts)}")
+            )
         ),
     )
     monkeypatch.setattr(core_explain, "_is_tracing_enabled", lambda enabled: False)
