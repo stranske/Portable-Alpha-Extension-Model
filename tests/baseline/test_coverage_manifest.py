@@ -71,7 +71,7 @@ def test_priority_inputs_are_exercised():
     assert not manifest.unknown_catalog_keys
 
 
-def test_enforced_scenarios_have_computational_reads():
+def test_enforced_priority_scenarios_have_computational_reads():
     catalog = load_catalog(CATALOG_PATH)
     _require_reads(_manifest(), _enforced_inputs(catalog))
 

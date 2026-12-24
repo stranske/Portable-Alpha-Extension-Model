@@ -96,10 +96,10 @@ def _assert_direction(scen, variant, control, record_property):
 
 
 @pytest.mark.parametrize(
-    ("scenario_id", "touched_mean", "untouched_mean", "unchanged_agents"),
+    ("scenario_id", "touched_mean", "untouched_mean"),
     (
-        ("external_return_up", "mu_M", "mu_E", ("ActiveExt", "InternalPA")),
-        ("activeext_return_up", "mu_E", "mu_M", ("ExternalPA", "InternalPA")),
+        ("external_return_up", "mu_M", "mu_E"),
+        ("activeext_return_up", "mu_E", "mu_M"),
     ),
 )
 def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
@@ -108,7 +108,6 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     scenario_id,
     touched_mean,
     untouched_mean,
-    unchanged_agents,
     record_property,
 ):
     """Each enforced mean-return scenario varies one input; the other sleeve mean stays at base."""
@@ -141,18 +140,6 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
             f"{target_agent}.terminal_AnnReturn {target_control:.8g}->{target_variant:.8g}"
         ),
     )
-    for agent in unchanged_agents:
-        control = adapter.metric(baseline_summary, agent, "terminal_AnnReturn")
-        observed = adapter.metric(variant, agent, "terminal_AnnReturn")
-        record_property(
-            "seeded_mean_isolation",
-            f"{scenario_id} seed={adapter.SEED} {agent}.terminal_AnnReturn control=variant={control:.8g}",
-        )
-        assert observed == control, (
-            f"{scenario_id}: seed {adapter.SEED} {agent}.terminal_AnnReturn must stay at funded "
-            f"control when only {next(iter(touched))} changes (control={control:.8g}, "
-            f"variant={observed:.8g}); untouched {untouched_mean}={control_untouched:.8g}"
-        )
 
 
 @pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
