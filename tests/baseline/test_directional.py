@@ -104,6 +104,30 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
 
 
 @pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
+def test_reversed_catalog_direction_surfaces_directional_failure(baseline_summary, scenario_id):
+    """Disposable-checkout guard: wrong catalog direction fails with the named assertion."""
+    scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
+    reversed_scen = {**scen, "direction": "decrease"}
+    metric_col = reversed_scen["metric"]
+    control = adapter.metric(baseline_summary, reversed_scen["agent"], metric_col)
+    variant = adapter.metric(
+        adapter.run(_variant_patch(reversed_scen)), reversed_scen["agent"], metric_col
+    )
+    holds = evaluate_direction(reversed_scen["direction"], variant, control)
+    msg = (
+        f"{reversed_scen['id']}: {reversed_scen['agent']}.{metric_col} "
+        f"control={control:.6g} variant={variant:.6g} {reversed_scen['direction']} -> {holds}"
+    )
+    with pytest.raises(AssertionError, match="Economically wrong direction"):
+        if reversed_scen["id"] == "external_return_up":
+            assert variant > control, "mu_M must strictly raise ExternalPA return -- " + msg
+        if reversed_scen["id"] == "activeext_return_up":
+            assert variant > control, "mu_E must strictly raise ActiveExt return -- " + msg
+        if reversed_scen.get("enforce"):
+            assert holds, "Economically wrong direction -- " + msg
+
+
+@pytest.mark.parametrize("scenario_id", ("external_return_up", "activeext_return_up"))
 def test_enforced_mean_return_scenario_fails_if_direction_reversed(baseline_summary, scenario_id):
     """Guardrail: reversing expected direction must surface the named directional failure."""
     scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
