@@ -75,14 +75,14 @@ def test_directional(scen, baseline_summary, record_property):
 
 
 @pytest.mark.parametrize(
-    ("scenario_id", "untouched_mean"),
+    ("scenario_id", "untouched_mean", "unchanged_agents"),
     (
-        ("external_return_up", "mu_E"),
-        ("activeext_return_up", "mu_M"),
+        ("external_return_up", "mu_E", ("ActiveExt", "InternalPA")),
+        ("activeext_return_up", "mu_M", ("ExternalPA", "InternalPA")),
     ),
 )
 def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
-    catalog, scenario_id, untouched_mean
+    catalog, baseline_summary, scenario_id, untouched_mean, unchanged_agents
 ):
     """Each enforced mean-return scenario varies one input; the other sleeve mean stays at base."""
     scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
@@ -93,6 +93,14 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
     assert adapter.base_field(untouched_mean) == float(
         getattr(adapter._base_config(), untouched_mean)
     )
+    variant = adapter.run(patch)
+    for agent in unchanged_agents:
+        control = adapter.metric(baseline_summary, agent, "terminal_AnnReturn")
+        observed = adapter.metric(variant, agent, "terminal_AnnReturn")
+        assert observed == control, (
+            f"{scenario_id}: {agent}.terminal_AnnReturn must stay at funded control "
+            f"when only {next(iter(touched))} changes (control={control:.8g}, variant={observed:.8g})"
+        )
 
 
 def test_internal_financing_contribution_reaches_internal_pa(baseline_summary):
