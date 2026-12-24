@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import sys
+import tempfile
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,6 +50,19 @@ from pa_core.reporting.run_diff import build_run_diff
 
 _COMPARE_WITH_NONE_LABEL = "None"
 _COMPARE_WITH_SESSION_PREFIX = "results_compare_with_manifest"
+_COMPARE_WITH_OPTIONS_CACHE_PREFIX = "results_compare_with_options_cache"
+_MAX_DISCOVERY_DIRS = 256
+_IGNORED_DISCOVERY_DIRS = frozenset(
+    {
+        "__pycache__",
+        "node_modules",
+        "venv",
+        "env",
+        "build",
+        "dist",
+        "site-packages",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -137,39 +153,162 @@ def _earlier_run_label(manifest: dict, manifest_path: Path) -> str:
     return f"{run_date} — {file_name}"
 
 
+def _broad_search_roots() -> set[Path]:
+    """Return broad system/user roots that must never be scanned for manifests."""
+    roots: set[Path] = set()
+    try:
+        home = Path.home().resolve()
+    except RuntimeError:
+        home = None
+    if home is not None:
+        roots.add(home)
+        roots.update(home.parents)
+    for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        try:
+            resolved = Path(candidate).resolve()
+        except OSError:
+            continue
+        roots.add(resolved)
+        roots.update(resolved.parents)
+    return roots
+
+
+def _is_broad_search_root(directory: Path, broad_roots: set[Path] | None = None) -> bool:
+    resolved = directory.expanduser().resolve()
+    if resolved == resolved.parent:
+        return True
+    roots = _broad_search_roots() if broad_roots is None else broad_roots
+    return resolved in roots
+
+
+def _collect_discovery_roots(current_manifest_path: Path) -> list[tuple[Path, int]]:
+    """Return safe ``(directory, max_depth)`` roots near the current manifest."""
+    current_resolved = current_manifest_path.expanduser().resolve()
+    broad_roots = _broad_search_roots()
+    search_roots: list[tuple[Path, int]] = []
+    parent = current_resolved.parent
+    if parent.is_dir() and not _is_broad_search_root(parent, broad_roots):
+        search_roots.append((parent, 2))
+    grandparent = parent.parent
+    if (
+        grandparent != parent
+        and grandparent.is_dir()
+        and not _is_broad_search_root(grandparent, broad_roots)
+    ):
+        search_roots.append((grandparent, 1))
+    return search_roots
+
+
+def _iter_bounded_manifest_paths(
+    search_roots: list[tuple[Path, int]],
+    *,
+    max_dirs: int = _MAX_DISCOVERY_DIRS,
+) -> list[Path]:
+    """Discover ``manifest.json`` files with bounded depth and per-root directory cap."""
+    candidates: list[Path] = []
+    visited_dirs: set[Path] = set()
+
+    for root_dir, max_depth in search_roots:
+        queue: deque[tuple[Path, int]] = deque([(root_dir, max_depth)])
+        scanned_dirs = 0
+
+        while queue and scanned_dirs < max_dirs:
+            directory, remaining_depth = queue.popleft()
+            if directory in visited_dirs:
+                continue
+            visited_dirs.add(directory)
+            scanned_dirs += 1
+
+            manifest_candidate = directory / "manifest.json"
+            try:
+                if manifest_candidate.is_file():
+                    candidates.append(manifest_candidate)
+            except OSError:
+                pass
+
+            if remaining_depth <= 0:
+                continue
+
+            child_dirs: list[Path] = []
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        if name.startswith(".") or name in _IGNORED_DISCOVERY_DIRS:
+                            continue
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                child_dirs.append(Path(entry.path))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+            for child_dir in sorted(child_dirs, reverse=True):
+                if child_dir not in visited_dirs:
+                    queue.append((child_dir, remaining_depth - 1))
+
+    return candidates
+
+
+def _discovery_cache_key(
+    current_manifest_path: Path,
+    current_manifest: dict,
+) -> tuple[object, ...]:
+    current_resolved = current_manifest_path.expanduser().resolve()
+    current_instant = _manifest_instant(current_manifest, current_manifest_path).isoformat()
+    prev_ref = current_manifest.get("previous_run")
+    prev_key = prev_ref.strip() if isinstance(prev_ref, str) and prev_ref.strip() else None
+    prev_mtime: int | None = None
+    if prev_key is not None:
+        try:
+            prev_mtime = Path(prev_key).expanduser().resolve().stat().st_mtime_ns
+        except OSError:
+            prev_mtime = None
+    root_mtimes: list[tuple[str, int | None]] = []
+    for root, depth in _collect_discovery_roots(current_manifest_path):
+        try:
+            mtime: int | None = root.stat().st_mtime_ns
+        except OSError:
+            mtime = None
+        root_mtimes.append((str(root), mtime))
+        if depth >= 2:
+            runs_subdir = root / "runs"
+            if runs_subdir.is_dir():
+                try:
+                    runs_mtime: int | None = runs_subdir.stat().st_mtime_ns
+                except OSError:
+                    runs_mtime = None
+                root_mtimes.append((str(runs_subdir), runs_mtime))
+    return (str(current_resolved), current_instant, prev_key, prev_mtime, tuple(root_mtimes))
+
+
 def _discover_earlier_run_options(
     current_manifest_path: Path,
     current_manifest: dict,
 ) -> list[_EarlierRunOption]:
     current_resolved = current_manifest_path.expanduser().resolve()
     current_instant = _manifest_instant(current_manifest, current_manifest_path)
-    search_roots: list[Path] = []
-    parent = current_manifest_path.expanduser().parent
-    if parent.is_dir():
-        search_roots.append(parent.resolve())
-        grandparent = parent.parent
-        if grandparent.is_dir():
-            search_roots.append(grandparent.resolve())
+    search_roots = _collect_discovery_roots(current_manifest_path)
 
     options_by_path: dict[Path, _EarlierRunOption] = {}
     seen: set[Path] = {current_resolved}
-    for root in search_roots:
-        for candidate_path in root.rglob("manifest.json"):
-            resolved = candidate_path.expanduser().resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            manifest = _load_readable_manifest(resolved)
-            if manifest is None:
-                continue
-            instant = _manifest_instant(manifest, resolved)
-            if instant >= current_instant:
-                continue
-            options_by_path[resolved] = _EarlierRunOption(
-                manifest_path=resolved,
-                label=_earlier_run_label(manifest, resolved),
-                sort_instant=instant,
-            )
+    for candidate_path in _iter_bounded_manifest_paths(search_roots):
+        resolved = candidate_path.expanduser().resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        manifest = _load_readable_manifest(resolved)
+        if manifest is None:
+            continue
+        instant = _manifest_instant(manifest, resolved)
+        if instant >= current_instant:
+            continue
+        options_by_path[resolved] = _EarlierRunOption(
+            manifest_path=resolved,
+            label=_earlier_run_label(manifest, resolved),
+            sort_instant=instant,
+        )
 
     prev_ref = current_manifest.get("previous_run")
     if isinstance(prev_ref, str) and prev_ref.strip():
@@ -209,7 +348,14 @@ def _render_compare_with_selector(
         )
         return None
 
-    earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
+    cache_session_key = f"{_COMPARE_WITH_OPTIONS_CACHE_PREFIX}::{Path(xlsx).resolve()}"
+    cache_key = _discovery_cache_key(current_manifest_path, manifest_data)
+    cached = st.session_state.get(cache_session_key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == cache_key:
+        earlier_options = cached[1]
+    else:
+        earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
+        st.session_state[cache_session_key] = (cache_key, earlier_options)
     labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in earlier_options]
     label_to_path = {option.label: option.manifest_path for option in earlier_options}
 

@@ -830,3 +830,258 @@ def test_manifests_are_not_changed(tmp_path) -> None:
 
     assert current_manifest.read_text() == before_current
     assert prior_a_manifest.read_text() == before_prior
+
+
+def test_discover_earlier_run_options_does_not_scan_root_or_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from pa_core.contracts import manifest_path_for_output
+
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+
+    fake_home = tmp_path / "home"
+    downloads_dir = fake_home / "Downloads"
+    repo_dir = fake_home / "repo"
+    unrelated_dir = fake_home / "Documents" / "unrelated_project"
+    repo_prior_dir = repo_dir / "runs" / "prior_run"
+    for directory in (downloads_dir, repo_dir, unrelated_dir, repo_prior_dir):
+        directory.mkdir(parents=True)
+
+    unrelated_output = unrelated_dir / "other.xlsx"
+    _write_summary_workbook(unrelated_output, te=0.01)
+    unrelated_manifest = unrelated_dir / "manifest.json"
+    _write_valid_manifest(
+        unrelated_manifest,
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=1,
+        config={"N_SIMULATIONS": 100},
+        output_path=unrelated_output,
+    )
+
+    repo_prior_output = repo_prior_dir / "prior.xlsx"
+    _write_summary_workbook(repo_prior_output, te=0.02)
+    repo_prior_manifest = repo_prior_dir / "manifest.json"
+    _write_valid_manifest(
+        repo_prior_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=2,
+        config={"N_SIMULATIONS": 200},
+        output_path=repo_prior_output,
+    )
+
+    current_manifest_payload = {
+        "git_commit": "test",
+        "timestamp": "2026-01-03T00:00:00+00:00",
+        "seed": 42,
+        "config": {"N_SIMULATIONS": 1000},
+        "data_files": {"data/index.csv": "hash"},
+        "cli_args": {"output": "Outputs.xlsx", "index": "data/index.csv"},
+    }
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    resolved_root = Path("/").resolve()
+    resolved_home = fake_home.resolve()
+    forbidden_roots = {resolved_root, resolved_home}
+    scanned_roots: list[Path] = []
+
+    real_rglob = Path.rglob
+    real_glob = Path.glob
+    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
+    real_walk = os.walk
+    real_listdir = os.listdir
+
+    class _EmptyScandir:
+        def __enter__(self) -> list[object]:
+            return []
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+        def close(self) -> None:
+            return None
+
+    def _record_and_check(path: str | os.PathLike[str]) -> bool:
+        resolved = Path(path).expanduser().resolve()
+        scanned_roots.append(resolved)
+        return resolved in forbidden_roots
+
+    def _spy_rglob(self: Path, pattern: str, *args: object, **kwargs: object):
+        if _record_and_check(self):
+            return iter(())
+        return real_rglob(self, pattern, *args, **kwargs)
+
+    def _spy_glob(self: Path, pattern: str, *args: object, **kwargs: object):
+        if _record_and_check(self):
+            return iter(())
+        return real_glob(self, pattern, *args, **kwargs)
+
+    def _spy_iterdir(self: Path):
+        if _record_and_check(self):
+            return iter(())
+        return real_iterdir(self)
+
+    def _spy_scandir(path: str | os.PathLike[str] = "."):
+        if _record_and_check(path):
+            return _EmptyScandir()
+        return real_scandir(path)
+
+    def _spy_walk(top: str | os.PathLike[str], *args: object, **kwargs: object):
+        if _record_and_check(top):
+            return iter(())
+        return real_walk(top, *args, **kwargs)
+
+    def _spy_listdir(path: str | os.PathLike[str] = "."):
+        if _record_and_check(path):
+            return []
+        return real_listdir(path)
+
+    monkeypatch.setattr(Path, "rglob", _spy_rglob)
+    monkeypatch.setattr(Path, "glob", _spy_glob)
+    monkeypatch.setattr(Path, "iterdir", _spy_iterdir)
+    monkeypatch.setattr(os, "scandir", _spy_scandir)
+    monkeypatch.setattr(os, "walk", _spy_walk)
+    monkeypatch.setattr(os, "listdir", _spy_listdir)
+
+    # 1. /tmp/Outputs.xlsx must not scan / or /tmp
+    scanned_roots.clear()
+    tmp_manifest_path = manifest_path_for_output("/tmp/Outputs.xlsx")
+    discover(tmp_manifest_path, current_manifest_payload)
+    assert resolved_root not in scanned_roots
+    assert Path("/tmp").resolve() not in scanned_roots
+
+    # 2. ~/Downloads/Outputs.xlsx must not scan the user's home directory
+    scanned_roots.clear()
+    downloads_manifest_path = manifest_path_for_output("~/Downloads/Outputs.xlsx")
+    downloads_options = discover(downloads_manifest_path, current_manifest_payload)
+    assert resolved_home not in scanned_roots
+    assert all(opt.manifest_path != unrelated_manifest.resolve() for opt in downloads_options)
+
+    # 3. Absolute path to ~/repo/Outputs.xlsx must not scan home, but still finds repo/runs/*
+    scanned_roots.clear()
+    repo_manifest_path = manifest_path_for_output(str(repo_dir / "Outputs.xlsx"))
+    repo_options = discover(repo_manifest_path, current_manifest_payload)
+    assert resolved_home not in scanned_roots
+    assert all(opt.manifest_path != unrelated_manifest.resolve() for opt in repo_options)
+    assert [opt.manifest_path for opt in repo_options] == [repo_prior_manifest.resolve()]
+
+
+def test_discover_earlier_run_options_bounds_depth_skips_ignored_and_preserves_previous_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pa_core.contracts import manifest_path_for_output
+
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+
+    fake_home = tmp_path / "home"
+    repo_dir = fake_home / "repo"
+    hidden_dir = repo_dir / ".venv" / "prior"
+    ignored_dir = repo_dir / "node_modules" / "prior"
+    too_deep_dir = repo_dir / "a" / "b" / "c"
+    explicit_prior_dir = tmp_path / "external_prior"
+    for directory in (hidden_dir, ignored_dir, too_deep_dir, explicit_prior_dir):
+        directory.mkdir(parents=True)
+
+    for idx, directory in enumerate((hidden_dir, ignored_dir, too_deep_dir), start=1):
+        out = directory / f"ignored_{idx}.xlsx"
+        _write_summary_workbook(out, te=0.01 * idx)
+        _write_valid_manifest(
+            directory / "manifest.json",
+            timestamp=f"2026-01-0{idx}T00:00:00+00:00",
+            seed=idx,
+            config={"N_SIMULATIONS": 100},
+            output_path=out,
+        )
+
+    symlink_target = fake_home / "linked_elsewhere"
+    symlink_target.mkdir(parents=True)
+    linked_out = symlink_target / "linked.xlsx"
+    _write_summary_workbook(linked_out, te=0.04)
+    _write_valid_manifest(
+        symlink_target / "manifest.json",
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=4,
+        config={"N_SIMULATIONS": 100},
+        output_path=linked_out,
+    )
+    (repo_dir / "symlink_to_outside").symlink_to(symlink_target, target_is_directory=True)
+
+    explicit_out = explicit_prior_dir / "explicit.xlsx"
+    _write_summary_workbook(explicit_out, te=0.02)
+    explicit_manifest = explicit_prior_dir / "manifest.json"
+    _write_valid_manifest(
+        explicit_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=7,
+        config={"N_SIMULATIONS": 500},
+        output_path=explicit_out,
+    )
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    current_manifest_payload = {
+        "git_commit": "test",
+        "timestamp": "2026-01-05T00:00:00+00:00",
+        "seed": 42,
+        "config": {"N_SIMULATIONS": 1000},
+        "data_files": {"data/index.csv": "hash"},
+        "cli_args": {"output": "Outputs.xlsx", "index": "data/index.csv"},
+    }
+
+    # Hidden, ignored, symlinked, and too-deep manifests must not be discovered.
+    assert (
+        discover(manifest_path_for_output(str(repo_dir / "Outputs.xlsx")), current_manifest_payload)
+        == []
+    )
+
+    # Explicit previous_run still works even for /tmp/Outputs.xlsx where directory scanning is skipped.
+    payload_with_prev = {**current_manifest_payload, "previous_run": str(explicit_manifest)}
+    tmp_options = discover(manifest_path_for_output("/tmp/Outputs.xlsx"), payload_with_prev)
+    assert [opt.manifest_path for opt in tmp_options] == [explicit_manifest.resolve()]
+
+
+def test_render_compare_with_selector_caches_discovery_across_reruns(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    render_selector = module["_render_compare_with_selector"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+
+    fake_st = _ResultsStreamlit()
+    real_discover = module["_discover_earlier_run_options"]
+    calls = 0
+
+    def _counting_discover(manifest_path: Path, manifest: dict):
+        nonlocal calls
+        calls += 1
+        return real_discover(manifest_path, manifest)
+
+    render_selector.__globals__["st"] = fake_st
+    render_selector.__globals__["_discover_earlier_run_options"] = _counting_discover
+
+    first = render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+    second = render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+
+    assert calls == 1
+    assert first == second == fixture["prior_a_manifest"].resolve()
