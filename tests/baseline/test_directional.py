@@ -103,6 +103,24 @@ def test_isolated_mean_variant_keeps_other_sleeve_mean_at_control(
         )
 
 
+@pytest.mark.parametrize("scenario_id", ("external_return_up",))
+def test_enforced_mean_return_scenario_fails_if_direction_reversed(baseline_summary, scenario_id):
+    """Guardrail: reversing expected direction must surface the named directional failure."""
+    scen = next(item for item in _SCENARIOS if item["id"] == scenario_id)
+    metric_col = scen["metric"]
+    control = adapter.metric(baseline_summary, scen["agent"], metric_col)
+    variant = adapter.metric(adapter.run(_variant_patch(scen)), scen["agent"], metric_col)
+    msg = (
+        f"{scen['id']}: {scen['agent']}.{metric_col} "
+        f"control={control:.6g} variant={variant:.6g} decrease -> "
+        f"{evaluate_direction('decrease', variant, control)}"
+    )
+    with pytest.raises(AssertionError, match="Economically wrong direction"):
+        assert evaluate_direction("decrease", variant, control), (
+            "Economically wrong direction -- " + msg
+        )
+
+
 def test_internal_financing_contribution_reaches_internal_pa(baseline_summary):
     """Real funded consumer must respond even though a config read alone could pass."""
     field = "internal_pa_financing_mean_month"
