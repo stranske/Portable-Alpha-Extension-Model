@@ -18,6 +18,11 @@ from .conftest import CATALOG_PATH, REPO_ROOT
 
 _SCENARIOS = load_catalog(CATALOG_PATH)["scenarios"]
 _IDS = [s["id"] for s in _SCENARIOS]
+_MEAN_RETURN_SCENARIOS = frozenset({"external_return_up", "activeext_return_up"})
+_PRIORITY_READ_BY_SCENARIO = {
+    "external_return_up": "mu_M",
+    "activeext_return_up": "mu_E",
+}
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="requires Make")
@@ -55,7 +60,18 @@ def _variant_patch(scen) -> dict:
 def test_directional(scen, baseline_summary, record_property):
     metric_col = scen["metric"]
     control = adapter.metric(baseline_summary, scen["agent"], metric_col)
-    variant = adapter.metric(adapter.run(_variant_patch(scen)), scen["agent"], metric_col)
+    patch = _variant_patch(scen)
+    if scen["id"] in _MEAN_RETURN_SCENARIOS:
+        reads: set[str] = set()
+        variant_summary = adapter.run(patch, read_keys=reads)
+        priority = _PRIORITY_READ_BY_SCENARIO[scen["id"]]
+        assert (
+            priority in reads
+        ), f"{scen['id']}: expected computational read of {priority!r}, got {sorted(reads)!r}"
+        record_property("computational_read", f"{scen['id']}: read {priority!r}")
+    else:
+        variant_summary = adapter.run(patch)
+    variant = adapter.metric(variant_summary, scen["agent"], metric_col)
     holds = evaluate_direction(scen["direction"], variant, control)
     msg = (
         f"{scen['id']}: {scen['agent']}.{metric_col} "
