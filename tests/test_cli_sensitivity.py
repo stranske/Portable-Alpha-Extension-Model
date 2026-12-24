@@ -298,6 +298,8 @@ sigma_M: 0.01
         "High",
         "DeltaAbs",
     }.issubset(sens_df.columns)
+    # Summary has no Total row here, so the evaluator falls back to Base.
+    assert sens_df.attrs.get("agent") == "Base"
 
 
 def test_sensitivity_analysis_error_logging():
@@ -402,3 +404,106 @@ sigma_M: 0.01
             assert (
                 len(error_messages) > 0
             ), "Parameter evaluation failure messages not found in output"
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_EXAMPLE_CONFIG = _REPO_ROOT / "examples" / "scenarios" / "my_first_scenario.yml"
+_EXAMPLE_INDEX = _REPO_ROOT / "data" / "sp500tr_fred_divyield.csv"
+
+
+def _run_sensitivity(config_path: Path, output_path: Path, monkeypatch) -> dict[str, object]:
+    captured: dict[str, object] = {}
+
+    def _stub_export_to_excel(inputs_dict, *_args, **_kwargs):
+        captured["inputs_dict"] = inputs_dict
+
+    monkeypatch.setattr("pa_core.reporting.export_to_excel", _stub_export_to_excel)
+    main(
+        [
+            "--config",
+            str(config_path),
+            "--index",
+            str(_EXAMPLE_INDEX),
+            "--output",
+            str(output_path),
+            "--seed",
+            "1",
+            "--sensitivity",
+        ]
+    )
+    inputs_dict = captured.get("inputs_dict")
+    assert isinstance(inputs_dict, dict)
+    return inputs_dict
+
+
+def test_sensitivity_mu_E_moves_total_return(monkeypatch, tmp_path, capsys):
+    """mu_E bumps must move the Total portfolio return, not the Base benchmark."""
+    from pa_core.reporting import export_packet
+
+    example_cfg = tmp_path / "example.yml"
+    example_cfg.write_text(
+        _EXAMPLE_CONFIG.read_text().replace("N_SIMULATIONS: 1000", "N_SIMULATIONS: 200")
+    )
+    assert "N_SIMULATIONS: 200" in example_cfg.read_text()
+
+    extension_cfg = tmp_path / "extension.yml"
+    extension_cfg.write_text("""
+N_SIMULATIONS: 200
+N_MONTHS: 12
+financing_mode: broadcast
+analysis_mode: returns
+external_pa_capital: 50.0
+active_ext_capital: 150.0
+internal_pa_capital: 100.0
+total_fund_capital: 300.0
+w_beta_H: 0.5
+w_alpha_H: 0.5
+theta_extpa: 0.5
+active_share: 0.8
+return_unit: annual
+mu_H_annual: 0.04
+sigma_H_annual: 0.01
+mu_E_annual: 0.06
+sigma_E_annual: 0.03
+mu_M_annual: 0.03
+sigma_M_annual: 0.02
+""")
+
+    for name, cfg_path in (("example", example_cfg), ("extension", extension_cfg)):
+        inputs_dict = _run_sensitivity(cfg_path, tmp_path / f"{name}.xlsx", monkeypatch)
+        stdout = capsys.readouterr().out
+
+        sens_df = inputs_dict.get("_sensitivity_df")
+        assert isinstance(sens_df, pd.DataFrame), name
+        assert sens_df.attrs.get("agent") == "Total", name
+        mu_e = sens_df.set_index("Parameter").loc["mu_E"]
+        assert mu_e["DeltaAbs"] > 1e-6, f"{name}: mu_E delta on Total is zero"
+        assert mu_e["Plus"] > mu_e["Base"] > mu_e["Minus"], name
+
+        # Stdout reports fractional deltas as percentage points (x100).
+        plus_delta_pp = (mu_e["Plus"] - mu_e["Base"]) * 100
+        assert "Total terminal_AnnReturn, percentage points" in stdout, name
+        assert f"mu_E_+5%{'':12} | Delta: {plus_delta_pp:+8.4f} pp" in stdout, name
+
+        # Every packet tornado renders from the same corrected table.
+        figs = export_packet._packet_render_figures(
+            figs=[], summary_df=pd.DataFrame(), inputs_dict=inputs_dict
+        )
+        tornado_figs = [f for f in figs if f.layout.title.text == "Sensitivity Tornado"]
+        assert tornado_figs, name
+        for fig in tornado_figs:
+            bars = dict(zip(fig.data[0].y, fig.data[0].x))
+            assert bars["mu_E"] == pytest.approx(mu_e["DeltaAbs"]), name
+            assert "Total terminal_AnnReturn" in fig.layout.xaxis.title.text, name
+
+
+def test_sensitivity_agent_falls_back_when_missing():
+    from pa_core.cli import _resolve_sensitivity_agent
+
+    summary = pd.DataFrame({"Agent": ["Base", "Total", "ExternalPA"]})
+    assert _resolve_sensitivity_agent(summary, "Total") == "Total"
+    assert _resolve_sensitivity_agent(summary, "ExternalPA") == "ExternalPA"
+    assert _resolve_sensitivity_agent(summary, "Missing") == "Total"
+    assert _resolve_sensitivity_agent(summary[summary["Agent"] != "Total"], "Total") == "Base"
+    assert _resolve_sensitivity_agent(pd.DataFrame({"Agent": ["Other"]}), "Total") is None
+    assert _resolve_sensitivity_agent(pd.DataFrame({"x": [1]}), "Total") is None

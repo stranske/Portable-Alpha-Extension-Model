@@ -58,6 +58,9 @@ def make(
     # Ensure numeric dtype for plotting
     series = series.astype(float)
     series_metric = metric or series.attrs.get("metric", "terminal_AnnReturn")
+    series_agent = series.attrs.get("agent")
+    if series_agent and series_metric:
+        series_metric = f"{series_agent} {series_metric}"
     series_units = units or series.attrs.get("units", "%")
     if tickformat is None:
         tickformat = series.attrs.get("tickformat")

@@ -428,6 +428,13 @@ def finalize_excel_workbook(
             from ..viz import tornado
 
             ws = wb["Sensitivity"]
+            # Values are fractional returns; render them as percent so deltas read as pp.
+            sens_header = [cell.value for cell in next(ws.iter_rows(min_row=1, max_row=1))]
+            for idx, col_name in enumerate(sens_header, 1):
+                if col_name in {"Base", "Minus", "Plus", "Low", "High", "DeltaAbs"}:
+                    number_format = "0.00%" if col_name in {"Base", "Minus", "Plus"} else "0.000%"
+                    for cell in ws[get_column_letter(idx)][1:]:
+                        cell.number_format = number_format
             series: pd.Series | None = None
             if sens_df is not None and not sens_df.empty:
                 if {"Parameter", "DeltaAbs"} <= set(sens_df.columns):

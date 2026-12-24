@@ -185,6 +185,27 @@ class _WarningCollector:
         return deepcopy(self.records)
 
 
+# Headline agent for --sensitivity deltas. Mirrors pa_core.contracts.SUMMARY_TOTAL_AGENT_LABEL
+# without importing pandas at module load.
+_SENSITIVITY_DEFAULT_AGENT = "Total"
+_SENSITIVITY_FALLBACK_AGENTS = ("Total", "Base")
+
+
+def _resolve_sensitivity_agent(summary: "pd.DataFrame", requested: str) -> str | None:
+    """Return the summary agent used for sensitivity deltas.
+
+    Prefers ``requested``, then the ``Total`` portfolio row, then the ``Base``
+    benchmark row. Returns ``None`` when none of them is present.
+    """
+    if "Agent" not in summary.columns:
+        return None
+    agents = set(summary["Agent"].astype(str))
+    for candidate in (requested, *_SENSITIVITY_FALLBACK_AGENTS):
+        if candidate in agents:
+            return candidate
+    return None
+
+
 def _read_config_snapshot(path: str | Path) -> tuple[str | None, bytes | None]:
     try:
         raw = Path(path).read_bytes()
@@ -593,6 +614,15 @@ def _main(
         "--sensitivity",
         action="store_true",
         help="Run one-factor sensitivity analysis on key parameters and include a tornado chart in packet/Excel exports",
+    )
+    parser.add_argument(
+        "--sensitivity-agent",
+        dest="sensitivity_agent",
+        default=_SENSITIVITY_DEFAULT_AGENT,
+        help=(
+            "Summary agent whose terminal_AnnReturn drives --sensitivity deltas "
+            "(default: Total; falls back to Total, then Base, if absent)"
+        ),
     )
     parser.add_argument(
         "--dashboard",
@@ -1685,16 +1715,38 @@ def _main(
 
             print("\n🔍 Running sensitivity analysis...")
 
-            # Build a simple evaluator: change a single param, re-run summary terminal_AnnReturn for Base
+            requested_agent = str(
+                getattr(args, "sensitivity_agent", None) or _SENSITIVITY_DEFAULT_AGENT
+            )
+            sens_agent = _resolve_sensitivity_agent(summary, requested_agent)
+            if sens_agent is None:
+                raise KeyError(
+                    f"Sensitivity agent {requested_agent!r} not found in summary "
+                    f"and no fallback in {_SENSITIVITY_FALLBACK_AGENTS} is available"
+                )
+            if sens_agent != requested_agent:
+                logger.warning(
+                    "Sensitivity agent %r not in summary; falling back to %r",
+                    requested_agent,
+                    sens_agent,
+                )
+                print(
+                    f"⚠️  Sensitivity agent '{requested_agent}' not found; "
+                    f"using '{sens_agent}' instead."
+                )
+            print(f"   Headline agent: {sens_agent} (terminal_AnnReturn)")
+
+            # Evaluator: change a single param, re-run summary terminal_AnnReturn for the
+            # headline agent (Total portfolio by default).
             def _eval(p: dict[str, float]) -> float:
-                """Evaluate terminal_AnnReturn for Base agent given parameter overrides."""
+                """Evaluate terminal_AnnReturn for the headline agent given overrides."""
                 mod_cfg = cfg.model_copy(update=p)
                 mod_artifacts = run_single(mod_cfg, idx_series, run_options)
                 summary_l = mod_artifacts.summary
-                base_row = summary_l[summary_l["Agent"] == "Base"]
-                if isinstance(base_row, pd.DataFrame) and not base_row.empty:
-                    return float(base_row["terminal_AnnReturn"].iloc[0])
-                return 0.0
+                agent_row = summary_l[summary_l["Agent"] == sens_agent]
+                if isinstance(agent_row, pd.DataFrame) and not agent_row.empty:
+                    return float(agent_row["terminal_AnnReturn"].iloc[0])
+                raise KeyError(f"Agent {sens_agent!r} missing from perturbed summary")
 
             # Define parameter perturbations to test (±5% relative changes)
             base_params = {
@@ -1759,7 +1811,7 @@ def _main(
                     print(f"⚠️  Parameter evaluation failed for {neg_key}: {e}")
 
             if scenarios:
-                base_df = summary[summary["Agent"] == "Base"][["terminal_AnnReturn"]]
+                base_df = summary[summary["Agent"] == sens_agent][["terminal_AnnReturn"]]
                 if not isinstance(base_df, pd.DataFrame):
                     base_df = pd.DataFrame(base_df)
                 deltas = simple_one_factor_deltas(base_df, scenarios, value="terminal_AnnReturn")
@@ -1801,15 +1853,20 @@ def _main(
                             "metric": "terminal_AnnReturn",
                             "units": "%",
                             "tickformat": ".2%",
+                            "agent": sens_agent,
                         }
                     )
                     inputs_dict["_sensitivity_df"] = sens_df
 
-                print("\n📊 Sensitivity Analysis Results:")
+                print(
+                    f"\n📊 Sensitivity Analysis Results "
+                    f"({sens_agent} terminal_AnnReturn, percentage points):"
+                )
                 print("=" * 50)
                 for param, delta in deltas.items():
                     direction = "📈" if delta > 0 else "📉"
-                    print(f"{direction} {param:20} | Delta: {delta:+8.4f}%")
+                    # Deltas are fractional returns; x100 converts to percentage points.
+                    print(f"{direction} {param:20} | Delta: {delta * 100:+8.4f} pp")
 
                 if skipped_params:
                     print(
