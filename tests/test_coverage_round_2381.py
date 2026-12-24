@@ -102,6 +102,23 @@ class _ResultsStreamlit:
     def checkbox(self, _: str) -> bool:
         return False
 
+    def selectbox(
+        self,
+        label: str,
+        options: list[str],
+        index: int = 0,
+        key: str | None = None,
+        **_kwargs: object,
+    ) -> str:
+        chosen = (
+            str(self.session_state[key])
+            if key is not None and key in self.session_state
+            else str(options[index] if index < len(options) else options[0])
+        )
+        if key is not None:
+            self.session_state[key] = chosen
+        return chosen
+
     def plotly_chart(self, figure: object, **_: object) -> None:
         self.charts.append(figure)
 
@@ -401,8 +418,8 @@ def test_render_comparison_panel_shows_info_when_previous_run_unavailable() -> N
     assert availability.available is False
     assert availability.prior_manifest_path is None
     expected_message = (
-        "Comparison unavailable: missing artifact `manifest_data['previous_run']`. "
-        "Expected file path to prior `manifest.json` in the current manifest."
+        "Comparison unavailable: choose an earlier run in Compare with, or leave "
+        "`None` to skip comparison."
     )
     assert availability.message == expected_message
     assert fake_st.infos == [expected_message]
@@ -1407,6 +1424,17 @@ def test_results_main_skips_non_headline_charts_when_paths_are_missing(tmp_path)
     assert fake_st.charts == [summary]
 
 
+def _valid_manifest_payload(*, seed: int, output_path: Path) -> dict[str, object]:
+    return {
+        "git_commit": "test",
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "seed": seed,
+        "config": {},
+        "data_files": {"data/index.csv": "hash"},
+        "cli_args": {"output": str(output_path), "index": "data/index.csv"},
+    }
+
+
 def _packet_arguments(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1508,7 +1536,9 @@ def test_results_packet_ignores_missing_previous_manifest_path(tmp_path, monkeyp
 def test_results_packet_skips_missing_previous_workbook(tmp_path, monkeypatch) -> None:
     prior_manifest = tmp_path / "prior.json"
     missing_output = tmp_path / "missing-prior.xlsx"
-    prior_manifest.write_text(json.dumps({"cli_args": {"output": str(missing_output)}, "seed": 4}))
+    prior_manifest.write_text(
+        json.dumps(_valid_manifest_payload(seed=4, output_path=missing_output))
+    )
     packet = _packet_arguments(
         tmp_path,
         monkeypatch,

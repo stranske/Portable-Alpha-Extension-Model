@@ -492,7 +492,16 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
         prior_output, sheet_name="Summary", index=False
     )
     prior_manifest_path.write_text(
-        json.dumps({"seed": 42, "cli_args": {"output": str(prior_output)}})
+        json.dumps(
+            {
+                "git_commit": "test",
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "seed": 42,
+                "config": {},
+                "data_files": {"data/index.csv": "hash"},
+                "cli_args": {"output": str(prior_output), "index": "data/index.csv"},
+            }
+        )
     )
     current_manifest = {"seed": 42, "previous_run": str(prior_manifest_path)}
 
@@ -501,11 +510,13 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
         fake_st.messages.clear()
         fake_st.downloads.clear()
         loaded_summary, _ = app.load_results_workbook(str(current_output))
+        chosen_prior = results_module["_resolve_chosen_prior_run"](prior_manifest_path)
         render_comparison_panel(
             summary=loaded_summary,
             manifest_data=current_manifest,
             xlsx=str(current_output),
             combination=combination,
+            chosen_prior=chosen_prior,
             render_panel=comparison_module.render_comparison_llm_panel,
         )
 
@@ -738,11 +749,14 @@ def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
     prior_summary.to_excel(prior_output, sheet_name="Summary", index=False)
 
     prior_manifest: dict[str, Any] = {
+        "git_commit": "test",
+        "timestamp": "2026-01-01T00:00:00+00:00",
         "seed": 11,
         "run_name": "prior-run-1",
         "config_hash": "prior-cfg-1",
         "config": {"theta_extpa": 0.2},
-        "cli_args": {"output": str(prior_output), "n_sims": 100},
+        "data_files": {"data/index.csv": "hash"},
+        "cli_args": {"output": str(prior_output), "n_sims": 100, "index": "data/index.csv"},
     }
     prior_manifest_path.write_text(json.dumps(prior_manifest))
 
@@ -761,10 +775,12 @@ def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
         fake_st.messages.clear()
         fake_st.downloads.clear()
         loaded_summary, _ = app.load_results_workbook(str(current_output))
+        chosen_prior = results_module["_resolve_chosen_prior_run"](prior_manifest_path)
         render_comparison_panel(
             summary=loaded_summary,
             manifest_data=current_manifest,
             xlsx=str(current_output),
+            chosen_prior=chosen_prior,
             render_panel=comparison_module.render_comparison_llm_panel,
         )
 
