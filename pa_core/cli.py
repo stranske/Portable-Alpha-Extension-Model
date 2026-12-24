@@ -476,8 +476,8 @@ def _main(
     parser.add_argument(
         "--mode",
         choices=["capital", "returns", "alpha_shares", "vol_mult"],
-        default="returns",
-        help="Parameter sweep analysis mode",
+        default=None,
+        help="Override config analysis_mode for parameter sweeps (optional)",
     )
     parser.add_argument(
         "--stress-preset",
@@ -1030,7 +1030,7 @@ def _main(
     # Translate CLI flags into RunOptions before delegating execution to the facade.
     # The facade owns the simulation pipeline; the CLI owns argument parsing and output order.
     cfg = load_config(args.config)
-    run_options = RunOptions(
+    run_option_fields = dict(
         seed=args.seed,
         backend=args.backend,
         legacy_agent_rng=args.legacy_agent_rng,
@@ -1040,8 +1040,10 @@ def _main(
         covariance_shrinkage=args.cov_shrinkage,
         vol_regime=args.vol_regime,
         vol_regime_window=args.vol_regime_window,
-        analysis_mode=args.mode,
     )
+    if args.mode is not None:
+        run_option_fields["analysis_mode"] = args.mode
+    run_options = RunOptions(**run_option_fields)
     cfg = apply_run_options(cfg, run_options)
 
     if args.validate_only:

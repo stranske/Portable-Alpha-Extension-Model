@@ -122,8 +122,9 @@ def _write_single_run_config(tmp_path: Path, *, n_months: int = 1) -> tuple[Path
 def _single_run_argv(config: Path, index: Path, output: Path, *extra: str) -> list[str]:
     """`--sensitivity` keeps the CLI out of the parameter-sweep branch.
 
-    `--mode` defaults to `returns` and replaces the config's `analysis_mode`, so without this flag
-    every case below would take the sweep route and return before the single-run code under test.
+    Historically `--mode` defaulted to `returns` and replaced the config's `analysis_mode`; callers
+    passed `--sensitivity` here to stay on the single-run route. Config mode now wins unless `--mode`
+    is passed explicitly.
     """
     return [
         "--config",
