@@ -51,6 +51,12 @@ def _stale_step_2_state() -> _SessionState:
     )
 
 
+@pytest.mark.parametrize("mode", list(AnalysisMode))
+def test_get_default_config_analysis_mode_matches_requested_mode(mode: AnalysisMode) -> None:
+    cfg = get_default_config(mode)
+    assert cfg.analysis_mode == mode
+
+
 def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
     st.session_state.clear()
     try:
@@ -75,11 +81,24 @@ def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
         st.session_state.clear()
 
 
-def test_step_1_mode_change_exports_matching_analysis_mode(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "initial_mode,target_mode,yaml_value",
+    [
+        (AnalysisMode.RETURNS, AnalysisMode.CAPITAL, "capital"),
+        (AnalysisMode.RETURNS, AnalysisMode.ALPHA_SHARES, "alpha_shares"),
+        (AnalysisMode.CAPITAL, AnalysisMode.VOL_MULT, "vol_mult"),
+    ],
+)
+def test_step_1_mode_change_exports_matching_analysis_mode(
+    monkeypatch,
+    initial_mode: AnalysisMode,
+    target_mode: AnalysisMode,
+    yaml_value: str,
+) -> None:
     st.session_state.clear()
     try:
         module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
-        config = get_default_config(AnalysisMode.RETURNS)
+        config = get_default_config(initial_mode)
 
         monkeypatch.setattr(module["st"], "subheader", lambda *args, **kwargs: None)
         monkeypatch.setattr(module["st"], "markdown", lambda *args, **kwargs: None)
@@ -90,7 +109,7 @@ def test_step_1_mode_change_exports_matching_analysis_mode(monkeypatch) -> None:
         )
 
         def selectbox(_label, options, index=0, **kwargs):
-            return AnalysisMode.CAPITAL
+            return target_mode
 
         def number_input(label: str, *args: Any, **kwargs: Any) -> Any:
             return kwargs.get("value")
@@ -101,8 +120,8 @@ def test_step_1_mode_change_exports_matching_analysis_mode(monkeypatch) -> None:
         updated = module["_render_step_1_analysis_mode"](config)
         yaml_dict = module["_build_yaml_from_config"](updated)
 
-        assert updated.analysis_mode == AnalysisMode.CAPITAL
-        assert yaml_dict["analysis_mode"] == "capital"
+        assert updated.analysis_mode == target_mode
+        assert yaml_dict["analysis_mode"] == yaml_value
     finally:
         st.session_state.clear()
 
