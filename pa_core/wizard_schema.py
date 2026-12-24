@@ -318,6 +318,7 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
     if mode == AnalysisMode.CAPITAL:
         # Start with a non-zero internal allocation for capital sweep
         cfg.internal_pa_capital = max(cfg.internal_pa_capital, 1.0)
+        cfg.analysis_mode = mode
 
     elif mode == AnalysisMode.RETURNS:
         # Ensure balanced, non-zero sleeves for return analysis
@@ -327,6 +328,7 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
             cfg.active_ext_capital = 1.0
         if cfg.internal_pa_capital == 0:
             cfg.internal_pa_capital = 1.0
+        cfg.analysis_mode = mode
 
     elif mode == AnalysisMode.ALPHA_SHARES:
         # Keep alpha and active share inside (0, 1)
@@ -334,6 +336,7 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
             cfg.theta_extpa = 0.6
         if not (0 < cfg.active_share < 1):
             cfg.active_share = 0.6
+        cfg.analysis_mode = mode
 
     elif mode == AnalysisMode.VOL_MULT:
         # Slightly conservative vols vs. returns baseline
@@ -349,7 +352,6 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         cfg.sigma_h = returns_defaults.sigma_h * 0.9
         cfg.sigma_e = returns_defaults.sigma_e * 0.9
         cfg.sigma_m = returns_defaults.sigma_m * 0.9
+        cfg.analysis_mode = mode
 
-    # Always apply after mode-specific adjustments (ModelConfig defaults may differ).
-    cfg.analysis_mode = mode
     return cfg
