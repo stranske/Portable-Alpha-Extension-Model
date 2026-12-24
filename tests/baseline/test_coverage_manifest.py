@@ -71,7 +71,7 @@ def test_priority_inputs_are_exercised():
     assert not manifest.unknown_catalog_keys
 
 
-def test_enforced_scenarios_have_computational_reads():
+def test_enforced_priority_scenarios_have_computational_reads():
     catalog = load_catalog(CATALOG_PATH)
     _require_reads(_manifest(), _enforced_inputs(catalog))
 
@@ -87,9 +87,10 @@ def test_enforced_mean_return_scenarios_read_priority_param(catalog, scenario_id
     scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
     reads: set[str] = set()
     adapter.run(_variant_patch(scen), read_keys=reads)
-    assert priority_param in reads, (
+    read_error = (
         f"{scenario_id}: expected computational read of {priority_param!r}, got {sorted(reads)!r}"
     )
+    assert priority_param in reads, read_error
 
 
 def test_joint_correlation_fields_retain_computational_read_gate(catalog):
