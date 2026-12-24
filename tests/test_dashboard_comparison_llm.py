@@ -616,6 +616,76 @@ def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta
     assert json_export["withheld_reason"]
 
 
+def test_comparison_identity_treats_blank_prior_combination_like_omitted(
+    monkeypatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as backend
+
+    fake_st = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "compare_runs", backend.compare_runs)
+    monkeypatch.setattr(comparison_module, "default_api_key", lambda provider: "test-key")
+    monkeypatch.setattr(comparison_module, "resolve_api_key_input", lambda raw: raw)
+    monkeypatch.setattr(
+        comparison_module,
+        "resolve_llm_provider_config",
+        lambda **kwargs: type(
+            "Cfg",
+            (),
+            {"provider_name": "openai", "model_name": "gpt-4o-mini"},
+        )(),
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(backend, "record_fleet_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        backend,
+        "_invoke_comparison_llm",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+
+    current_summary = _two_combination_dashboard_summary(reverse=False)
+    prior_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "Combination": ["Run2"],
+            "monthly_TE": [0.01],
+            "monthly_CVaR": [-0.02],
+        }
+    )
+    common = {
+        "summary_df": current_summary,
+        "manifest_data": {"seed": 42},
+        "run_key": "blank-prior-identity",
+        "prior_summary_df": prior_summary,
+        "prior_manifest_data": {"seed": 42},
+        "combination": "Run1",
+    }
+    omitted_id = comparison_module._comparison_identity(
+        **common,
+        prior_combination=None,
+    )
+    blank_id = comparison_module._comparison_identity(
+        **common,
+        prior_combination=" ",
+    )
+    assert omitted_id is not None
+    assert blank_id == omitted_id
+
+    comparison_module.render_comparison_llm_panel(
+        **common,
+        prior_combination=" ",
+    )
+    payload = fake_st.session_state[f"comparison_payload::{blank_id}"]
+    assert payload.status == "withheld"
+    assert payload.metric_catalog_a == {}
+    assert payload.metric_catalog_b == {}
+    txt_export = next(item.data for item in fake_st.downloads if item.mime == "text/plain")
+    assert "Comparison withheld:" in txt_export
+    assert "delta=" not in txt_export
+
+
 def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
     import pa_core.llm.compare_runs as backend
     from contextlib import nullcontext

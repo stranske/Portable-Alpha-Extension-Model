@@ -31,6 +31,7 @@ from pa_core.llm.compare_runs import (
     format_config_diff,
     load_prior_manifest,
     load_prior_summary,
+    resolve_comparison_combination_requests,
 )
 from pa_core.llm.provider import _DEFAULT_MODEL_NAMES
 from pa_core.llm.result_explain import _manifest_highlights
@@ -254,10 +255,12 @@ def _comparison_identity(
     if prior_manifest is None or prior_summary is None:
         return None
 
-    effective_prior_combination = (
-        prior_combination if prior_combination is not None else combination
+    requested_combination, effective_prior_combination = resolve_comparison_combination_requests(
+        summary_df,
+        combination=combination,
+        prior_combination=prior_combination,
     )
-    current_fp = _run_fingerprint(summary_df, manifest_data, combination=combination)
+    current_fp = _run_fingerprint(summary_df, manifest_data, combination=requested_combination)
     prior_fp = _run_fingerprint(
         prior_summary, prior_manifest, combination=effective_prior_combination
     )
@@ -276,7 +279,7 @@ def _comparison_identity(
         "run_key": run_key,
         "input_fingerprint": input_fingerprint
         or (
-            f"{_payload_fingerprint(summary_df, manifest_data, combination=combination)}::"
+            f"{_payload_fingerprint(summary_df, manifest_data, combination=requested_combination)}::"
             f"{_payload_fingerprint(prior_summary, prior_manifest, combination=effective_prior_combination)}"
         ),
         "current_fingerprint": current_fp,
@@ -284,7 +287,7 @@ def _comparison_identity(
         "config_diff": format_config_diff(manifest_data, prior_manifest),
         "request": request_settings,
     }
-    norm_combo = _normalize_combination_value(combination)
+    norm_combo = _normalize_combination_value(requested_combination)
     norm_prior_combo = _normalize_combination_value(effective_prior_combination)
     if norm_combo is not None or norm_prior_combo is not None:
         payload["combination"] = norm_combo
