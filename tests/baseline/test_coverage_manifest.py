@@ -81,6 +81,23 @@ def test_enforced_priority_scenarios_have_computational_reads():
     _require_reads(_manifest(), _enforced_priority_inputs(catalog))
 
 
+@pytest.mark.parametrize(
+    ("scenario_id", "priority_param"),
+    (
+        ("external_return_up", "mu_M"),
+        ("activeext_return_up", "mu_E"),
+    ),
+)
+def test_enforced_mean_return_scenarios_read_priority_param(catalog, scenario_id, priority_param):
+    scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
+    reads: set[str] = set()
+    adapter.run(_variant_patch(scen), read_keys=reads)
+    assert priority_param in reads, (
+        f"{scenario_id}: expected computational read of {priority_param!r}, "
+        f"got {sorted(reads)!r}"
+    )
+
+
 def test_joint_correlation_fields_are_outside_priority_read_gate(catalog):
     required = _enforced_priority_inputs(catalog)
     assert "rho_idx_H" in required
