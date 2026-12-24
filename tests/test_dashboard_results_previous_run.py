@@ -7,6 +7,7 @@ import types
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 
 def _load_results_module() -> dict[str, object]:
@@ -149,6 +150,10 @@ class _ResultsStreamlit:
         self.warnings: list[str] = []
         self.infos: list[str] = []
         self.selectboxes: list[tuple[str, list[str], str]] = []
+        self.subheaders: list[str] = []
+        self.markdowns: list[str] = []
+        self.dataframes: list[pd.DataFrame] = []
+        self.button_requests: list[str] = []
 
     def title(self, value: str) -> None:
         self.titles.append(value)
@@ -163,7 +168,12 @@ class _ResultsStreamlit:
         self.infos.append(str(value))
 
     def selectbox(
-        self, label: str, options: list[str], index: int = 0, key: str | None = None
+        self,
+        label: str,
+        options: list[str],
+        index: int = 0,
+        key: str | None = None,
+        **_kwargs: object,
     ) -> str:
         chosen = (
             str(self.session_state[key])
@@ -187,8 +197,11 @@ class _ResultsStreamlit:
     def checkbox(self, *_args: object, **_kwargs: object) -> bool:
         return False
 
-    def subheader(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def subheader(self, message: str) -> None:
+        self.subheaders.append(str(message))
+
+    def markdown(self, message: str, **_kwargs: object) -> None:
+        self.markdowns.append(str(message))
 
     def columns(self, count: int) -> list[_ResultsContainer]:
         return [_ResultsContainer(self.metrics) for _ in range(count)]
@@ -199,11 +212,15 @@ class _ResultsStreamlit:
     def plotly_chart(self, *_args: object, **_kwargs: object) -> None:
         self.plot_count += 1
 
-    def dataframe(self, *_args: object, **_kwargs: object) -> None:
-        return None
+    def dataframe(self, frame: pd.DataFrame, **_kwargs: object) -> None:
+        self.dataframes.append(frame.copy())
 
     def download_button(self, label: str, *_args: object, **_kwargs: object) -> None:
         self.downloads.append(label)
+
+    def button(self, label: str, **_kwargs: object) -> bool:
+        self.button_requests.append(str(label))
+        return "Export Committee Packet" in str(label)
 
 
 def _two_combination_summary(*, reverse: bool = False) -> pd.DataFrame:
@@ -510,7 +527,13 @@ def test_render_comparison_panel_calls_component_when_previous_run_readable(tmp_
     prior_output = tmp_path / "prior.xlsx"
     pd.DataFrame({"monthly_TE": [0.02]}).to_excel(prior_output, sheet_name="Summary", index=False)
     prior_manifest = tmp_path / "prior_manifest.json"
-    prior_manifest.write_text(json.dumps({"seed": 42, "cli_args": {"output": str(prior_output)}}))
+    _write_valid_manifest(
+        prior_manifest,
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=42,
+        config={"N_SIMULATIONS": 1000},
+        output_path=prior_output,
+    )
     manifest_data = {"previous_run": str(prior_manifest)}
     summary_df = pd.DataFrame({"monthly_TE": [0.02]})
     captured: dict[str, object] = {}
@@ -520,10 +543,12 @@ def test_render_comparison_panel_calls_component_when_previous_run_readable(tmp_
         captured["manifest_data"] = manifest_data
         captured["run_key"] = run_key
 
+    chosen_prior = module["_resolve_chosen_prior_run"](prior_manifest)
     availability = render_comparison(
         summary=summary_df,
         manifest_data=manifest_data,
         xlsx=str(current_output),
+        chosen_prior=chosen_prior,
         render_panel=_fake_render_panel,
     )
 
@@ -533,3 +558,273 @@ def test_render_comparison_panel_calls_component_when_previous_run_readable(tmp_
     assert captured["run_key"] == f"{current_output.resolve()}::{prior_manifest.resolve()}"
     assert fake_st.subheaders == ["LLM Comparison"]
     assert fake_st.infos == []
+
+
+def _write_valid_manifest(
+    manifest_path: Path,
+    *,
+    timestamp: str,
+    seed: int,
+    config: dict,
+    output_path: Path,
+    index_path: str = "data/index.csv",
+    previous_run: str | None = None,
+) -> None:
+    payload = {
+        "git_commit": "test",
+        "timestamp": timestamp,
+        "seed": seed,
+        "config": config,
+        "data_files": {index_path: "hash"},
+        "cli_args": {"output": str(output_path), "index": index_path},
+        "artifact_paths": {"output": output_path.name},
+    }
+    if previous_run is not None:
+        payload["previous_run"] = previous_run
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(payload))
+
+
+def _write_summary_workbook(path: Path, *, te: float) -> None:
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [te]}).to_excel(
+        path, sheet_name="Summary", index=False
+    )
+
+
+def _comparison_fixture(tmp_path: Path) -> dict[str, object]:
+    runs_root = tmp_path / "runs"
+    prior_dir = runs_root / "prior_a"
+    alt_dir = runs_root / "prior_b"
+    current_dir = runs_root / "current"
+    for directory in (prior_dir, alt_dir, current_dir):
+        directory.mkdir(parents=True)
+
+    prior_a_output = prior_dir / "prior_a.xlsx"
+    prior_b_output = alt_dir / "prior_b.xlsx"
+    current_output = current_dir / "current.xlsx"
+    _write_summary_workbook(prior_a_output, te=0.02)
+    _write_summary_workbook(prior_b_output, te=0.05)
+    _write_summary_workbook(current_output, te=0.03)
+
+    prior_a_manifest = prior_dir / "manifest.json"
+    prior_b_manifest = alt_dir / "manifest.json"
+    current_manifest = current_dir / "manifest.json"
+    _write_valid_manifest(
+        prior_a_manifest,
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=42,
+        config={"N_SIMULATIONS": 1000, "external_pa_capital": 200},
+        output_path=prior_a_output,
+    )
+    _write_valid_manifest(
+        prior_b_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=99,
+        config={"N_SIMULATIONS": 2000, "external_pa_capital": 300},
+        output_path=prior_b_output,
+    )
+    _write_valid_manifest(
+        current_manifest,
+        timestamp="2026-01-03T00:00:00+00:00",
+        seed=42,
+        config={"N_SIMULATIONS": 1000, "external_pa_capital": 300},
+        output_path=current_output,
+        previous_run=str(prior_a_manifest),
+    )
+
+    summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.04]})
+    return {
+        "current_output": current_output,
+        "current_manifest": current_manifest,
+        "prior_a_manifest": prior_a_manifest,
+        "prior_b_manifest": prior_b_manifest,
+        "summary": summary,
+    }
+
+
+def test_chosen_run_drives_tables_panel_and_packet(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    import pa_core.reporting.export_packet as export_packet
+
+    module = _load_results_module()
+    main = module["main"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = fixture["current_manifest"]
+    prior_b_manifest = fixture["prior_b_manifest"]
+    summary = fixture["summary"]
+    current_output.write_bytes(b"placeholder")
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    prior_label = module["_earlier_run_label"](
+        json.loads(prior_b_manifest.read_text()), prior_b_manifest
+    )
+    fake_st.session_state[session_key] = prior_label
+
+    packet_kwargs: dict[str, object] = {}
+
+    async def _capture_packet(**kwargs: object) -> tuple[str, str]:
+        packet_kwargs.update(kwargs)
+        return ("packet.pptx", "packet.xlsx")
+
+    monkeypatch.setattr(export_packet, "create_export_packet_async", _capture_packet)
+
+    def _run_export_button(_st_obj: object, *, factory, **_kwargs: object) -> None:
+        asyncio.run(factory())
+
+    render_comparison = module["_render_comparison_panel"]
+    captured_panel: dict[str, object] = {}
+
+    def _render_compare_wrapper(**kwargs: object) -> object:
+        captured_panel.update(kwargs)
+        return render_comparison(
+            **{**kwargs, "render_panel": lambda **_panel_kwargs: None},
+        )
+
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+            "manifest_path_for_output": lambda _xlsx: current_manifest,
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": _render_compare_wrapper,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": _run_export_button,
+        }
+    )
+
+    main()
+
+    metric_tables = [frame for frame in fake_st.dataframes if "Metric" in frame.columns]
+    assert metric_tables
+    assert metric_tables[0].loc[0, "Previous"] == pytest.approx(0.05)
+    assert captured_panel["chosen_prior"].manifest_path == prior_b_manifest.resolve()
+    assert packet_kwargs["prev_manifest"] == json.loads(prior_b_manifest.read_text())
+    assert packet_kwargs["prev_summary_df"] is not None
+    assert packet_kwargs["prev_summary_df"]["monthly_TE"].iloc[0] == pytest.approx(0.05)
+
+
+def test_choosing_another_run_changes_the_table(tmp_path) -> None:
+    module = _load_results_module()
+    main = module["main"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = fixture["current_manifest"]
+    prior_b_manifest = fixture["prior_b_manifest"]
+    summary = fixture["summary"]
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    prior_label = module["_earlier_run_label"](
+        json.loads(prior_b_manifest.read_text()), prior_b_manifest
+    )
+    fake_st.session_state[session_key] = prior_label
+
+    current_output.write_bytes(b"placeholder")
+
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+            "manifest_path_for_output": lambda _xlsx: current_manifest,
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": lambda **_kwargs: None,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": lambda *_args, **_kwargs: None,
+        }
+    )
+
+    main()
+
+    metric_tables = [frame for frame in fake_st.dataframes if "Metric" in frame.columns]
+    assert metric_tables[0].loc[0, "Previous"] == pytest.approx(0.05)
+
+
+def test_different_seed_is_named(tmp_path) -> None:
+    module = _load_results_module()
+    main = module["main"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = fixture["current_manifest"]
+    prior_b_manifest = fixture["prior_b_manifest"]
+    summary = fixture["summary"]
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    prior_label = module["_earlier_run_label"](
+        json.loads(prior_b_manifest.read_text()), prior_b_manifest
+    )
+    fake_st.session_state[session_key] = prior_label
+    current_output.write_bytes(b"placeholder")
+
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+            "manifest_path_for_output": lambda _xlsx: current_manifest,
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": lambda **_kwargs: None,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": lambda *_args, **_kwargs: None,
+        }
+    )
+
+    main()
+
+    assert any("Seed differs between runs" in message for message in fake_st.markdowns)
+
+
+def test_manifests_are_not_changed(tmp_path) -> None:
+    module = _load_results_module()
+    main = module["main"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = fixture["current_manifest"]
+    prior_a_manifest = fixture["prior_a_manifest"]
+    summary = fixture["summary"]
+
+    before_current = current_manifest.read_text()
+    before_prior = prior_a_manifest.read_text()
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    prior_label = module["_earlier_run_label"](
+        json.loads(prior_a_manifest.read_text()), prior_a_manifest
+    )
+    fake_st.session_state[session_key] = prior_label
+    current_output.write_bytes(b"placeholder")
+
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+            "manifest_path_for_output": lambda _xlsx: current_manifest,
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": lambda **_kwargs: None,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": lambda *_args, **_kwargs: None,
+        }
+    )
+
+    main()
+
+    assert current_manifest.read_text() == before_current
+    assert prior_a_manifest.read_text() == before_prior

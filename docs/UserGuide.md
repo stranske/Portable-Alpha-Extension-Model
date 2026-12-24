@@ -845,6 +845,8 @@ pa run \
 **Dashboard Export:**
 The Streamlit dashboard also includes an "Export Committee Packet" button on the Results page for one-click generation of professional reports.
 
+On the **Results** page, the **Compare with** drop-down lists earlier runs in the same output tree whose `manifest.json` files can be read. Each entry shows the run timestamp and the prior output workbook file name. The list defaults to the prior run recorded in the current manifest's `previous_run` field when that manifest is still available; otherwise it starts on **None**. Picking a run updates configuration and metric comparison tables, the LLM comparison panel, and the committee packet export for this session only. The choice is stored in Streamlit session state and never written back to either manifest.
+
 > **Dependency Note**
 > PNG/PDF/PPTX exports require the `kaleido` Python package and a local Chrome/Chromium install.
 > Install Kaleido (preferred static renderer) with:

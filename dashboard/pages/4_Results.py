@@ -7,6 +7,7 @@ import json
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -39,8 +40,13 @@ from pa_core.contracts import (
     list_summary_combinations,
     manifest_path_for_output,
     select_portfolio_total,
+    validate_manifest_payload,
 )
 from pa_core.llm.compare_runs import load_prior_manifest, load_prior_summary
+from pa_core.reporting.run_diff import build_run_diff
+
+_COMPARE_WITH_NONE_LABEL = "None"
+_COMPARE_WITH_SESSION_PREFIX = "results_compare_with_manifest"
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,20 @@ class _PreviousRunAvailability:
     message: str | None
     prior_manifest: dict | None = None
     prior_summary: pd.DataFrame | None = None
+
+
+@dataclass(frozen=True)
+class _EarlierRunOption:
+    manifest_path: Path
+    label: str
+    sort_instant: datetime
+
+
+@dataclass(frozen=True)
+class _ChosenPriorRun:
+    manifest_path: Path | None
+    manifest: dict | None
+    summary: pd.DataFrame | None
 
 
 def _prior_output_path(prior_manifest: dict | None, prior_manifest_path: Path) -> Path | None:
@@ -68,6 +88,247 @@ def _prior_output_path(prior_manifest: dict | None, prior_manifest_path: Path) -
     if not output_path.is_absolute():
         output_path = prior_manifest_path.expanduser().parent / output_path
     return output_path
+
+
+def _load_readable_manifest(manifest_path: Path) -> dict | None:
+    try:
+        if not manifest_path.is_file():
+            return None
+        loaded = json.loads(manifest_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict) or not validate_manifest_payload(loaded):
+        return None
+    return loaded
+
+
+def _manifest_instant(manifest: dict, manifest_path: Path) -> datetime:
+    timestamp = manifest.get("timestamp")
+    if isinstance(timestamp, str) and timestamp.strip():
+        try:
+            return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(manifest_path.stat().st_mtime, tz=timezone.utc)
+
+
+def _format_manifest_run_date(instant: datetime) -> str:
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _manifest_output_basename(manifest: dict, manifest_path: Path) -> str:
+    output_path = _prior_output_path(manifest, manifest_path)
+    if output_path is not None:
+        return output_path.name
+    cli_args = manifest.get("cli_args")
+    if isinstance(cli_args, dict):
+        output = cli_args.get("output")
+        if isinstance(output, str) and output.strip():
+            return Path(output).name
+    return manifest_path.name
+
+
+def _earlier_run_label(manifest: dict, manifest_path: Path) -> str:
+    instant = _manifest_instant(manifest, manifest_path)
+    run_date = _format_manifest_run_date(instant)
+    file_name = _manifest_output_basename(manifest, manifest_path)
+    return f"{run_date} — {file_name}"
+
+
+def _discover_earlier_run_options(
+    current_manifest_path: Path,
+    current_manifest: dict,
+) -> list[_EarlierRunOption]:
+    current_resolved = current_manifest_path.expanduser().resolve()
+    current_instant = _manifest_instant(current_manifest, current_manifest_path)
+    search_roots: list[Path] = []
+    parent = current_manifest_path.expanduser().parent
+    if parent.is_dir():
+        search_roots.append(parent.resolve())
+        grandparent = parent.parent
+        if grandparent.is_dir():
+            search_roots.append(grandparent.resolve())
+
+    options_by_path: dict[Path, _EarlierRunOption] = {}
+    seen: set[Path] = {current_resolved}
+    for root in search_roots:
+        for candidate_path in root.rglob("manifest.json"):
+            resolved = candidate_path.expanduser().resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            manifest = _load_readable_manifest(resolved)
+            if manifest is None:
+                continue
+            instant = _manifest_instant(manifest, resolved)
+            if instant >= current_instant:
+                continue
+            options_by_path[resolved] = _EarlierRunOption(
+                manifest_path=resolved,
+                label=_earlier_run_label(manifest, resolved),
+                sort_instant=instant,
+            )
+
+    prev_ref = current_manifest.get("previous_run")
+    if isinstance(prev_ref, str) and prev_ref.strip():
+        prev_resolved = Path(prev_ref).expanduser().resolve()
+        if prev_resolved not in seen:
+            manifest = _load_readable_manifest(prev_resolved)
+            if manifest is not None:
+                options_by_path[prev_resolved] = _EarlierRunOption(
+                    manifest_path=prev_resolved,
+                    label=_earlier_run_label(manifest, prev_resolved),
+                    sort_instant=_manifest_instant(manifest, prev_resolved),
+                )
+
+    return sorted(options_by_path.values(), key=lambda option: option.sort_instant, reverse=True)
+
+
+def _compare_with_session_key(xlsx: str) -> str:
+    return f"{_COMPARE_WITH_SESSION_PREFIX}::{Path(xlsx).resolve()}"
+
+
+def _render_compare_with_selector(
+    *,
+    xlsx: str,
+    manifest_data: dict | None,
+    current_manifest_path: Path | None,
+) -> Path | None:
+    """Render the Compare with list; persist the choice in session state only."""
+
+    session_key = _compare_with_session_key(xlsx)
+    if not isinstance(manifest_data, dict) or current_manifest_path is None:
+        st.selectbox(
+            "Compare with",
+            [_COMPARE_WITH_NONE_LABEL],
+            index=0,
+            key=session_key,
+            disabled=True,
+        )
+        return None
+
+    earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
+    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in earlier_options]
+    label_to_path = {option.label: option.manifest_path for option in earlier_options}
+
+    default_index = 0
+    prev_ref = manifest_data.get("previous_run")
+    if isinstance(prev_ref, str) and prev_ref.strip():
+        prev_resolved = Path(prev_ref).expanduser().resolve()
+        for index, option in enumerate(earlier_options, start=1):
+            if option.manifest_path.resolve() == prev_resolved:
+                default_index = index
+                break
+
+    if session_key not in st.session_state:
+        st.session_state[session_key] = labels[default_index]
+    elif st.session_state[session_key] not in labels:
+        st.session_state[session_key] = labels[default_index]
+
+    chosen_label = st.selectbox("Compare with", labels, key=session_key)
+    if chosen_label == _COMPARE_WITH_NONE_LABEL:
+        return None
+    return label_to_path.get(chosen_label)
+
+
+def _resolve_chosen_prior_run(chosen_manifest_path: Path | None) -> _ChosenPriorRun:
+    if chosen_manifest_path is None:
+        return _ChosenPriorRun(None, None, None)
+    resolved = chosen_manifest_path.expanduser().resolve()
+    manifest = _load_readable_manifest(resolved)
+    if manifest is None:
+        return _ChosenPriorRun(resolved, None, None)
+    try:
+        prior_summary, _ = load_prior_summary(manifest, manifest_path=resolved)
+    except Exception:
+        prior_summary = None
+    return _ChosenPriorRun(resolved, manifest, prior_summary)
+
+
+def _cli_index_path(manifest: dict) -> str | None:
+    cli_args = manifest.get("cli_args")
+    if isinstance(cli_args, dict):
+        index = cli_args.get("index")
+        if isinstance(index, str) and index.strip():
+            return index.strip()
+    data_files = manifest.get("data_files")
+    if isinstance(data_files, dict) and data_files:
+        first_key = next(iter(data_files))
+        if isinstance(first_key, str):
+            return first_key
+    return None
+
+
+def _config_simulation_count(manifest: dict) -> object | None:
+    config = manifest.get("config")
+    if not isinstance(config, dict):
+        return None
+    for key in ("N_SIMULATIONS", "n_simulations", "Number of simulations"):
+        if key in config:
+            return config.get(key)
+    return None
+
+
+def _runtime_difference_notices(
+    current_manifest: dict,
+    prior_manifest: dict,
+) -> list[str]:
+    notices: list[str] = []
+    prior_seed = prior_manifest.get("seed")
+    current_seed = current_manifest.get("seed")
+    if prior_seed != current_seed:
+        notices.append(
+            f"Seed differs between runs ({prior_seed} vs {current_seed}); "
+            "changes in results may come from this."
+        )
+
+    prior_index = _cli_index_path(prior_manifest)
+    current_index = _cli_index_path(current_manifest)
+    if prior_index != current_index:
+        notices.append(
+            f"Index file differs between runs ({prior_index} vs {current_index}); "
+            "changes in results may come from this."
+        )
+
+    prior_sims = _config_simulation_count(prior_manifest)
+    current_sims = _config_simulation_count(current_manifest)
+    if prior_sims != current_sims:
+        notices.append(
+            f"Number of simulations differs between runs ({prior_sims} vs {current_sims}); "
+            "changes in results may come from this."
+        )
+    return notices
+
+
+def _render_run_comparison_tables(
+    *,
+    summary: pd.DataFrame,
+    manifest_data: dict | None,
+    chosen_prior: _ChosenPriorRun,
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    if (
+        not isinstance(manifest_data, dict)
+        or chosen_prior.manifest is None
+        or chosen_prior.summary is None
+    ):
+        return None, None
+
+    for notice in _runtime_difference_notices(manifest_data, chosen_prior.manifest):
+        st.markdown(notice)
+
+    cfg_diff_df, metric_diff_df = build_run_diff(
+        manifest_data,
+        chosen_prior.manifest,
+        summary,
+        chosen_prior.summary,
+    )
+    st.subheader("Configuration changes")
+    st.dataframe(cfg_diff_df, use_container_width=True)
+    st.subheader("Metric changes")
+    st.dataframe(metric_diff_df, use_container_width=True)
+    return cfg_diff_df, metric_diff_df
 
 
 def _check_previous_run_availability(
@@ -200,12 +461,43 @@ def _render_comparison_panel(
     manifest_data: dict | None,
     xlsx: str,
     combination: str | None = None,
+    chosen_prior: _ChosenPriorRun | None = None,
     render_panel: Callable[..., None] = render_comparison_llm_panel,
 ) -> _PreviousRunAvailability:
     """Render comparison panel or a specific availability message."""
 
     st.subheader("LLM Comparison")
-    availability = _check_previous_run_availability(manifest_data)
+    if (
+        chosen_prior is not None
+        and chosen_prior.manifest is not None
+        and chosen_prior.summary is not None
+        and chosen_prior.manifest_path is not None
+    ):
+        availability = _PreviousRunAvailability(
+            available=True,
+            prior_manifest_path=chosen_prior.manifest_path,
+            message=None,
+            prior_manifest=chosen_prior.manifest,
+            prior_summary=chosen_prior.summary,
+        )
+    elif chosen_prior is not None and chosen_prior.manifest_path is not None:
+        availability = _PreviousRunAvailability(
+            available=False,
+            prior_manifest_path=chosen_prior.manifest_path,
+            message=(
+                "Comparison unavailable: unreadable prior manifest or missing prior output workbook "
+                f"for `{chosen_prior.manifest_path}`."
+            ),
+        )
+    else:
+        availability = _PreviousRunAvailability(
+            available=False,
+            prior_manifest_path=None,
+            message=(
+                "Comparison unavailable: choose an earlier run in Compare with, or leave "
+                f"`{_COMPARE_WITH_NONE_LABEL}` to skip comparison."
+            ),
+        )
     if availability.available and availability.prior_manifest_path is not None:
         run_key = f"{Path(xlsx).resolve()}::{availability.prior_manifest_path.resolve()}"
         current_fingerprint = _payload_fingerprint(summary, manifest_data, combination=combination)
@@ -374,6 +666,20 @@ def main() -> None:
         elif hasattr(st, "info"):
             st.info(total_selection.reason)
 
+    current_manifest_path = manifest_path if manifest_path.exists() else None
+    chosen_manifest_path = _render_compare_with_selector(
+        xlsx=xlsx,
+        manifest_data=manifest_data,
+        current_manifest_path=current_manifest_path,
+    )
+    chosen_prior = _resolve_chosen_prior_run(chosen_manifest_path)
+    if chosen_manifest_path is not None:
+        _render_run_comparison_tables(
+            summary=summary,
+            manifest_data=manifest_data,
+            chosen_prior=chosen_prior,
+        )
+
     _render_explain_results(
         summary=summary,
         manifest_data=manifest_data,
@@ -385,6 +691,7 @@ def main() -> None:
         manifest_data=manifest_data,
         xlsx=xlsx,
         combination=selected_combination,
+        chosen_prior=chosen_prior,
     )
 
     if "Config" in summary.columns:
@@ -475,24 +782,9 @@ def main() -> None:
             }
             base_name = f"committee_packet_{int(time.time())}"
 
-            prev_manifest_data = None
-            prev_summary_df = None
-            prev_manifest_path = None
-            if manifest_data:
-                prev_ref = manifest_data.get("previous_run")
-                if isinstance(prev_ref, str):
-                    candidate = Path(prev_ref)
-                    if candidate.exists():
-                        prev_manifest_path = candidate
-            if prev_manifest_path is not None:
-                try:
-                    prev_manifest_data = json.loads(prev_manifest_path.read_text())
-                    prev_out = _prior_output_path(prev_manifest_data, prev_manifest_path)
-                    if prev_out and prev_out.exists():
-                        prev_summary_df = pd.read_excel(prev_out, sheet_name=SUMMARY_SHEET_NAME)
-                except Exception:
-                    prev_manifest_data = None
-                    prev_summary_df = None
+            prev_manifest_data = chosen_prior.manifest
+            prev_summary_df = chosen_prior.summary
+            prev_manifest_path = chosen_prior.manifest_path
 
             stress_delta_df = None
             try:
