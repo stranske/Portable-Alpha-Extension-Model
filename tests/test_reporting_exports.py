@@ -200,6 +200,21 @@ def test_export_to_excel_includes_tornado_snapshot(tmp_path: Path) -> None:
     ws = wb["Sensitivity"]
     assert ws._images, "Expected tornado chart snapshot in Sensitivity sheet"
 
+    # Fractional returns render as percent so deltas read as percentage points.
+    header = [cell.value for cell in ws[1]]
+    for col_name, expected in {
+        "Base": "0.00%",
+        "Minus": "0.00%",
+        "Plus": "0.00%",
+        "Low": "0.000%",
+        "High": "0.000%",
+        "DeltaAbs": "0.000%",
+    }.items():
+        col_idx = header.index(col_name) + 1
+        cells = [ws.cell(row=r, column=col_idx) for r in range(2, ws.max_row + 1)]
+        assert cells and all(c.number_format == expected for c in cells), col_name
+    assert ws.cell(row=2, column=header.index("Parameter") + 1).number_format == "General"
+
 
 def test_export_to_excel_includes_sunburst_snapshot(tmp_path: Path) -> None:
     from pa_core.reporting.excel import export_to_excel
