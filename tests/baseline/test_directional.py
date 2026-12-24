@@ -65,9 +65,10 @@ def test_directional(scen, baseline_summary, record_property):
         reads: set[str] = set()
         variant_summary = adapter.run(patch, read_keys=reads)
         priority = _PRIORITY_READ_BY_SCENARIO[scen["id"]]
-        assert priority in reads, (
+        read_error = (
             f"{scen['id']}: expected computational read of {priority!r}, got {sorted(reads)!r}"
         )
+        assert priority in reads, read_error
         record_property("computational_read", f"{scen['id']}: read {priority!r}")
     else:
         variant_summary = adapter.run(patch)

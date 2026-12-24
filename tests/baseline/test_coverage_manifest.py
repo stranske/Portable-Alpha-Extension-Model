@@ -87,9 +87,10 @@ def test_enforced_mean_return_scenarios_read_priority_param(catalog, scenario_id
     scen = next(item for item in catalog["scenarios"] if item["id"] == scenario_id)
     reads: set[str] = set()
     adapter.run(_variant_patch(scen), read_keys=reads)
-    assert priority_param in reads, (
+    read_error = (
         f"{scenario_id}: expected computational read of {priority_param!r}, got {sorted(reads)!r}"
     )
+    assert priority_param in reads, read_error
 
 
 def test_joint_correlation_fields_retain_computational_read_gate(catalog):
