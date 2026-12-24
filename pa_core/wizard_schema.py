@@ -321,6 +321,7 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         cfg.analysis_mode = mode
 
     elif mode == AnalysisMode.RETURNS:
+        cfg.analysis_mode = mode
         # Ensure balanced, non-zero sleeves for return analysis
         if cfg.external_pa_capital == 0:
             cfg.external_pa_capital = 1.0
