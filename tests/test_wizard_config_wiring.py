@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 import streamlit as st
 
+import dashboard.cli as dashboard_cli
 from pa_core.backend import SUPPORTED_BACKENDS
 from pa_core.config import ModelConfig
 from pa_core.units import convert_mean
@@ -55,6 +56,32 @@ def _stale_step_2_state() -> _SessionState:
 def test_get_default_config_analysis_mode_matches_requested_mode(mode: AnalysisMode) -> None:
     cfg = get_default_config(mode)
     assert cfg.analysis_mode == mode
+
+
+def test_wizard_yaml_and_pa_cli_args_share_analysis_mode() -> None:
+    """Exported wizard YAML and pa run args must use the same analysis_mode."""
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        build_yaml = module["_build_yaml_from_config"]
+        config = get_default_config(AnalysisMode.ALPHA_SHARES)
+
+        yaml_dict = build_yaml(config)
+        model_config = ModelConfig.model_validate(yaml_dict)
+
+        args = dashboard_cli.build_pa_core_args(
+            "scenario.yml",
+            "index.csv",
+            "output.xlsx",
+            use_seed=False,
+            seed_value=None,
+            analysis_mode=model_config.analysis_mode,
+        )
+
+        assert yaml_dict["analysis_mode"] == "alpha_shares"
+        assert args[args.index("--mode") + 1] == "alpha_shares"
+    finally:
+        st.session_state.clear()
 
 
 def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
