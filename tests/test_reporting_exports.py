@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
 import numpy as np
@@ -86,6 +87,55 @@ def test_export_sweep_results_preserves_cvar_diagnostics(tmp_path: Path, monkeyp
     row = dict(zip(header, first_row))
     for column in CVAR_DIAGNOSTIC_COLUMNS:
         assert isinstance(row[column], (int, float))
+
+
+@pytest.mark.parametrize(
+    "param_key,param_values",
+    [
+        ("mu_H", [0.01, 0.02]),
+        ("external_pa_capital", [100.0, 150.0]),
+    ],
+)
+def test_export_sweep_results_includes_parameter_columns_in_summary(
+    tmp_path: Path, monkeypatch, param_key: str, param_values: list[float]
+) -> None:
+    from pa_core.reporting import sweep_excel
+
+    results = [
+        {
+            "combination_id": idx + 1,
+            "parameters": {param_key: value},
+            "summary": pd.DataFrame(
+                {"Agent": ["Base"], "terminal_AnnReturn": [0.05], "monthly_AnnVol": [0.1]}
+            ),
+        }
+        for idx, value in enumerate(param_values)
+    ]
+
+    def _raise_make(*_args, **_kwargs):
+        raise RuntimeError("no image")
+
+    monkeypatch.setattr(sweep_excel.risk_return, "make", _raise_make)
+
+    out_path = tmp_path / f"sweep_{param_key}.xlsx"
+    export_sweep_results(results, filename=str(out_path))
+
+    wb = openpyxl.load_workbook(out_path)
+    header = [cell.value for cell in next(wb["Summary"].iter_rows(max_row=1))]
+    assert param_key in header
+
+    rows = list(wb["Summary"].iter_rows(min_row=2, max_row=wb["Summary"].max_row, values_only=True))
+    values = [dict(zip(header, row))[param_key] for row in rows]
+    assert set(values) == set(param_values)
+
+    meta_ws = wb["Metadata"]
+    meta = {
+        row[0].value: row[1].value
+        for row in meta_ws.iter_rows(min_row=2, max_row=meta_ws.max_row, values_only=False)
+        if row[0].value is not None
+    }
+    documented = json.loads(meta["sweep_parameter_keys"])
+    assert param_key in documented
 
 
 def test_export_sweep_results_writes_summary_when_empty(tmp_path: Path) -> None:

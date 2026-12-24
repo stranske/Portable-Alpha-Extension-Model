@@ -40,6 +40,29 @@ __all__ = [
 _SUMMARY_COLUMNS = [*SUMMARY_REQUIRED_COLUMNS, SUMMARY_COMBINATION_COLUMN]
 
 
+def _attach_sweep_parameters(
+    summary: pd.DataFrame, parameters: Mapping[str, Any] | None
+) -> pd.DataFrame:
+    """Add swept parameter values as columns, matching ``sweep_results_to_dataframe``."""
+    for key, val in (parameters or {}).items():
+        summary[key] = val
+    return summary
+
+
+def sweep_summary_frame(res: SweepResult) -> pd.DataFrame | None:
+    """Normalize a sweep result summary with parameters and combination label."""
+    summary_obj = res["summary"]
+    if not isinstance(summary_obj, pd.DataFrame):
+        return None
+    summary = normalize_summary_columns(summary_obj.copy())
+    _attach_sweep_parameters(summary, res.get("parameters"))
+    summary["terminal_ShortfallProb"] = summary.get(
+        "terminal_ShortfallProb", theme.DEFAULT_SHORTFALL_PROB
+    )
+    summary[SUMMARY_COMBINATION_COLUMN] = sweep_combination_label(res["combination_id"])
+    return summary
+
+
 def export_sweep_results(
     results: Iterable[SweepResult],
     filename: str = "Sweep.xlsx",
@@ -49,28 +72,28 @@ def export_sweep_results(
     """Write sweep results to an Excel workbook with one sheet per combination."""
     all_summary: pd.DataFrame | None = None
     results_list = list(results)
+    meta_dict: dict[str, Any] = dict(metadata) if metadata else {}
+    param_keys = sorted({key for res in results_list for key in res.get("parameters", {})})
+    if param_keys:
+        meta_dict["sweep_parameter_keys"] = param_keys
 
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        if metadata:
+        if meta_dict:
             meta_df = pd.DataFrame(
                 {
-                    "Key": list(metadata.keys()),
-                    "Value": [_serialize_metadata_value(v) for v in metadata.values()],
+                    "Key": list(meta_dict.keys()),
+                    "Value": [_serialize_metadata_value(v) for v in meta_dict.values()],
                 }
             )
             meta_df.to_excel(writer, sheet_name="Metadata", index=False)
         summary_frames = []
         for res in results_list:
             sheet = sweep_combination_label(res["combination_id"])
-            summary_obj = res["summary"]
-            if not isinstance(summary_obj, pd.DataFrame):
+            summary = sweep_summary_frame(res)
+            if summary is None:
                 continue
-            summary = normalize_summary_columns(summary_obj.copy())
-            summary["terminal_ShortfallProb"] = summary.get(
-                "terminal_ShortfallProb", theme.DEFAULT_SHORTFALL_PROB
-            )
-            summary.to_excel(writer, sheet_name=sheet, index=False)
-            summary[SUMMARY_COMBINATION_COLUMN] = sheet
+            per_run = summary.drop(columns=[SUMMARY_COMBINATION_COLUMN], errors="ignore")
+            per_run.to_excel(writer, sheet_name=sheet, index=False)
             summary_frames.append(summary)
 
         if summary_frames:
@@ -152,12 +175,8 @@ async def export_sweep_results_async(
     try:
         summary_frames: list[pd.DataFrame] = []
         for res in results_list:
-            summary_obj = res["summary"]
-            if isinstance(summary_obj, pd.DataFrame):
-                summary = normalize_summary_columns(summary_obj.copy())
-                summary["terminal_ShortfallProb"] = summary.get(
-                    "terminal_ShortfallProb", theme.DEFAULT_SHORTFALL_PROB
-                )
+            summary = sweep_summary_frame(res)
+            if summary is not None:
                 summary_frames.append(summary)
         if summary_frames:
             figs.append(risk_return.make(pd.concat(summary_frames, ignore_index=True)))
