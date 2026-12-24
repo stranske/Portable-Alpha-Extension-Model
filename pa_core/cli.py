@@ -467,6 +467,14 @@ def _main(
         default=None,
         help="Resample index data to target frequency (e.g., daily->monthly)",
     )
+    parser.add_argument(
+        "--allow-zero-filled-months",
+        action="store_true",
+        help=(
+            "Continue when --resample inserts 0%% returns for months with no valid "
+            "observations (default: fail and list the months)"
+        ),
+    )
     parser.add_argument("--output", default="Outputs.xlsx", help="Output workbook")
     parser.add_argument(
         "--bundle",
@@ -1173,6 +1181,23 @@ def _main(
     # Resample if requested
     if args.resample:
         idx_series = resample_to_monthly(idx_series)
+        resample_quality = idx_series.attrs.get("data_quality", {}).get("resample", {})
+        zero_filled = list(resample_quality.get("zero_filled_months", []))
+        if zero_filled:
+            month_list = ", ".join(zero_filled)
+            detail = (
+                f"{len(zero_filled)} month(s) had no valid index observations and were "
+                f"filled with a 0% return after resampling: {month_list}"
+            )
+            if not args.allow_zero_filled_months:
+                raise SystemExit(
+                    f"Error: {detail}. Fix the source data or pass "
+                    "--allow-zero-filled-months to continue with 0% months."
+                )
+            # Print explicitly so the month list reaches stderr even when warnings
+            # are filtered; the logger record lands in the run-level warnings.
+            print(f"⚠️  Zero-filled index months: {detail}", file=sys.stderr)
+            logger.warning("Zero-filled index months: %s", detail)
 
     # Validate frequency (defaults to monthly). When the user explicitly declares
     # --index-frequency they are overriding detection (the loaders guidance is to

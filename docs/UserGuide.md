@@ -165,6 +165,8 @@ pa run \
   --output Results.xlsx
 ```
 
+Resampling compounds each month's observations. A month with no valid observations (no rows, or only non-numeric values) would compound to a 0% return. By default the run stops and lists those months on stderr. Pass `--allow-zero-filled-months` to keep going with 0% months instead. The run still prints the warning and records the months under `data_quality.resample.zero_filled_months` in `manifest.json`.
+
 If you need to override auto-detection (e.g., for irregular data), use `--index-frequency`:
 ```bash
 pa run --config config.yml --index data.csv --index-frequency monthly
