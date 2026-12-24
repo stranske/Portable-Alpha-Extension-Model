@@ -181,14 +181,31 @@ def resample_to_monthly(series: pd.Series) -> pd.Series:
         return series  # Already monthly
 
     # For returns data, compound within each month: (1+r1)*(1+r2)*...-1
-    # This preserves the total return over the period
+    # This preserves the total return over the period. NaN observations are
+    # skipped by ``prod``; a month with no valid observations compounds to 0.0.
     monthly = series.resample("ME").apply(lambda x: (1 + x).prod() - 1 if len(x) > 0 else 0.0)
     monthly = monthly.dropna()
+
+    # Months with no valid observation were inserted with a 0% return rather
+    # than observed; record them so callers can warn or refuse to run.
+    valid_counts = series.resample("ME").count().reindex(monthly.index, fill_value=0)
+    zero_filled = [ts.strftime("%Y-%m") for ts in valid_counts.index[valid_counts == 0]]
+    resample_quality: dict[str, object] = {
+        "from_frequency": detected,
+        "input_observations": int(len(series)),
+        "nan_observations_dropped": int(series.isna().sum()),
+        "output_months": int(len(monthly)),
+        "zero_filled_month_count": len(zero_filled),
+        "zero_filled_months": zero_filled,
+    }
 
     # Preserve attrs and update frequency
     monthly.attrs = series.attrs.copy()
     monthly.attrs["frequency"] = "monthly"
     monthly.attrs["resampled_from"] = detected
+    data_quality = dict(monthly.attrs.get("data_quality") or {})
+    data_quality["resample"] = resample_quality
+    monthly.attrs["data_quality"] = data_quality
 
     return monthly
 
