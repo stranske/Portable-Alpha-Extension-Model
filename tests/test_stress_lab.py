@@ -611,53 +611,94 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
     stress_summary = pd.DataFrame({"Agent": ["Total"], "Return": [-0.02]})
 
     class _RecordingNumberInputStreamlit(_StressLabStreamlit):
-        def __init__(self) -> None:
+        def __init__(self, user_overrides: dict[str, float] | None = None) -> None:
             super().__init__(run=True, use_sample=False)
+            self.user_overrides = user_overrides or {}
             self.number_input_values: dict[str, object] = {}
+            self.dataframes: list[pd.DataFrame] = []
 
         def number_input(self, label: str, *, value, **_kwargs):
             self.number_input_values[label] = value
-            return value
+            return self.user_overrides.get(label, value)
+
+        def dataframe(self, frame, **_kwargs) -> None:
+            if isinstance(frame, pd.DataFrame):
+                self.dataframes.append(frame.copy())
 
     cases = [
         # Distinct non-default session limits
         (
             {"sleeve_max_te": 0.015, "sleeve_max_breach": 0.25, "sleeve_max_cvar": 0.03},
             (0.015, 0.25, 0.03),
+            None,
+            (0.015, 0.25, 0.03),
         ),
         # Explicit 0.0 limits must be preserved rather than falling back as falsy
         (
             {"sleeve_max_te": 0.0, "sleeve_max_breach": 0.0, "sleeve_max_cvar": 0.0},
+            (0.0, 0.0, 0.0),
+            None,
             (0.0, 0.0, 0.0),
         ),
         # None limits fall back to wizard defaults (0.02, 0.5, 0.05)
         (
             {"sleeve_max_te": None, "sleeve_max_breach": None, "sleeve_max_cvar": None},
             (0.02, 0.5, 0.05),
+            None,
+            (0.02, 0.5, 0.05),
         ),
         # Mixed 0.0, None, and custom limits
         (
             {"sleeve_max_te": 0.0, "sleeve_max_breach": None, "sleeve_max_cvar": 0.08},
             (0.0, 0.5, 0.08),
+            None,
+            (0.0, 0.5, 0.08),
+        ),
+        # Missing session config falls back to wizard defaults
+        (
+            None,
+            (0.02, 0.5, 0.05),
+            None,
+            (0.02, 0.5, 0.05),
+        ),
+        # User-adjusted sidebar overrides flow to reports, tables, and workbook
+        (
+            {"sleeve_max_te": 0.015, "sleeve_max_breach": 0.25, "sleeve_max_cvar": 0.03},
+            (0.015, 0.25, 0.03),
+            {
+                "Max tracking error": 0.04,
+                "Max breach probability": 0.35,
+                "Max monthly CVaR": 0.07,
+            },
+            (0.04, 0.35, 0.07),
         ),
     ]
 
-    for overrides, (expected_te, expected_breach, expected_cvar) in cases:
-        session_cfg = ModelConfig.model_validate(
-            {
-                "N_SIMULATIONS": 100,
-                "N_MONTHS": 6,
-                "financing_mode": "broadcast",
-                "total_fund_capital": 100.0,
-                "external_pa_capital": 30.0,
-                "internal_pa_capital": 30.0,
-                "active_ext_capital": 30.0,
-                "active_share": 0.5,
-                **overrides,
-            }
+    for (
+        overrides,
+        (expected_seed_te, expected_seed_breach, expected_seed_cvar),
+        user_overrides,
+        (expected_used_te, expected_used_breach, expected_used_cvar),
+    ) in cases:
+        session_cfg = (
+            None
+            if overrides is None
+            else ModelConfig.model_validate(
+                {
+                    "N_SIMULATIONS": 100,
+                    "N_MONTHS": 6,
+                    "financing_mode": "broadcast",
+                    "total_fund_capital": 100.0,
+                    "external_pa_capital": 30.0,
+                    "internal_pa_capital": 30.0,
+                    "active_ext_capital": 30.0,
+                    "active_share": 0.5,
+                    **overrides,
+                }
+            )
         )
-        fake_st = _RecordingNumberInputStreamlit()
-        constraint_calls: list[dict[str, float]] = []
+        fake_st = _RecordingNumberInputStreamlit(user_overrides=user_overrides)
+        constraint_calls: list[tuple[pd.DataFrame, dict[str, float]]] = []
         workbook_calls: list[tuple] = []
         summaries = iter([base_summary, stress_summary])
 
@@ -670,11 +711,10 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
 
         def _record_constraint_report(summary, *, max_te, max_breach, max_cvar, **_kwargs):
             constraint_calls.append(
-                {"max_te": max_te, "max_breach": max_breach, "max_cvar": max_cvar}
+                (summary, {"max_te": max_te, "max_breach": max_breach, "max_cvar": max_cvar})
             )
-            return pd.DataFrame(
-                {"Limit": [max_te, max_breach, max_cvar], "Rows": [len(summary)] * 3}
-            )
+            tag = "base" if summary is base_summary else "stressed"
+            return pd.DataFrame({"Stage": [tag] * 3, "Limit": [max_te, max_breach, max_cvar]})
 
         def _record_workbook(*args):
             workbook_calls.append(args)
@@ -701,25 +741,48 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
 
         stress_lab.main()
 
-        assert fake_st.number_input_values["Max tracking error"] == expected_te
-        assert fake_st.number_input_values["Max breach probability"] == expected_breach
-        assert fake_st.number_input_values["Max monthly CVaR"] == expected_cvar
+        assert fake_st.number_input_values["Max tracking error"] == expected_seed_te
+        assert fake_st.number_input_values["Max breach probability"] == expected_seed_breach
+        assert fake_st.number_input_values["Max monthly CVaR"] == expected_seed_cvar
 
         expected_kwargs = {
-            "max_te": expected_te,
-            "max_breach": expected_breach,
-            "max_cvar": expected_cvar,
+            "max_te": expected_used_te,
+            "max_breach": expected_used_breach,
+            "max_cvar": expected_used_cvar,
         }
-        assert constraint_calls == [expected_kwargs, expected_kwargs]
+        assert len(constraint_calls) == 2
+        assert constraint_calls[0][0] is base_summary
+        assert constraint_calls[1][0] is stress_summary
+        assert [kwargs for _, kwargs in constraint_calls] == [expected_kwargs, expected_kwargs]
+
+        displayed_breach_tables = [
+            frame for frame in fake_st.dataframes if "Stage" in frame.columns
+        ]
+        assert len(displayed_breach_tables) == 2
+        assert displayed_breach_tables[0]["Stage"].tolist() == ["base"] * 3
+        assert displayed_breach_tables[0]["Limit"].tolist() == [
+            expected_used_te,
+            expected_used_breach,
+            expected_used_cvar,
+        ]
+        assert displayed_breach_tables[1]["Stage"].tolist() == ["stressed"] * 3
+        assert displayed_breach_tables[1]["Limit"].tolist() == [
+            expected_used_te,
+            expected_used_breach,
+            expected_used_cvar,
+        ]
+
         assert len(workbook_calls) == 1
         base_constraints_arg, stress_constraints_arg = workbook_calls[0][4], workbook_calls[0][5]
+        assert base_constraints_arg["Stage"].tolist() == ["base"] * 3
         assert base_constraints_arg["Limit"].tolist() == [
-            expected_te,
-            expected_breach,
-            expected_cvar,
+            expected_used_te,
+            expected_used_breach,
+            expected_used_cvar,
         ]
+        assert stress_constraints_arg["Stage"].tolist() == ["stressed"] * 3
         assert stress_constraints_arg["Limit"].tolist() == [
-            expected_te,
-            expected_breach,
-            expected_cvar,
+            expected_used_te,
+            expected_used_breach,
+            expected_used_cvar,
         ]
