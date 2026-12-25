@@ -121,6 +121,7 @@ def _coerce_calibration_setting(value: Any, *, allowed: set[str], label: str) ->
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    _bootstrap_script_entrypoint()
     if argv is None:
         argv = sys.argv[1:]
     parser = argparse.ArgumentParser(prog="pa")
@@ -480,14 +481,26 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 def _bootstrap_script_entrypoint() -> None:
     """Support `python pa_core/pa.py` without installing the console script."""
-    if __package__ is not None:
+    if __package__ not in (None, ""):
         return
     pkg_dir = Path(__file__).resolve().parent
     repo_root = pkg_dir.parent
-    sys.path.insert(0, str(repo_root))
+    repo_root_str = str(repo_root)
+    if repo_root_str not in sys.path:
+        sys.path.insert(0, repo_root_str)
     # The interpreter prepends the script directory; drop it so `pa_core/random.py` does not shadow stdlib `random`.
-    script_dir = str(pkg_dir)
-    sys.path[:] = [entry for entry in sys.path if entry != script_dir]
+    cleaned: list[str] = []
+    for entry in sys.path:
+        if not entry:
+            cleaned.append(entry)
+            continue
+        try:
+            if Path(entry).resolve() == pkg_dir:
+                continue
+        except OSError:
+            pass
+        cleaned.append(entry)
+    sys.path[:] = cleaned
 
 
 if __name__ == "__main__":  # pragma: no cover
