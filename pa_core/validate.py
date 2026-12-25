@@ -71,7 +71,10 @@ def main(argv: list[str] | None = None) -> None:
                 print("Missing required field(s): " + ", ".join(missing))
         sys.exit(1)
     if args.schema == "config" and raw_config is not None:
-        _print_config_key_suggestions(raw_config)
+        unknown = unknown_config_keys(raw_config)
+        if unknown:
+            _print_config_key_suggestions(raw_config)
+            sys.exit(1)
     print("OK")
 
 
