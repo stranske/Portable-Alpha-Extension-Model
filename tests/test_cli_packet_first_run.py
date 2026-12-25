@@ -12,6 +12,7 @@ import yaml
 
 import pa_core
 from pa_core.cli import main
+from pa_core.reporting.run_diff import should_build_run_diff
 
 ONE_PX_PNG = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -52,6 +53,17 @@ def test_packet_without_prior_manifest_writes_pptx(
     monkeypatch.chdir(tmp_path)
     _install_fake_viz(monkeypatch)
     monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_args, **_kwargs: None)
+
+    gate_calls: list[tuple[object, object]] = []
+
+    def _record_should_build_run_diff(previous_manifest: object, previous_summary: object) -> bool:
+        gate_calls.append((previous_manifest, previous_summary))
+        return should_build_run_diff(previous_manifest, previous_summary)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.should_build_run_diff",
+        _record_should_build_run_diff,
+    )
 
     def _unexpected_build_run_diff(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("build_run_diff must not run without a prior manifest or summary")
@@ -99,6 +111,10 @@ def test_packet_without_prior_manifest_writes_pptx(
     pptx_path = tmp_path / "result.pptx"
     assert pptx_path.is_file()
     assert pptx_path.stat().st_size > 0
+    assert gate_calls, "packet export must consult should_build_run_diff on first run"
+    prev_manifest_seen, prev_summary_seen = gate_calls[0]
+    assert prev_manifest_seen is None
+    assert isinstance(prev_summary_seen, pd.DataFrame) and prev_summary_seen.empty
 
     excel_path = tmp_path / "result.xlsx"
     assert excel_path.is_file()
