@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import tempfile
 from collections.abc import MutableMapping
@@ -179,6 +180,11 @@ def load_index_returns_from_upload(file: object) -> pd.Series:
         tmp.write(data)
         tmp.flush()
         return load_index_returns(tmp.name)
+
+
+def load_index_returns_from_bytes(data: bytes) -> pd.Series:
+    """Return index returns from raw uploaded CSV bytes."""
+    return load_index_returns_from_upload(io.BytesIO(data))
 
 
 def bundled_asset_timeseries_path() -> Path:
@@ -360,6 +366,7 @@ __all__ = [
     "bundled_sample_index_path",
     "load_bundled_sample_index",
     "load_index_returns_from_upload",
+    "load_index_returns_from_bytes",
     "SAMPLE_ASSET_TIMESERIES_FILENAME",
     "SAMPLE_PORTFOLIO_TEMPLATE_FILENAME",
     "bundled_asset_timeseries_path",
