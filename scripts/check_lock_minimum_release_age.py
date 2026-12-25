@@ -12,13 +12,12 @@ Exits 1 if any newly bumped package is under 3 days old.
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Tuple
 
 # Minimum release age from .github/renovate.json (3 days)
 MINIMUM_RELEASE_AGE_DAYS = 3
@@ -99,7 +98,7 @@ def parse_requirements_lock(lock_content: str) -> Dict[str, str]:
     return packages
 
 
-def get_file_content(commit: str, file_path: str) -> Optional[str]:
+def get_file_content(commit: str, file_path: str) -> str | None:
     """Get file content from a specific commit using git."""
     try:
         result = subprocess.run(
@@ -187,7 +186,7 @@ def get_changed_packages(
     return changed_packages
 
 
-def get_pypi_release_timestamp(package: str, version: str) -> Optional[datetime]:
+def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
     """Get the upload timestamp for a package version from PyPI."""
     import urllib.request
     import urllib.error
@@ -271,7 +270,7 @@ def check_minimum_release_age(
     return len(violations) == 0, violations
 
 
-def is_renovate_pr(pr_title: Optional[str] = None, pr_body: Optional[str] = None) -> bool:
+def is_renovate_pr(pr_title: str | None = None, pr_body: str | None = None) -> bool:
     """Check if this is a Renovate PR based on title/body."""
     if pr_title:
         if "renovate" in pr_title.lower():

@@ -7,28 +7,21 @@ Covers:
 - Script functionality
 """
 
-import json
-import os
 import re
 import subprocess
-import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-import pytest
 
 # Import the module under test
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.check_lock_minimum_release_age import (
-    MINIMUM_RELEASE_AGE,
-    MINIMUM_RELEASE_AGE_DAYS,
     check_minimum_release_age,
     get_changed_packages,
-    get_pypi_release_timestamp,
     is_renovate_pr,
     parse_requirements_lock,
     parse_uv_lock,
