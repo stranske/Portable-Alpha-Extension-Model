@@ -29,7 +29,10 @@ def _convert_csv_to_yaml(csv_path: str, yaml_path: str) -> None:
     """Convert legacy parameters CSV to YAML configuration."""
 
     # Import here to avoid circular imports
-    from .config import get_field_mappings
+    try:
+        from .config import get_field_mappings
+    except ImportError:  # `python pa_core/pa.py` without package context
+        from pa_core.config import get_field_mappings
 
     yaml = _require_yaml()
 
@@ -475,5 +478,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         _convert_csv_to_yaml(args.csv, yaml_path)
 
 
+def _bootstrap_script_entrypoint() -> None:
+    """Support `python pa_core/pa.py` without installing the console script."""
+    if __package__ is not None:
+        return
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent
+    sys.path.insert(0, str(repo_root))
+    # The interpreter prepends the script directory; drop it so `pa_core/random.py` does not shadow stdlib `random`.
+    script_dir = str(pkg_dir)
+    sys.path[:] = [entry for entry in sys.path if entry != script_dir]
+
+
 if __name__ == "__main__":  # pragma: no cover
+    _bootstrap_script_entrypoint()
     main()

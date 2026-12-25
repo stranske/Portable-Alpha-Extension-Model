@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _run_convert(argv_tail: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(_repo_root())}
+    return subprocess.run(
+        [sys.executable, *argv_tail],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "argv_tail",
+    [
+        ["-m", "pa_core.pa", "convert"],
+        [str(_repo_root() / "pa_core" / "pa.py"), "convert"],
+    ],
+)
+def test_convert_cli_as_script_and_module(tmp_path: Path, argv_tail: list[str]) -> None:
+    csv_path = _repo_root() / "templates" / "parameters_template.csv"
+    out_path = tmp_path / "params.yml"
+    result = _run_convert([*argv_tail, str(csv_path), str(out_path)], cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert out_path.is_file()
+    assert out_path.stat().st_size > 0

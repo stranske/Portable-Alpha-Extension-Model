@@ -1501,7 +1501,7 @@ By construction, sleeve CVaR contributions sum exactly to the portfolio CVaR, sa
 Attribution results are available in:
 1. **Excel workbook**: `sleeve_attribution` sheet with per-sleeve breakdown
 2. **Sunburst chart**: Visual decomposition via `pa_core.viz.sunburst`
-3. **CLI output**: `--attribution` flag adds attribution tables to console output
+3. **Run exports**: Attribution and RiskAttribution sheets in the output workbook when data is available (no separate `pa run` flag)
 
 ## Constraint‑aware Sleeve Suggestor & Trade‑off Table
 
