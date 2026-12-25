@@ -183,8 +183,10 @@ def test_single_run_packet_failure_reports_the_failure_class(
 
     monkeypatch.setattr("pa_core.reporting.export_packet.create_export_packet", fail_packet)
 
-    main(_single_run_argv(config, index, output, "--packet"))
+    with pytest.raises(SystemExit) as exc_info:
+        main(_single_run_argv(config, index, output, "--packet"))
 
+    assert exc_info.value.code == 1
     assert f"❌ {expected}" in capsys.readouterr().out
 
 

@@ -108,19 +108,21 @@ def test_sweep_packet_export_failure_is_truthful(
     # imports in main also consult its attribute on pa_core, not only sys.modules.
     monkeypatch.setattr(pa_core, "viz", viz)
     index = Path(__file__).resolve().parents[1] / "data/sp500tr_fred_divyield.csv"
-    main(
-        [
-            "--config",
-            str(config),
-            "--index",
-            str(index),
-            "--output",
-            str(output),
-            "--seed",
-            "123",
-            "--packet",
-        ]
-    )
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(config),
+                "--index",
+                str(index),
+                "--output",
+                str(output),
+                "--seed",
+                "123",
+                "--packet",
+            ]
+        )
+    assert exc_info.value.code == 1
     captured = capsys.readouterr()
     # Both streams are visible to users; conflicting stderr diagnostics or
     # remediation must not pass alongside the expected stdout message.

@@ -153,7 +153,7 @@ def create_export_packet(
 
     cfg_diff_df: pd.DataFrame | None = None
     metric_diff_df: pd.DataFrame | None = None
-    if prev_manifest is not None or prev_summary_df is not None:
+    if not (prev_manifest is None and (prev_summary_df is None or prev_summary_df.empty)):
         prev_sum = prev_summary_df if prev_summary_df is not None else pd.DataFrame()
         cfg_diff_df, metric_diff_df = build_run_diff(manifest, prev_manifest, summary_df, prev_sum)
 
