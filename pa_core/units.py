@@ -42,6 +42,7 @@ from .config import (
     annual_cov_to_monthly,
     annual_mean_to_monthly,
     annual_vol_to_monthly,
+    monthly_mean_to_annual,
 )
 
 Unit = Literal["annual", "monthly"]
@@ -173,9 +174,7 @@ def convert_mean(
         return float(value)
     if from_unit == "annual":
         return annual_mean_to_monthly(value, method=method)
-    if method == "geometric":
-        return float((1.0 + value) ** MONTHS_PER_YEAR - 1.0)
-    return float(value * MONTHS_PER_YEAR)
+    return monthly_mean_to_annual(value, method=method)
 
 
 def convert_volatility(value: float, *, from_unit: Unit, to_unit: Unit) -> float:

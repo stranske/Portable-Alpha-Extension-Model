@@ -73,12 +73,14 @@ class TestAnalysisModeDefaults:
     def test_capital_mode_defaults(self):
         """Test capital mode has appropriate defaults for capital optimization."""
         config = get_default_config(AnalysisMode.CAPITAL)
+        assert config.analysis_mode == AnalysisMode.CAPITAL
         # Should start with internal-only allocation for capital sweep
         assert config.internal_pa_capital > 0
 
     def test_returns_mode_defaults(self):
         """Test returns mode has balanced allocation for return analysis."""
         config = get_default_config(AnalysisMode.RETURNS)
+        assert config.analysis_mode == AnalysisMode.RETURNS
         # Should have balanced allocation across all sleeves
         assert config.external_pa_capital > 0
         assert config.active_ext_capital > 0
@@ -87,6 +89,7 @@ class TestAnalysisModeDefaults:
     def test_alpha_shares_mode_defaults(self):
         """Test alpha shares mode optimizes alpha allocation."""
         config = get_default_config(AnalysisMode.ALPHA_SHARES)
+        assert config.analysis_mode == AnalysisMode.ALPHA_SHARES
         # Should have different alpha fractions for testing
         assert 0 < config.theta_extpa < 1
         assert 0 < config.active_share < 1
@@ -94,6 +97,7 @@ class TestAnalysisModeDefaults:
     def test_vol_mult_mode_defaults(self):
         """Test vol mult mode has conservative volatility settings."""
         config = get_default_config(AnalysisMode.VOL_MULT)
+        assert config.analysis_mode == AnalysisMode.VOL_MULT
         returns_config = get_default_config(AnalysisMode.RETURNS)
 
         # Should have lower volatilities for stress testing

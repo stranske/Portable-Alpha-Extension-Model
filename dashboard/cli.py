@@ -16,6 +16,7 @@ def build_pa_core_args(
     *,
     use_seed: bool,
     seed_value: int | None,
+    analysis_mode: str | None = None,
     extra_args: Iterable[str] | None = None,
 ) -> list[str]:
     """Build pa_core CLI args for a dashboard run."""
@@ -27,6 +28,8 @@ def build_pa_core_args(
         "--output",
         str(output_path),
     ]
+    if analysis_mode is not None:
+        args.extend(["--mode", str(analysis_mode)])
     if use_seed:
         if seed_value is None:
             raise ValueError("Seed value is required when use_seed=True.")

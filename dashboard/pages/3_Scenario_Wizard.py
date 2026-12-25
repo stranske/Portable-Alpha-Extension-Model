@@ -37,7 +37,8 @@ from dashboard.utils import (
 )
 from pa_core import cli as pa_cli
 from pa_core.backend import SUPPORTED_BACKENDS
-from pa_core.config import load_config
+from pa_core.config import annual_mean_to_monthly, load_config, monthly_mean_to_annual
+from pa_core.units import convert_volatility
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
@@ -722,6 +723,27 @@ def _validate_regime_inputs(
     return normalized_regimes, coerced_transition, regime_names
 
 
+def _monthly_mean_to_annual_percent(monthly_mean: float) -> float:
+    """Convert stored monthly mean return to an annual percentage for widget display."""
+    return monthly_mean_to_annual(float(monthly_mean)) * 100.0
+
+
+def _annual_percent_to_monthly_mean(annual_percent: float) -> float:
+    """Convert widget annual percentage input to stored monthly mean return."""
+    return annual_mean_to_monthly(float(annual_percent) / 100.0)
+
+
+def _monthly_vol_to_annual_percent(monthly_vol: float) -> float:
+    """Convert stored monthly volatility to an annual percentage for widget display."""
+    annual = convert_volatility(float(monthly_vol), from_unit="monthly", to_unit="annual")
+    return annual * 100.0
+
+
+def _annual_percent_to_monthly_vol(annual_percent: float) -> float:
+    """Convert widget annual percentage input to stored monthly volatility."""
+    return convert_volatility(float(annual_percent) / 100.0, from_unit="annual", to_unit="monthly")
+
+
 def _normalize_sleeve_constraint_scope(scope: str | None) -> str:
     if scope in ("sleeves", "per_sleeve"):
         return "per_sleeve"
@@ -803,6 +825,7 @@ def _build_yaml_from_config(config: DefaultConfigView) -> Dict[str, Any]:
     yaml_dict: Dict[str, Any] = {
         "N_SIMULATIONS": n_simulations,
         "N_MONTHS": n_months,
+        "return_unit": "monthly",
         "analysis_mode": (
             analysis_mode.value if hasattr(analysis_mode, "value") else str(analysis_mode)
         ),
@@ -954,6 +977,7 @@ def _render_step_1_analysis_mode(config: Any) -> Any:
         # Update config if mode changed
         if selected_mode != config.analysis_mode:
             config = get_default_config(selected_mode)
+        config.analysis_mode = selected_mode
 
     with col2:
         st.markdown("**Simulation Settings:**")
@@ -1563,76 +1587,70 @@ def _render_step_3_returns_risk(config: Any) -> Any:
     with col1:
         st.markdown("**Expected Returns (Annual %):**")
 
-        config.mu_h = (
+        config.mu_h = _annual_percent_to_monthly_mean(
             st.number_input(
                 "In-House Alpha Return [annual %]",
-                value=config.mu_h * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_h),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from in-house alpha generation",
             )
-            / 100
         )
 
-        config.mu_e = (
+        config.mu_e = _annual_percent_to_monthly_mean(
             st.number_input(
                 "Extension Alpha Return [annual %]",
-                value=config.mu_e * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_e),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from active extension strategies",
             )
-            / 100
         )
 
-        config.mu_m = (
+        config.mu_m = _annual_percent_to_monthly_mean(
             st.number_input(
                 "External PA Alpha Return [annual %]",
-                value=config.mu_m * 100,
+                value=_monthly_mean_to_annual_percent(config.mu_m),
                 step=0.5,
                 format="%.2f",
                 help="Expected annual return from external PA managers",
             )
-            / 100
         )
 
     with col2:
         st.markdown("**Volatility (Annual %):**")
 
-        config.sigma_h = (
+        config.sigma_h = _annual_percent_to_monthly_vol(
             st.number_input(
                 "In-House Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_h * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_h),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of in-house alpha",
             )
-            / 100
         )
 
-        config.sigma_e = (
+        config.sigma_e = _annual_percent_to_monthly_vol(
             st.number_input(
                 "Extension Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_e * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_e),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of active extension alpha",
             )
-            / 100
         )
 
-        config.sigma_m = (
+        config.sigma_m = _annual_percent_to_monthly_vol(
             st.number_input(
                 "External PA Alpha Volatility [annual %]",
                 min_value=0.01,
-                value=config.sigma_m * 100,
+                value=_monthly_vol_to_annual_percent(config.sigma_m),
                 step=0.1,
                 format="%.2f",
                 help="Annual volatility of external PA alpha",
             )
-            / 100
         )
 
     # Risk metrics selection
@@ -2047,9 +2065,18 @@ def _render_step_5_review(config: DefaultConfigView) -> bool:
 
     with col2:
         st.markdown("**Expected Returns & Risk:**")
-        st.write(f"• In-House Alpha: {config.mu_h:.2%} ± {config.sigma_h:.2%}")
-        st.write(f"• Extension Alpha: {config.mu_e:.2%} ± {config.sigma_e:.2%}")
-        st.write(f"• External PA Alpha: {config.mu_m:.2%} ± {config.sigma_m:.2%}")
+        st.write(
+            f"• In-House Alpha: {_monthly_mean_to_annual_percent(config.mu_h):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_h):.2f}%"
+        )
+        st.write(
+            f"• Extension Alpha: {_monthly_mean_to_annual_percent(config.mu_e):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_e):.2f}%"
+        )
+        st.write(
+            f"• External PA Alpha: {_monthly_mean_to_annual_percent(config.mu_m):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_m):.2f}%"
+        )
 
         st.markdown("**Key Correlations:**")
         st.write(f"• Index ↔ In-House: {config.rho_idx_h:.2f}")
@@ -2101,18 +2128,18 @@ def _render_step_5_review(config: DefaultConfigView) -> bool:
                     ),
                     (
                         "In-House Return",
-                        f"{last_config.mu_h:.2%}",
-                        f"{config.mu_h:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_h):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_h):.2f}%",
                     ),
                     (
                         "Extension Return",
-                        f"{last_config.mu_e:.2%}",
-                        f"{config.mu_e:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_e):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_e):.2f}%",
                     ),
                     (
                         "External PA Return",
-                        f"{last_config.mu_m:.2%}",
-                        f"{config.mu_m:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_m):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_m):.2f}%",
                     ),
                 ]
 
@@ -2375,6 +2402,7 @@ def main() -> None:
                             output,
                             use_seed=use_seed,
                             seed_value=int(seed_value) if use_seed else None,
+                            analysis_mode=model_config.analysis_mode,
                         )
 
                         with st.spinner("🔄 Running simulation..."):

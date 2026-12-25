@@ -3,10 +3,18 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 import streamlit as st
 
+import dashboard.cli as dashboard_cli
 from pa_core.backend import SUPPORTED_BACKENDS
-from pa_core.config import ModelConfig
+from pa_core.config import (
+    ModelConfig,
+    annual_mean_to_monthly,
+    annual_vol_to_monthly,
+    load_config,
+)
+from pa_core.units import convert_mean, convert_volatility
 from pa_core.wizard_schema import AnalysisMode, RiskMetric, get_default_config
 
 
@@ -47,6 +55,118 @@ def _stale_step_2_state() -> _SessionState:
             "wizard_active_share": 0.7,
         }
     )
+
+
+@pytest.mark.parametrize("mode", list(AnalysisMode))
+def test_get_default_config_analysis_mode_matches_requested_mode(mode: AnalysisMode) -> None:
+    cfg = get_default_config(mode)
+    assert cfg.analysis_mode == mode
+
+
+def test_wizard_yaml_and_pa_cli_args_share_analysis_mode() -> None:
+    """Exported wizard YAML and pa run args must use the same analysis_mode."""
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        build_yaml = module["_build_yaml_from_config"]
+        config = get_default_config(AnalysisMode.ALPHA_SHARES)
+
+        yaml_dict = build_yaml(config)
+        model_config = ModelConfig.model_validate(yaml_dict)
+
+        args = dashboard_cli.build_pa_core_args(
+            "scenario.yml",
+            "index.csv",
+            "output.xlsx",
+            use_seed=False,
+            seed_value=None,
+            analysis_mode=model_config.analysis_mode,
+        )
+
+        assert yaml_dict["analysis_mode"] == "alpha_shares"
+        assert args[args.index("--mode") + 1] == "alpha_shares"
+    finally:
+        st.session_state.clear()
+
+
+def test_issue_2641_capital_default_analysis_mode_regression() -> None:
+    """Regression for #2641: CAPITAL defaults must not keep RETURNS analysis_mode."""
+    view = get_default_config(AnalysisMode.CAPITAL)
+    assert view.mu_h == pytest.approx(1.0 / 300.0)
+    assert view.analysis_mode == AnalysisMode.CAPITAL
+
+
+def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        capital = get_default_config(AnalysisMode.CAPITAL)
+        assert capital.analysis_mode == AnalysisMode.CAPITAL
+
+        alpha_shares = get_default_config(AnalysisMode.ALPHA_SHARES)
+        assert alpha_shares.analysis_mode == AnalysisMode.ALPHA_SHARES
+
+        expected_annual_mu_pct = (
+            convert_mean(capital.mu_h, from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert expected_annual_mu_pct == pytest.approx(4.0, abs=0.1)
+        assert module["_monthly_mean_to_annual_percent"](capital.mu_h) == pytest.approx(
+            4.0, abs=0.1
+        )
+        assert module["_monthly_mean_to_annual_percent"](alpha_shares.mu_h) == pytest.approx(
+            4.0, abs=0.1
+        )
+
+        build_yaml = module["_build_yaml_from_config"]
+        assert build_yaml(capital)["analysis_mode"] == "capital"
+        assert build_yaml(alpha_shares)["analysis_mode"] == "alpha_shares"
+    finally:
+        st.session_state.clear()
+
+
+@pytest.mark.parametrize(
+    "initial_mode,target_mode,yaml_value",
+    [
+        (AnalysisMode.RETURNS, AnalysisMode.CAPITAL, "capital"),
+        (AnalysisMode.RETURNS, AnalysisMode.ALPHA_SHARES, "alpha_shares"),
+        (AnalysisMode.CAPITAL, AnalysisMode.VOL_MULT, "vol_mult"),
+    ],
+)
+def test_step_1_mode_change_exports_matching_analysis_mode(
+    monkeypatch,
+    initial_mode: AnalysisMode,
+    target_mode: AnalysisMode,
+    yaml_value: str,
+) -> None:
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(initial_mode)
+
+        monkeypatch.setattr(module["st"], "subheader", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "markdown", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "info", lambda *args, **kwargs: None)
+        monkeypatch.setattr(module["st"], "caption", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            module["st"], "columns", lambda spec, *args, **kwargs: [_Column(), _Column()]
+        )
+
+        def selectbox(_label, options, index=0, **kwargs):
+            return target_mode
+
+        def number_input(label: str, *args: Any, **kwargs: Any) -> Any:
+            return kwargs.get("value")
+
+        monkeypatch.setattr(module["st"], "selectbox", selectbox)
+        monkeypatch.setattr(module["st"], "number_input", number_input)
+
+        updated = module["_render_step_1_analysis_mode"](config)
+        yaml_dict = module["_build_yaml_from_config"](updated)
+
+        assert updated.analysis_mode == target_mode
+        assert yaml_dict["analysis_mode"] == yaml_value
+    finally:
+        st.session_state.clear()
 
 
 def test_step_1_render_clamps_default_simulations_to_widget_min(monkeypatch) -> None:
@@ -656,5 +776,190 @@ def test_step_3_render_preserves_advanced_regime_and_sleeve_settings(monkeypatch
         assert rendered_widgets["Constraint Scope"]["options"] == ["sleeves", "total", "both"]
         assert rendered_widgets["Constraint Scope"]["index"] == 0
         assert rendered_widgets["Validate constraints on run"]["value"] is True
+    finally:
+        st.session_state.clear()
+
+
+def test_build_yaml_sets_monthly_return_unit_and_reload_preserves_returns_and_vols() -> None:
+    """Exported wizard YAML must declare return_unit=monthly so load_config does not double-convert."""
+    st.session_state.clear()
+    try:
+        build_yaml, _module = _load_build_yaml()
+        config = get_default_config(AnalysisMode.CAPITAL)
+        config.mu_h = annual_mean_to_monthly(0.06)
+        config.mu_e = annual_mean_to_monthly(0.075)
+        config.mu_m = annual_mean_to_monthly(0.045)
+        config.sigma_h = annual_vol_to_monthly(0.12)
+        config.sigma_e = annual_vol_to_monthly(0.09)
+        config.sigma_m = annual_vol_to_monthly(0.06)
+
+        yaml_dict = build_yaml(config)
+        assert yaml_dict["return_unit"] == "monthly"
+
+        reloaded = load_config(yaml_dict)
+        assert reloaded.return_unit == "monthly"
+        assert reloaded.mu_H == pytest.approx(config.mu_h)
+        assert reloaded.mu_E == pytest.approx(config.mu_e)
+        assert reloaded.mu_M == pytest.approx(config.mu_m)
+        assert reloaded.sigma_H == pytest.approx(config.sigma_h)
+        assert reloaded.sigma_E == pytest.approx(config.sigma_e)
+        assert reloaded.sigma_M == pytest.approx(config.sigma_m)
+    finally:
+        st.session_state.clear()
+
+
+def test_step_3_returns_risk_widgets_display_annual_and_store_monthly(monkeypatch) -> None:
+    """Step 3 must show annual % defaults, round-trip unchanged inputs, and store edited inputs as monthly."""
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.CAPITAL)
+        original = (
+            config.mu_h,
+            config.mu_e,
+            config.mu_m,
+            config.sigma_h,
+            config.sigma_e,
+            config.sigma_m,
+        )
+
+        rendered_values: dict[str, float] = {}
+        overrides: dict[str, float] = {}
+
+        def _number_input(label: str, *args: Any, **kwargs: Any) -> Any:
+            value = kwargs.get("value")
+            rendered_values[label] = value
+            selected = overrides.get(label, value)
+            if key := kwargs.get("key"):
+                st.session_state[key] = selected
+            return selected
+
+        def _slider(_label: str, *args: Any, **kwargs: Any) -> Any:
+            value = kwargs.get("value")
+            if key := kwargs.get("key"):
+                st.session_state[key] = value
+            return value
+
+        def _selectbox(_label: str, options: list[Any], index: int = 0, **kwargs: Any) -> Any:
+            value = options[index]
+            if key := kwargs.get("key"):
+                st.session_state[key] = value
+            return value
+
+        def _checkbox(_label: str, *args: Any, **kwargs: Any) -> bool:
+            value = bool(kwargs.get("value", False))
+            if key := kwargs.get("key"):
+                st.session_state[key] = value
+            return value
+
+        monkeypatch.setattr(
+            module["st"], "columns", lambda count: [_Column() for _ in range(count)]
+        )
+        monkeypatch.setattr(module["st"], "expander", lambda *args, **kwargs: _Column())
+        monkeypatch.setattr(module["st"], "number_input", _number_input)
+        monkeypatch.setattr(module["st"], "slider", _slider)
+        monkeypatch.setattr(module["st"], "selectbox", _selectbox)
+        monkeypatch.setattr(
+            module["st"], "multiselect", lambda _l, options, default, **kw: list(default)
+        )
+        monkeypatch.setattr(module["st"], "checkbox", _checkbox)
+        monkeypatch.setattr(module["st"], "button", lambda *args, **kwargs: False)
+        for method in ("subheader", "markdown", "write"):
+            monkeypatch.setattr(module["st"], method, lambda *args, **kwargs: None)
+
+        # Unchanged inputs: check annual % widget defaults and round-trip preservation
+        module["_render_step_3_returns_risk"](config)
+        assert rendered_values["In-House Alpha Return [annual %]"] == pytest.approx(
+            convert_mean(original[0], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert rendered_values["Extension Alpha Return [annual %]"] == pytest.approx(
+            convert_mean(original[1], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert rendered_values["External PA Alpha Return [annual %]"] == pytest.approx(
+            convert_mean(original[2], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert rendered_values["In-House Alpha Volatility [annual %]"] == pytest.approx(
+            convert_volatility(original[3], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert rendered_values["Extension Alpha Volatility [annual %]"] == pytest.approx(
+            convert_volatility(original[4], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert rendered_values["External PA Alpha Volatility [annual %]"] == pytest.approx(
+            convert_volatility(original[5], from_unit="monthly", to_unit="annual") * 100.0
+        )
+        assert (
+            config.mu_h,
+            config.mu_e,
+            config.mu_m,
+            config.sigma_h,
+            config.sigma_e,
+            config.sigma_m,
+        ) == pytest.approx(original)
+
+        # Edited annual % inputs: verify monthly storage on config
+        overrides.update(
+            {
+                "In-House Alpha Return [annual %]": 6.0,
+                "Extension Alpha Return [annual %]": 7.5,
+                "External PA Alpha Return [annual %]": 4.5,
+                "In-House Alpha Volatility [annual %]": 12.0,
+                "Extension Alpha Volatility [annual %]": 9.0,
+                "External PA Alpha Volatility [annual %]": 6.0,
+            }
+        )
+        module["_render_step_3_returns_risk"](config)
+        assert config.mu_h == pytest.approx(annual_mean_to_monthly(0.06))
+        assert config.mu_e == pytest.approx(annual_mean_to_monthly(0.075))
+        assert config.mu_m == pytest.approx(annual_mean_to_monthly(0.045))
+        assert config.sigma_h == pytest.approx(annual_vol_to_monthly(0.12))
+        assert config.sigma_e == pytest.approx(annual_vol_to_monthly(0.09))
+        assert config.sigma_m == pytest.approx(annual_vol_to_monthly(0.06))
+    finally:
+        st.session_state.clear()
+
+
+def test_step_5_review_displays_annualized_returns_and_volatilities(monkeypatch) -> None:
+    """Step 5 review summary and Changes vs Last Run must display annualized return/vol percentages."""
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        last_config = get_default_config(AnalysisMode.CAPITAL)
+        last_config.mu_h = annual_mean_to_monthly(0.04)
+        last_config.mu_e = annual_mean_to_monthly(0.05)
+        last_config.mu_m = annual_mean_to_monthly(0.03)
+
+        config = get_default_config(AnalysisMode.CAPITAL)
+        config.mu_h = annual_mean_to_monthly(0.06)
+        config.mu_e = annual_mean_to_monthly(0.075)
+        config.mu_m = annual_mean_to_monthly(0.045)
+        config.sigma_h = annual_vol_to_monthly(0.12)
+        config.sigma_e = annual_vol_to_monthly(0.09)
+        config.sigma_m = annual_vol_to_monthly(0.06)
+
+        writes: list[str] = []
+        markdowns: list[str] = []
+        session_state = _SessionState({"last_wizard_config": last_config})
+
+        fake_st = MagicMock()
+        fake_st.session_state = session_state
+        fake_st.columns.side_effect = lambda spec, *args, **kwargs: [
+            _Column() for _ in range(spec if isinstance(spec, int) else len(spec))
+        ]
+        fake_st.expander.return_value = _Column()
+        fake_st.write.side_effect = lambda msg, *args, **kwargs: writes.append(str(msg))
+        fake_st.markdown.side_effect = lambda msg, *args, **kwargs: markdowns.append(str(msg))
+        fake_st.button.return_value = False
+        fake_st.checkbox.return_value = True
+        fake_st.number_input.side_effect = lambda _l, *args, **kwargs: kwargs.get("value")
+        monkeypatch.setitem(module["_render_step_5_review"].__globals__, "st", fake_st)
+
+        module["_render_step_5_review"](config)
+
+        assert "• In-House Alpha: 6.00% ± 12.00%" in writes
+        assert "• Extension Alpha: 7.50% ± 9.00%" in writes
+        assert "• External PA Alpha: 4.50% ± 6.00%" in writes
+        assert "• **In-House Return**: 4.00% → 6.00%" in markdowns
+        assert "• **Extension Return**: 5.00% → 7.50%" in markdowns
+        assert "• **External PA Return**: 3.00% → 4.50%" in markdowns
     finally:
         st.session_state.clear()

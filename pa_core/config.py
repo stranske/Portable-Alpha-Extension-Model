@@ -53,6 +53,15 @@ def annual_mean_to_monthly(
     return float(value / MONTHS_PER_YEAR)
 
 
+def monthly_mean_to_annual(
+    value: float, *, method: Literal["simple", "geometric"] = DEFAULT_MEAN_CONVERSION
+) -> float:
+    """Convert a monthly mean return to an annual mean."""
+    if method == "geometric":
+        return float((1.0 + value) ** MONTHS_PER_YEAR - 1.0)
+    return float(value * MONTHS_PER_YEAR)
+
+
 def annual_vol_to_monthly(value: float) -> float:
     """Convert an annual volatility to a monthly volatility."""
     return value / math.sqrt(MONTHS_PER_YEAR)
@@ -76,6 +85,7 @@ __all__ = [
     "CANONICAL_RETURN_UNIT",
     "DEFAULT_MEAN_CONVERSION",
     "annual_mean_to_monthly",
+    "monthly_mean_to_annual",
     "annual_vol_to_monthly",
     "annual_cov_to_monthly",
 ]
