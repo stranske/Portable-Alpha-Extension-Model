@@ -22,7 +22,7 @@ from dashboard.utils import (
     current_scenario_config,
     friendly_validation_error_message,
     load_bundled_sample_index,
-    load_index_returns_from_upload as _read_index_csv,
+    _read_index_csv,
 )
 from pa_core.config import ModelConfig
 from pa_core.orchestrator import SimulatorOrchestrator

@@ -22,7 +22,7 @@ from dashboard.utils import (
     bump_session_token,
     friendly_validation_error_message,
     load_bundled_sample_index,
-    load_index_returns_from_upload as _read_index_csv,
+    _read_index_csv,
     make_grid_cache_key,
 )
 from pa_core.contracts import (
