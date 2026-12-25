@@ -134,6 +134,16 @@ def test_load_config_invalid_yaml_raises_config_error(tmp_path) -> None:
         load_config(bad_path)
 
 
+def test_load_config_ignores_calibration_metadata() -> None:
+    config_data = base_config()
+    config_data["calibration"] = {
+        "settings": {"mean_shrinkage": 0.0},
+        "series": {},
+        "correlations": [],
+    }
+    load_config(config_data)
+
+
 def test_unknown_config_keys_rejected() -> None:
     config_data = base_config()
     config_data["fee_shedule"] = {"InternalPA": {"mgmt_fee_bps": 50.0}}

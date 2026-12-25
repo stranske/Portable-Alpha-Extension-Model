@@ -116,6 +116,10 @@ def get_field_mappings(model_class: type[BaseModel] | None = None) -> Dict[str, 
     return mappings
 
 
+# Top-level YAML keys preserved in calibrated parameter files but not ModelConfig fields.
+MODEL_CONFIG_METADATA_KEYS = frozenset({"calibration"})
+
+
 def model_config_accepted_keys(model_class: type[BaseModel] | None = None) -> set[str]:
     """Return YAML keys accepted by ``ModelConfig`` (field names and aliases)."""
     if model_class is None:
@@ -140,7 +144,11 @@ def unknown_config_keys(
 ) -> list[str]:
     """List top-level YAML keys that ``ModelConfig`` does not recognize."""
     accepted = model_config_accepted_keys(model_class)
-    return [key for key in data if key not in accepted]
+    return [
+        key
+        for key in data
+        if key not in accepted and key not in MODEL_CONFIG_METADATA_KEYS
+    ]
 
 
 def suggest_config_key_corrections(
@@ -1380,8 +1388,15 @@ def load_config(path: str | Path | Dict[str, Any]) -> ModelConfig:
                 schedule_path = Path(schedule_path)
                 if not schedule_path.is_absolute():
                     data["financing_schedule_path"] = p.parent.joinpath(schedule_path).resolve()
+    model_data = data
+    if isinstance(data, dict):
+        model_data = {
+            key: value
+            for key, value in data.items()
+            if key not in MODEL_CONFIG_METADATA_KEYS
+        }
     try:
-        cfg = ModelConfig(**data)
+        cfg = ModelConfig(**model_data)
     except ValidationError as e:  # pragma: no cover - explicit failure
         msg = str(e)
         if isinstance(data, dict):

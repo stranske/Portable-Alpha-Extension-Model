@@ -46,7 +46,6 @@ def test_config_diff_function():
             "external_pa_capital": 200.0,
             "internal_pa_capital": 200.0,
             "active_ext_capital": 200.0,
-            "external_alpha_frac": 0.5,
             "active_share": 0.5,
             "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
         }
@@ -61,7 +60,6 @@ def test_config_diff_function():
             "external_pa_capital": 400.0,  # Changed
             "internal_pa_capital": 200.0,
             "active_ext_capital": 0.0,  # Changed
-            "external_alpha_frac": 0.5,
             "active_share": 0.5,
             "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
         }
@@ -106,7 +104,6 @@ def test_config_diff_with_stress_preset():
             "external_pa_capital": 200.0,
             "internal_pa_capital": 200.0,
             "active_ext_capital": 200.0,
-            "external_alpha_frac": 0.5,
             "active_share": 0.5,
             "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
         }
@@ -156,7 +153,6 @@ def test_config_diff_empty_when_identical():
         "external_pa_capital": 200.0,
         "internal_pa_capital": 200.0,
         "active_ext_capital": 200.0,
-        "external_alpha_frac": 0.5,
         "active_share": 0.5,
         "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
     }
@@ -185,7 +181,6 @@ def test_config_diff_detects_all_key_differences():
             "external_pa_capital": 200.0,
             "internal_pa_capital": 200.0,
             "active_ext_capital": 200.0,
-            "external_alpha_frac": 0.5,
             "active_share": 0.5,
             "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
         }
@@ -200,7 +195,6 @@ def test_config_diff_detects_all_key_differences():
             "external_pa_capital": 200.0,
             "internal_pa_capital": 200.0,
             "active_ext_capital": 200.0,
-            "external_alpha_frac": 0.5,
             "active_share": 0.5,
             "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
         }
