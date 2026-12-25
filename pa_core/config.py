@@ -1119,6 +1119,8 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_agents(self) -> "ModelConfig":
+        from .agents.registry import registered_agent_names, resolve_agent_type
+
         errors: list[str] = []
         names = [agent.name for agent in self.agents]
         if not names:
@@ -1148,7 +1150,30 @@ class ModelConfig(BaseModel):
                 f"{extra_hint}"
             )
 
+        known_agent_types = registered_agent_names()
+        known_agent_type_set = set(known_agent_types)
+        known_display = ", ".join(known_agent_types)
         for idx, agent in enumerate(self.agents):
+            try:
+                resolved_type = resolve_agent_type(agent.name, agent.extra)
+            except ValueError as exc:
+                errors.append(f"agents[{idx}] ({agent.name}): {exc}")
+            else:
+                if resolved_type not in known_agent_type_set:
+                    if resolved_type != agent.name:
+                        errors.append(
+                            f"agents[{idx}] ({agent.name}) references unknown agent_type "
+                            f"'{resolved_type}'. Registered agent types: {known_display}."
+                        )
+                    else:
+                        errors.append(
+                            f"agents[{idx}] ({agent.name}) is not a registered agent name. "
+                            f"Registered agent types: {known_display}. "
+                            "For multiple sleeves of a built-in type (e.g., two external "
+                            "managers), set extra.agent_type to a registered type such as "
+                            "'ExternalPA', or register a plugin via "
+                            "pa_core.agents.registry.register_agent()."
+                        )
             if agent.capital < 0:
                 errors.append(
                     f"agents[{idx}] ({agent.name}) capital must be >= 0; got {agent.capital}"

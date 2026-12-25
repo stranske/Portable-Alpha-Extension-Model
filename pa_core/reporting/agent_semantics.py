@@ -157,26 +157,32 @@ def _build_row(
     implied_share = capital / total_capital if total_capital > 0.0 else 0.0
     notes = ""
     mismatch_flag = False
+    raw_agent_type = extra.get("agent_type")
+    semantic_type = (
+        raw_agent_type.strip()
+        if isinstance(raw_agent_type, str) and raw_agent_type.strip()
+        else name
+    )
 
-    if name == "Base":
+    if semantic_type == "Base":
         beta_coeff = beta_share
         alpha_coeff = alpha_share
         financing_coeff = -beta_share
-    elif name == "ExternalPA":
+    elif semantic_type == "ExternalPA":
         theta = _coerce_share(extra.get("theta_extpa", 0.0))
         beta_coeff = beta_share
         alpha_coeff = beta_share * theta
         financing_coeff = -beta_share
-    elif name == "ActiveExt":
+    elif semantic_type == "ActiveExt":
         active_share = _coerce_share(extra.get("active_share", 0.5))
         beta_coeff = beta_share
         alpha_coeff = beta_share * active_share
         financing_coeff = -beta_share
-    elif name == "InternalPA":
+    elif semantic_type == "InternalPA":
         beta_coeff = 0.0
         alpha_coeff = alpha_share
         financing_coeff = 0.0
-    elif name == "InternalBeta":
+    elif semantic_type == "InternalBeta":
         beta_coeff = beta_share
         alpha_coeff = 0.0
         financing_coeff = -beta_share
@@ -188,9 +194,9 @@ def _build_row(
 
     if total_capital <= 0.0:
         mismatch_flag = False
-    elif name in {"ExternalPA", "ActiveExt", "InternalBeta"}:
+    elif semantic_type in {"ExternalPA", "ActiveExt", "InternalBeta"}:
         mismatch_flag = abs(implied_share - beta_share) > _TOLERANCE
-    elif name == "InternalPA":
+    elif semantic_type == "InternalPA":
         mismatch_flag = abs(implied_share - alpha_share) > _TOLERANCE
     else:
         mismatch_flag = False
