@@ -825,6 +825,7 @@ def _build_yaml_from_config(config: DefaultConfigView) -> Dict[str, Any]:
     yaml_dict: Dict[str, Any] = {
         "N_SIMULATIONS": n_simulations,
         "N_MONTHS": n_months,
+        "return_unit": "monthly",
         "analysis_mode": (
             analysis_mode.value if hasattr(analysis_mode, "value") else str(analysis_mode)
         ),
@@ -2064,9 +2065,18 @@ def _render_step_5_review(config: DefaultConfigView) -> bool:
 
     with col2:
         st.markdown("**Expected Returns & Risk:**")
-        st.write(f"• In-House Alpha: {config.mu_h:.2%} ± {config.sigma_h:.2%}")
-        st.write(f"• Extension Alpha: {config.mu_e:.2%} ± {config.sigma_e:.2%}")
-        st.write(f"• External PA Alpha: {config.mu_m:.2%} ± {config.sigma_m:.2%}")
+        st.write(
+            f"• In-House Alpha: {_monthly_mean_to_annual_percent(config.mu_h):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_h):.2f}%"
+        )
+        st.write(
+            f"• Extension Alpha: {_monthly_mean_to_annual_percent(config.mu_e):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_e):.2f}%"
+        )
+        st.write(
+            f"• External PA Alpha: {_monthly_mean_to_annual_percent(config.mu_m):.2f}% ± "
+            f"{_monthly_vol_to_annual_percent(config.sigma_m):.2f}%"
+        )
 
         st.markdown("**Key Correlations:**")
         st.write(f"• Index ↔ In-House: {config.rho_idx_h:.2f}")
@@ -2118,18 +2128,18 @@ def _render_step_5_review(config: DefaultConfigView) -> bool:
                     ),
                     (
                         "In-House Return",
-                        f"{last_config.mu_h:.2%}",
-                        f"{config.mu_h:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_h):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_h):.2f}%",
                     ),
                     (
                         "Extension Return",
-                        f"{last_config.mu_e:.2%}",
-                        f"{config.mu_e:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_e):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_e):.2f}%",
                     ),
                     (
                         "External PA Return",
-                        f"{last_config.mu_m:.2%}",
-                        f"{config.mu_m:.2%}",
+                        f"{_monthly_mean_to_annual_percent(last_config.mu_m):.2f}%",
+                        f"{_monthly_mean_to_annual_percent(config.mu_m):.2f}%",
                     ),
                 ]
 
