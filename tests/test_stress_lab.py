@@ -608,6 +608,11 @@ def test_stress_lab_main_errors_when_index_resolves_to_none(monkeypatch) -> None
 def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> None:
     """Stress Lab sidebar limits must seed from session ModelConfig and reach constraint reports."""
     stress_lab = load_stress_lab_module()
+    wizard_defaults = (
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_TE,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR,
+    )
     session_returns = pd.Series([0.01, -0.005, 0.02])
     base_summary = pd.DataFrame({"Agent": ["Total"], "Return": [0.01]})
     stress_summary = pd.DataFrame({"Agent": ["Total"], "Return": [-0.02]})
@@ -642,26 +647,26 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
             None,
             (0.0, 0.0, 0.0),
         ),
-        # None limits fall back to wizard defaults (0.02, 0.5, 0.05)
+        # None limits fall back to wizard defaults mirrored in Stress Lab module constants
         (
             {"sleeve_max_te": None, "sleeve_max_breach": None, "sleeve_max_cvar": None},
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
         ),
         # Mixed 0.0, None, and custom limits
         (
             {"sleeve_max_te": 0.0, "sleeve_max_breach": None, "sleeve_max_cvar": 0.08},
-            (0.0, 0.5, 0.08),
+            (0.0, wizard_defaults[1], 0.08),
             None,
-            (0.0, 0.5, 0.08),
+            (0.0, wizard_defaults[1], 0.08),
         ),
         # Missing session config falls back to wizard defaults
         (
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
         ),
         # User-adjusted sidebar overrides flow to reports, tables, and workbook
         (
