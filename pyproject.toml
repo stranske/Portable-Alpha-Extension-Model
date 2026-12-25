@@ -79,6 +79,7 @@ addopts = "-m 'not live_llm'"
 markers = [
     "live_llm: opt-in test that calls a real LLM provider; deselected by default",
     "slow: slower or externally dependent tests skipped by routine keepalive commands",
+    "acceptance_2662: issue #2662 minimumReleaseAge deliberate-break acceptance pair",
 ]
 
 # Coverage counts PRODUCT code only: pa_core/, dashboard/ and design-system/ (the vendored

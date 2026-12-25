@@ -15,8 +15,13 @@ fleet 3-day ``minimumReleaseAge`` policy. Renovate PRs rely on
 
 Resolution path: the finding **reproduces** (see ``TestOriginMainEnforcementGap``);
 this PR fixes Gate enforcement rather than closing the issue as not planned.
-Acceptance is ``TestRegressionPrefixedVerification`` (regression nodes fail on
-merge-base main and pass on this branch).
+Acceptance is ``TestAcceptanceCriterion2662`` (regression nodes fail on merge-base
+main and pass on this branch).
+
+Verification commands (record in PR comments)::
+
+    pytest tests/test_lock_minimum_release_age.py -m "acceptance_2662 and not slow" -v
+    pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
 """
 
 import re
@@ -28,6 +33,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.check_lock_minimum_release_age import (
@@ -558,30 +565,7 @@ class TestMainCLIRegression(unittest.TestCase):
         mock_run.assert_not_called()
 
 
-class TestRegressionPrefixedVerification(unittest.TestCase):
-    """Lockfile minimumReleaseAge regression: fail on pre-fix main, pass after Gate wiring."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls._worktree_root = _PreFixMainWorktree.ensure()
-
-    @classmethod
-    def tearDownClass(cls):
-        _PreFixMainWorktree.remove()
-
-    def test_regression_nodes_fail_on_merge_base_without_gate_fix(self):
-        """Pre-fix main: lockfile age tests fail (no Gate job); confirms bypass reproduced."""
-        exit_code = run_regression_pytest_nodes(self._worktree_root)
-        self.assertNotEqual(
-            exit_code, 0, "expected Gate/lockfile regression to fail on pre-fix main"
-        )
-
-    def test_regression_nodes_pass_on_fixed_branch(self):
-        """Fixed branch: uv.lock / requirements.lock enforcement and Gate wiring pass."""
-        exit_code = run_regression_pytest_nodes(REPO_ROOT)
-        self.assertEqual(exit_code, 0)
-
-
+@pytest.mark.acceptance_2662
 class TestAcceptanceCriterion2662(unittest.TestCase):
     """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
 
