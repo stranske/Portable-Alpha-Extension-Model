@@ -5,12 +5,7 @@ from typing import Dict
 import pytest
 import yaml
 
-from pa_core.config import (
-    ConfigError,
-    load_config,
-    suggest_config_key_corrections,
-    unknown_config_keys,
-)
+from pa_core.config import ConfigError, load_config
 
 
 def base_config() -> Dict[str, object]:
@@ -164,6 +159,8 @@ def test_unknown_config_keys_rejected() -> None:
 
 
 def test_unknown_config_keys_near_miss_suggestions() -> None:
+    from pa_core.config import suggest_config_key_corrections, unknown_config_keys
+
     config_data = base_config()
     config_data["fee_shedule"] = {}
     unknown = unknown_config_keys(config_data)

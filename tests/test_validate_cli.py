@@ -89,6 +89,26 @@ def test_validate_cli_config_unknown_key_rejected(
     assert captured.out.count("did you mean: fee_schedule?") == 1
 
 
+def test_validate_cli_config_unknown_start_date_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {
+        "N_SIMULATIONS": 1,
+        "N_MONTHS": 1,
+        "financing_mode": "broadcast",
+        "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
+        "start_date": "2020-01-01",
+    }
+    path = tmp_path / "conf.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit) as exc:
+        validate.main(["--schema", "config", str(path)])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "start_date" in captured.out
+    assert "not a recognized config field" in captured.out
+
+
 def test_validate_cli_config_ok_with_calibration_metadata(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

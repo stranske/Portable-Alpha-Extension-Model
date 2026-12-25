@@ -264,7 +264,11 @@ class ModelConfig(BaseModel):
     needs both run settings and market data.
     """
 
-    model_config = ConfigDict(populate_by_name=True, frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        populate_by_name=True,
+        frozen=True,
+        extra="forbid",
+    )
 
     _RETURN_UNIT_EXPLICIT_KEYS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "mu_H": {
