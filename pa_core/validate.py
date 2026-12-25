@@ -21,6 +21,17 @@ except ImportError:  # pragma: no cover - dependency optional
 yaml: types.ModuleType | None = _yaml
 
 
+def _print_config_key_suggestions(
+    raw_config: dict[str, object],
+    *,
+    exc_text: str = "",
+) -> None:
+    unknown = unknown_config_keys(raw_config)
+    for line in suggest_config_key_corrections(unknown):
+        if line not in exc_text:
+            print(line)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Validate YAML against a schema")
     parser.add_argument(
@@ -53,18 +64,14 @@ def main(argv: list[str] | None = None) -> None:
         print(exc)
         # For config schema, also surface canonical field names to aid users/tests
         if args.schema == "config" and raw_config is not None:
-            unknown = unknown_config_keys(raw_config)
-            for line in suggest_config_key_corrections(unknown):
-                print(line)
+            _print_config_key_suggestions(raw_config, exc_text=str(exc))
             required = ("N_SIMULATIONS", "N_MONTHS")
             missing = [k for k in required if k not in raw_config]
             if missing:
                 print("Missing required field(s): " + ", ".join(missing))
         sys.exit(1)
     if args.schema == "config" and raw_config is not None:
-        unknown = unknown_config_keys(raw_config)
-        for line in suggest_config_key_corrections(unknown):
-            print(line)
+        _print_config_key_suggestions(raw_config)
     print("OK")
 
 

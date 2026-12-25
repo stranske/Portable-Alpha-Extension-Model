@@ -66,3 +66,41 @@ def test_validate_cli_config_error(tmp_path: Path, capsys: pytest.CaptureFixture
     assert exc.value.code == 1
     captured = capsys.readouterr()
     assert "N_MONTHS" in captured.out
+
+
+def test_validate_cli_config_unknown_key_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {
+        "N_SIMULATIONS": 1,
+        "N_MONTHS": 1,
+        "financing_mode": "broadcast",
+        "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
+        "fee_shedule": {"InternalPA": {"mgmt_fee_bps": 50.0}},
+    }
+    path = tmp_path / "conf.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit) as exc:
+        validate.main(["--schema", "config", str(path)])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "fee_shedule" in captured.out
+    assert "fee_schedule" in captured.out
+    assert captured.out.count("did you mean: fee_schedule?") == 1
+
+
+def test_validate_cli_config_ok_with_calibration_metadata(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = {
+        "N_SIMULATIONS": 1,
+        "N_MONTHS": 1,
+        "financing_mode": "broadcast",
+        "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
+        "calibration": {"settings": {}, "series": {}, "correlations": []},
+    }
+    path = tmp_path / "conf.yml"
+    path.write_text(yaml.safe_dump(data))
+    validate.main(["--schema", "config", str(path)])
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "OK"
