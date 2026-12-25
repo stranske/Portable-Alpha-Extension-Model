@@ -149,11 +149,11 @@ def create_export_packet(
     pptx_path = str(base.with_suffix(".pptx"))
     excel_path = str(base.with_suffix(".xlsx"))
 
-    from .run_diff import build_run_diff
+    from .run_diff import build_run_diff, should_build_run_diff
 
     cfg_diff_df: pd.DataFrame | None = None
     metric_diff_df: pd.DataFrame | None = None
-    if not (prev_manifest is None and (prev_summary_df is None or prev_summary_df.empty)):
+    if should_build_run_diff(prev_manifest, prev_summary_df):
         prev_sum = prev_summary_df if prev_summary_df is not None else pd.DataFrame()
         cfg_diff_df, metric_diff_df = build_run_diff(manifest, prev_manifest, summary_df, prev_sum)
 

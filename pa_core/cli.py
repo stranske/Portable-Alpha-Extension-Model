@@ -309,12 +309,13 @@ def _maybe_print_run_diff(
     current_summary: "pd.DataFrame",
     prev_summary: "pd.DataFrame" | None,
 ) -> None:
-    if prev_manifest is None and (prev_summary is None or prev_summary.empty):
-        return
     import pandas as pd
 
     from .reporting.console import print_run_diff
-    from .reporting.run_diff import build_run_diff
+    from .reporting.run_diff import build_run_diff, should_build_run_diff
+
+    if not should_build_run_diff(prev_manifest, prev_summary):
+        return
 
     prev_summary_df = prev_summary if prev_summary is not None else pd.DataFrame()
     try:
