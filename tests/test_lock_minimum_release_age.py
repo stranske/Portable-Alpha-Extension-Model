@@ -12,6 +12,11 @@ Issue #2662 verification: ``origin/main`` before this change had no
 PR #2659) could merge ``uv.lock`` / ``requirements.lock`` bumps without the
 fleet 3-day ``minimumReleaseAge`` policy. Renovate PRs rely on
 ``renovate/stability-days``; this Gate job closes the bypass for other authors.
+
+Resolution path: the finding **reproduces** (see ``TestOriginMainEnforcementGap``);
+this PR fixes Gate enforcement rather than closing the issue as not planned.
+Acceptance is ``TestRegressionPrefixedVerification`` (regression nodes fail on
+merge-base main and pass on this branch).
 """
 
 import re
@@ -554,6 +559,40 @@ class TestRegressionPrefixedVerification(unittest.TestCase):
         """Fixed branch: uv.lock / requirements.lock enforcement and Gate wiring pass."""
         exit_code = self._run_regression_nodes(REPO_ROOT)
         self.assertEqual(exit_code, 0)
+
+
+class TestAcceptanceCriterion2662(unittest.TestCase):
+    """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
+
+    def test_regression_nodes_cover_gate_and_lockfiles(self):
+        """REGRESSION_PYTEST_NODES exercise Gate wiring and under-72h rejection."""
+        self.assertIn(
+            "tests/test_lock_minimum_release_age.py::TestGateWorkflowWiring",
+            REGRESSION_PYTEST_NODES,
+        )
+        self.assertIn(
+            "tests/test_lock_minimum_release_age.py::TestUnder72hRejection",
+            REGRESSION_PYTEST_NODES,
+        )
+        self.assertIn(
+            "tests/test_lock_minimum_release_age.py::TestMainCLIRegression",
+            REGRESSION_PYTEST_NODES,
+        )
+
+    def test_acceptance_worktree_pair_is_automated(self):
+        """Pre-fix fail / post-fix pass checks live in TestRegressionPrefixedVerification."""
+        self.assertTrue(
+            hasattr(
+                TestRegressionPrefixedVerification,
+                "test_regression_nodes_fail_on_merge_base_without_gate_fix",
+            )
+        )
+        self.assertTrue(
+            hasattr(
+                TestRegressionPrefixedVerification,
+                "test_regression_nodes_pass_on_fixed_branch",
+            )
+        )
 
 
 class TestScriptCLI(unittest.TestCase):
