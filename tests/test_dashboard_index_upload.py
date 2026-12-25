@@ -32,3 +32,6 @@ def test_stress_lab_and_grid_prefer_monthly_tr_column() -> None:
 
     grid = runpy.run_path("dashboard/pages/5_Scenario_Grid.py")
     assert grid["_read_index_csv"](upload).tolist() == expected
+
+    wizard = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+    assert wizard["_read_index_csv_bytes"](REPRODUCTION_INDEX_CSV_BYTES).tolist() == expected

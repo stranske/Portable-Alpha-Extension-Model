@@ -359,6 +359,7 @@ __all__ = [
     "SAMPLE_INDEX_FILENAME",
     "bundled_sample_index_path",
     "load_bundled_sample_index",
+    "load_index_returns_from_upload",
     "SAMPLE_ASSET_TIMESERIES_FILENAME",
     "SAMPLE_PORTFOLIO_TEMPLATE_FILENAME",
     "bundled_asset_timeseries_path",
