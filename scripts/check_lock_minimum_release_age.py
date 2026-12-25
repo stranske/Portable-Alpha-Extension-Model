@@ -24,6 +24,10 @@ MINIMUM_RELEASE_AGE_DAYS = 3
 MINIMUM_RELEASE_AGE = timedelta(days=MINIMUM_RELEASE_AGE_DAYS)
 
 
+class GitError(RuntimeError):
+    """Raised when a git command fails for a reason other than an absent path."""
+
+
 def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
     """Parse uv.lock file content and extract package info with upload times."""
     packages = {}
@@ -57,14 +61,22 @@ def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
             upload_time_str = upload_time_match.group(1)
             try:
                 upload_time = datetime.fromisoformat(upload_time_str.replace("Z", "+00:00"))
+                if upload_time.tzinfo is None:
+                    raise ValueError("upload-time has no timezone")
                 packages[f"{pkg_name}=={pkg_version}"] = {
                     "name": pkg_name,
                     "version": pkg_version,
                     "upload_time": upload_time,
                 }
             except ValueError:
-                # If we can't parse the upload time, skip this package
-                continue
+                # Keep the package but flag the malformed metadata so a changed
+                # package with an unverifiable timestamp fails closed.
+                packages[f"{pkg_name}=={pkg_version}"] = {
+                    "name": pkg_name,
+                    "version": pkg_version,
+                    "upload_time": None,
+                    "invalid_upload_time": upload_time_str,
+                }
         else:
             # No upload time found, still track the package
             packages[f"{pkg_name}=={pkg_version}"] = {
@@ -98,19 +110,38 @@ def parse_requirements_lock(lock_content: str) -> Dict[str, Dict[str, Any]]:
     return packages
 
 
-def get_file_content(commit: str, file_path: str) -> str | None:
-    """Get file content from a specific commit using git."""
+def _run_git(args: List[str]) -> subprocess.CompletedProcess:
+    """Run git, raising GitError when git cannot be executed or times out."""
     try:
-        result = subprocess.run(
-            ["git", "show", f"{commit}:{file_path}"],
+        return subprocess.run(
+            ["git", *args],
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
             timeout=30,
         )
-        return result.stdout
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitError(f"git {' '.join(args)} could not run: {exc}") from exc
+
+
+def get_file_content(commit: str, file_path: str) -> str:
+    """Get file content from a commit; return "" only when the path is absent there.
+
+    Raises GitError for an invalid commit or any unexpected git failure.
+    """
+    verify = _run_git(["rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"])
+    if verify.returncode != 0:
+        raise GitError(f"invalid commit {commit!r}: {verify.stderr.strip()}")
+
+    exists = _run_git(["cat-file", "-e", f"{commit}:{file_path}"])
+    if exists.returncode != 0:
+        # Commit is valid, so a failing cat-file means the path is absent.
+        return ""
+
+    result = _run_git(["show", f"{commit}:{file_path}"])
+    if result.returncode != 0:
+        raise GitError(f"git show {commit}:{file_path} failed: {result.stderr.strip()}")
+    return result.stdout
 
 
 def get_changed_packages(
@@ -124,8 +155,9 @@ def get_changed_packages(
             base_content = get_file_content(base_commit, lock_file)
             head_content = get_file_content(head_commit, lock_file)
 
-            if base_content and head_content:
-                base_packages = parse_uv_lock(base_content)
+            if head_content:
+                # An absent/empty base lockfile means every head package is new.
+                base_packages = parse_uv_lock(base_content or "")
                 head_packages = parse_uv_lock(head_content)
 
                 # Build a mapping by package name for base
@@ -157,8 +189,8 @@ def get_changed_packages(
             base_content = get_file_content(base_commit, lock_file)
             head_content = get_file_content(head_commit, lock_file)
 
-            if base_content and head_content:
-                base_packages = parse_requirements_lock(base_content)
+            if head_content:
+                base_packages = parse_requirements_lock(base_content or "")
                 head_packages = parse_requirements_lock(head_content)
 
                 # Build a mapping by package name for base
@@ -238,13 +270,26 @@ def check_minimum_release_age(
         upload_time = pkg_info.get("upload_time")
         source = pkg_info.get("source", "unknown")
 
+        invalid_upload_time = pkg_info.get("invalid_upload_time")
+        if invalid_upload_time is not None:
+            violations.append(
+                f"{pkg_key} from {source}: malformed or timezone-less upload-time "
+                f"{invalid_upload_time!r}; cannot verify {MINIMUM_RELEASE_AGE_DAYS}-day minimum "
+                "release age"
+            )
+            continue
+
         # If we have upload_time from uv.lock, use it
         if upload_time is None:
             # Try to get from PyPI
             upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
 
         if upload_time is None:
-            # Can't determine age, skip (fail open for now)
+            # Can't determine age: fail closed.
+            violations.append(
+                f"{pkg_key} from {source}: release time could not be determined; "
+                f"cannot verify {MINIMUM_RELEASE_AGE_DAYS}-day minimum release age"
+            )
             continue
 
         age = now - upload_time
@@ -303,18 +348,21 @@ def main():
     lock_files_changed = False
     for lock_file in lock_files_to_check:
         try:
-            result = subprocess.run(
-                ["git", "diff", "--name-only", args.base_commit, args.head_commit, lock_file],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
+            result = _run_git(
+                ["diff", "--name-only", args.base_commit, args.head_commit, "--", lock_file]
             )
-            if lock_file in result.stdout:
-                lock_files_changed = True
-                break
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            continue
+        except GitError as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            sys.exit(1)
+        if result.returncode != 0:
+            print(
+                f"::error::git diff failed for {lock_file}: {result.stderr.strip()}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if lock_file in result.stdout.splitlines():
+            lock_files_changed = True
+            break
 
     if not lock_files_changed:
         if args.verbose:
@@ -322,9 +370,13 @@ def main():
         sys.exit(0)
 
     # Perform the check
-    all_pass, violations = check_minimum_release_age(
-        args.base_commit, args.head_commit, lock_files_to_check
-    )
+    try:
+        all_pass, violations = check_minimum_release_age(
+            args.base_commit, args.head_commit, lock_files_to_check
+        )
+    except GitError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        sys.exit(1)
 
     if all_pass:
         if args.verbose:

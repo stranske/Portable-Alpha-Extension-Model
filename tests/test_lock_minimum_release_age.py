@@ -37,12 +37,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.check_lock_minimum_release_age import (
     MINIMUM_RELEASE_AGE_DAYS,
+    GitError,
     check_minimum_release_age,
     get_changed_packages,
+    get_file_content,
     main,
     parse_requirements_lock,
     parse_uv_lock,
@@ -657,6 +660,298 @@ class TestMainCLIRegression:
         errors = capsys.readouterr().err
         assert "uv-package==2.0.0 from uv.lock" in errors
         assert "pip-package==2.0.0 from requirements.lock" in errors
+
+
+GIT_IDENTITY = ["git", "-c", "user.name=Lock age test", "-c", "user.email=test@example.invalid"]
+NOW = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _uv_lock(version: str, upload_time: str | None) -> str:
+    sdist = f'sdist = {{ upload-time = "{upload_time}" }}\n' if upload_time else ""
+    return f'[[package]]\nname = "pkg"\nversion = "{version}"\n{sdist}'
+
+
+def _commit_files(repo: Path, files: dict[str, str], message: str) -> None:
+    for name, content in files.items():
+        (repo / name).write_text(content, encoding="utf-8")
+    subprocess.run([*GIT_IDENTITY, "add", "-A"], cwd=repo, check=True, timeout=10)
+    subprocess.run(
+        [*GIT_IDENTITY, "commit", "--quiet", "--allow-empty", "-m", message],
+        cwd=repo,
+        check=True,
+        timeout=10,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    subprocess.run([*GIT_IDENTITY, "init", "--quiet"], cwd=tmp_path, check=True, timeout=10)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _run_main(monkeypatch, *argv: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["check_lock_minimum_release_age.py", *argv])
+    with patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime) as clock:
+        clock.now.return_value = NOW
+        with pytest.raises(SystemExit) as raised:
+            main()
+    return raised.value.code
+
+
+class TestFailClosedEdgeCases:
+    """Malformed metadata, lookup failures and missing data must not pass."""
+
+    @pytest.mark.parametrize("bad", ["not-a-date", "2026-12-20T10:00:00"])
+    def test_invalid_uv_lock_upload_time_is_retained_and_flagged(self, bad):
+        packages = parse_uv_lock(_uv_lock("1.0.0", bad))
+
+        assert packages["pkg==1.0.0"]["upload_time"] is None
+        assert packages["pkg==1.0.0"]["invalid_upload_time"] == bad
+
+    @pytest.mark.parametrize("bad", ["not-a-date", "2026-12-20T10:00:00"])
+    def test_invalid_uv_lock_upload_time_fails_check(self, bad):
+        changed = {
+            "pkg==1.0.0": {
+                **parse_uv_lock(_uv_lock("1.0.0", bad))["pkg==1.0.0"],
+                "source": "uv.lock",
+                "change": "added",
+            }
+        }
+        with (
+            patch("scripts.check_lock_minimum_release_age.get_changed_packages") as changed_mock,
+            patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp") as lookup,
+        ):
+            changed_mock.return_value = changed
+            all_pass, violations = check_minimum_release_age("base", "head", ["uv.lock"])
+
+        assert not all_pass
+        assert "pkg==1.0.0 from uv.lock" in violations[0]
+        assert "upload-time" in violations[0]
+        lookup.assert_not_called()
+
+    def test_pypi_lookup_failure_fails_closed(self):
+        changed = {
+            "pkg==1.0.0": {
+                "name": "pkg",
+                "version": "1.0.0",
+                "upload_time": None,
+                "source": "requirements.lock",
+                "change": "added",
+            }
+        }
+        with (
+            patch("scripts.check_lock_minimum_release_age.get_changed_packages") as changed_mock,
+            patch(
+                "scripts.check_lock_minimum_release_age.get_pypi_release_timestamp",
+                return_value=None,
+            ),
+        ):
+            changed_mock.return_value = changed
+            all_pass, violations = check_minimum_release_age("base", "head", ["requirements.lock"])
+
+        assert not all_pass
+        assert len(violations) == 1
+        assert "pkg==1.0.0 from requirements.lock" in violations[0]
+        assert "could not be determined" in violations[0]
+
+    def test_pypi_network_error_returns_none(self):
+        import urllib.error
+
+        from scripts.check_lock_minimum_release_age import get_pypi_release_timestamp
+
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+            assert get_pypi_release_timestamp("pkg", "1.0.0") is None
+
+
+class TestGitFailures:
+    def test_get_file_content_invalid_commit_raises(self, repo):
+        _commit_files(repo, {"uv.lock": "x"}, "init")
+
+        with pytest.raises(GitError):
+            get_file_content("0" * 40, "uv.lock")
+
+    def test_get_file_content_absent_path_is_empty(self, repo):
+        _commit_files(repo, {"other.txt": "x"}, "init")
+
+        assert get_file_content("HEAD", "uv.lock") == ""
+
+    def test_get_file_content_returns_content(self, repo):
+        _commit_files(repo, {"uv.lock": "hello"}, "init")
+
+        assert get_file_content("HEAD", "uv.lock") == "hello"
+
+    def test_get_file_content_show_failure_raises(self, repo):
+        _commit_files(repo, {"uv.lock": "hello"}, "init")
+        real_run = subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:2] == ["git", "show"]:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom")
+            return real_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=fake_run), pytest.raises(GitError):
+            get_file_content("HEAD", "uv.lock")
+
+    def test_get_file_content_git_missing_raises(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError("git")):
+            with pytest.raises(GitError):
+                get_file_content("HEAD", "uv.lock")
+
+    def test_main_exits_nonzero_for_invalid_commits(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-12-01T12:00:00Z")}, "one")
+
+        code = _run_main(monkeypatch, "--base-commit", "0" * 40, "--head-commit", "HEAD")
+
+        assert code == 1
+        assert "::error::" in capsys.readouterr().err
+
+    def test_main_exits_nonzero_when_git_show_fails(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-12-01T12:00:00Z")}, "one")
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-01T12:00:00Z")}, "two")
+        real_run = subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:2] == ["git", "show"]:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom")
+            return real_run(cmd, *args, **kwargs)
+
+        with patch("subprocess.run", side_effect=fake_run):
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == 1
+        assert "git show" in capsys.readouterr().err
+
+
+class TestNewLockfiles:
+    """A lockfile absent or empty at base has every head package checked."""
+
+    def test_new_uv_lock_without_base_file_is_checked(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"README.md": "x"}, "base")
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "add lock")
+
+        changed = get_changed_packages("HEAD^", "HEAD", ["uv.lock"])
+        code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert changed["pkg==2.0.0"]["change"] == "added"
+        assert code == 1
+        assert "pkg==2.0.0 from uv.lock" in capsys.readouterr().err
+
+    def test_new_requirements_lock_without_base_file_is_checked(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"README.md": "x"}, "base")
+        _commit_files(repo, {"requirements.lock": "pkg==2.0.0\n"}, "add lock")
+        pypi_release = {"urls": [{"upload_time_iso_8601": "2026-12-24T12:00:00Z"}]}
+
+        with patch(
+            "urllib.request.urlopen", return_value=BytesIO(json.dumps(pypi_release).encode())
+        ):
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == 1
+        assert "pkg==2.0.0 from requirements.lock" in capsys.readouterr().err
+
+    def test_empty_base_lockfile_checks_all_head_packages(self, repo):
+        _commit_files(repo, {"uv.lock": ""}, "empty")
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-12-24T12:00:00Z")}, "fill")
+
+        changed = get_changed_packages("HEAD^", "HEAD", ["uv.lock"])
+
+        assert set(changed) == {"pkg==1.0.0"}
+
+
+class TestMainCLIPaths:
+    def test_main_exits_zero_when_all_changed_packages_old_enough(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "one")
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-20T12:00:00Z")}, "two")
+
+        code = _run_main(
+            monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose"
+        )
+
+        assert code == 0
+        assert "meet minimum release age" in capsys.readouterr().out
+
+    def test_main_exits_zero_when_lockfiles_unchanged(self, repo, monkeypatch):
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "one")
+        _commit_files(repo, {"README.md": "x"}, "two")
+
+        code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == 0
+
+    def test_main_exits_zero_when_no_lockfiles_exist(self, repo, monkeypatch):
+        _commit_files(repo, {"README.md": "x"}, "one")
+
+        assert _run_main(monkeypatch, "--base-commit", "HEAD", "--head-commit", "HEAD") == 0
+
+    def test_main_exits_one_on_malformed_upload_time(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "one")
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "garbage")}, "two")
+
+        code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == 1
+        assert "pkg==2.0.0 from uv.lock" in capsys.readouterr().err
+
+
+class TestGateWorkflowHardening:
+    """pr-00-gate.yml: no template injection, dependabot not exempt, cancelled handled."""
+
+    @staticmethod
+    def _gate() -> dict:
+        path = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_dependabot_is_not_exempt(self):
+        condition = self._gate()["jobs"]["lock-minimum-release-age"]["if"]
+
+        assert "dependabot" not in condition
+        assert "renovate[bot]" in condition
+
+    def test_check_step_does_not_interpolate_pr_metadata_into_shell(self):
+        steps = self._gate()["jobs"]["lock-minimum-release-age"]["steps"]
+        run = next(
+            step["run"] for step in steps if "check_lock_minimum_release_age" in step.get("run", "")
+        )
+
+        assert "${{" not in run
+        assert "--pr-title" not in run
+        assert "--pr-body" not in run
+        assert '"$BASE_SHA"' in run
+        assert '"$HEAD_SHA"' in run
+
+    def test_summary_maps_cancelled_lock_age_to_error(self):
+        steps = self._gate()["jobs"]["summary"]["steps"]
+        script = next(step["run"] for step in steps if "lock_age_result" in step.get("run", ""))
+
+        assert '"$lock_age_result" == "cancelled"' in script
+        assert "Lockfile minimum release age check was cancelled" in script
+
+        def summarize(lock_age_result: str) -> tuple[str, str]:
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "DETECT_RESULT": "success",
+                "DELIVERY_SEAL_RESULT": "success",
+                "PYTHON_RESULT": "success",
+                "CODESPACE_RESULT": "success",
+                "DASHBOARD_RESULT": "success",
+                "INTEGRATION_RESULT": "success",
+                "LOCK_AGE_RESULT": lock_age_result,
+            }
+            prefix = script.split("\ndetect_result=")[0]
+            probe = prefix + '\necho "$state|$description"\n'
+            out = subprocess.run(
+                ["bash", "-c", probe], env=env, capture_output=True, text=True, check=True
+            ).stdout.strip()
+            state, description = out.split("|", 1)
+            return state, description
+
+        assert summarize("cancelled") == (
+            "error",
+            "Lockfile minimum release age check was cancelled",
+        )
+        assert summarize("failure")[0] == "failure"
+        assert summarize("success")[0] == "success"
 
 
 @pytest.mark.acceptance_2662

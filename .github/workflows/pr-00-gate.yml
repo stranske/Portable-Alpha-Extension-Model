@@ -262,8 +262,7 @@ jobs:
     if: >-
       ${{
         needs.detect.outputs.is_docs_only != 'true' &&
-        (github.event.pull_request.user.login != 'renovate[bot]' &&
-         github.event.pull_request.user.login != 'dependabot[bot]')
+        github.event.pull_request.user.login != 'renovate[bot]'
       }}
     runs-on: ubuntu-latest
     steps:
@@ -271,13 +270,14 @@ jobs:
         with:
           fetch-depth: 0  # Need full git history to access base commit
       - name: Run lockfile minimum release age check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           python scripts/check_lock_minimum_release_age.py \
-            --base-commit ${{ github.event.pull_request.base.sha || github.sha }} \
-            --head-commit ${{ github.event.pull_request.head.sha || github.sha }} \
-            --pr-title "${{ github.event.pull_request.title || '' }}" \
-            --pr-body "${{ github.event.pull_request.body || '' }}" \
+            --base-commit "$BASE_SHA" \
+            --head-commit "$HEAD_SHA" \
             --verbose
 
   # ───────────────────────────────────────────────────────────────────────────
@@ -358,6 +358,9 @@ jobs:
           if [[ "$state" == "success" && "$lock_age_result" == "failure" ]]; then
             state="failure"
             description="Lockfile minimum release age check failed"
+          elif [[ "$state" == "success" && "$lock_age_result" == "cancelled" ]]; then
+            state="error"
+            description="Lockfile minimum release age check was cancelled"
           fi
 
           detect_result="${DETECT_RESULT:-skipped}"
