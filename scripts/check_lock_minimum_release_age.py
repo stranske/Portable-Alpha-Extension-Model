@@ -259,17 +259,6 @@ def check_minimum_release_age(
     return len(violations) == 0, violations
 
 
-def is_renovate_pr(pr_title: str | None = None, pr_body: str | None = None) -> bool:
-    """Check if this is a Renovate PR based on title/body."""
-    if pr_title:
-        if "renovate" in pr_title.lower():
-            return True
-    if pr_body:
-        if "renovate" in pr_body.lower():
-            return True
-    return False
-
-
 def main():
     parser = argparse.ArgumentParser(description="Check lockfile minimum release age")
     parser.add_argument(
@@ -282,16 +271,9 @@ def main():
         required=True,
         help="Head commit SHA to check",
     )
-    parser.add_argument(
-        "--pr-title",
-        default="",
-        help="Pull request title (to detect Renovate PRs)",
-    )
-    parser.add_argument(
-        "--pr-body",
-        default="",
-        help="Pull request body (to detect Renovate PRs)",
-    )
+    # Gate filters bot authors before invoking the checker. Accept its legacy metadata flags.
+    parser.add_argument("--pr-title", help=argparse.SUPPRESS)
+    parser.add_argument("--pr-body", help=argparse.SUPPRESS)
     parser.add_argument(
         "--lock-files",
         nargs="+",
@@ -305,12 +287,6 @@ def main():
     )
 
     args = parser.parse_args()
-
-    # Skip check for Renovate PRs (they have their own minimumReleaseAge enforcement)
-    if is_renovate_pr(args.pr_title, args.pr_body):
-        if args.verbose:
-            print("Skipping check for Renovate PR")
-        sys.exit(0)
 
     # Check which lock files actually exist and are changed
     lock_files_to_check = []

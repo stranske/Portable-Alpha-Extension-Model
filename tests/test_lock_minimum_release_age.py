@@ -43,7 +43,6 @@ from scripts.check_lock_minimum_release_age import (
     MINIMUM_RELEASE_AGE_DAYS,
     check_minimum_release_age,
     get_changed_packages,
-    is_renovate_pr,
     main,
     parse_requirements_lock,
     parse_uv_lock,
@@ -307,25 +306,6 @@ appnope==1.0.0 ; sys_platform == 'darwin'
         packages = parse_requirements_lock(lock_content)
 
         assert "appnope==1.0.0" in packages
-
-
-class TestIsRenovatePR(unittest.TestCase):
-    """Tests for Renovate PR detection."""
-
-    def test_renovate_title(self):
-        """Test detection from PR title."""
-        assert is_renovate_pr(pr_title="Update dependency foo to v1.0.0 (Renovate)")
-        assert is_renovate_pr(pr_title="chore(deps): update dependency foo (renovate)")
-
-    def test_renovate_body(self):
-        """Test detection from PR body."""
-        assert is_renovate_pr(pr_body="This PR was created by Renovate bot.")
-        assert is_renovate_pr(pr_body="<!-- renovate -->")
-
-    def test_non_renovate_pr(self):
-        """Test non-Renovate PR detection."""
-        assert not is_renovate_pr(pr_title="Fix bug", pr_body="This fixes a bug.")
-        assert not is_renovate_pr(pr_title="Update dependencies")
 
 
 class TestGetChangedPackages(unittest.TestCase):
@@ -613,7 +593,19 @@ class TestUnder72hRejection(unittest.TestCase):
 class TestMainCLIRegression:
     """Regression: non-Renovate lockfile PRs must fail Gate when packages are under 3 days old."""
 
-    def test_main_exits_one_on_violations_for_agent_pr(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize(
+        ("pr_title", "pr_body"),
+        [
+            pytest.param("Update dependencies", "Bump locked packages.", id="ordinary"),
+            pytest.param("Follow up on Renovate lockfile update", "", id="renovate-in-title"),
+            pytest.param(
+                "Update dependencies", "Compare with Renovate's proposal.", id="renovate-in-body"
+            ),
+        ],
+    )
+    def test_main_exits_one_on_violations_for_agent_pr(
+        self, tmp_path, monkeypatch, capsys, pr_title, pr_body
+    ):
         monkeypatch.chdir(tmp_path)
         git = ["git", "-c", "user.name=Lock age test", "-c", "user.email=test@example.invalid"]
         subprocess.run([*git, "init", "--quiet"], check=True, timeout=10)
@@ -645,7 +637,9 @@ class TestMainCLIRegression:
                 "--head-commit",
                 "HEAD",
                 "--pr-title",
-                "Cursor bootstrap for #2658",
+                pr_title,
+                "--pr-body",
+                pr_body,
             ],
         )
         pypi_release = {"urls": [{"upload_time_iso_8601": "2026-12-24T12:00:00Z"}]}
@@ -663,27 +657,6 @@ class TestMainCLIRegression:
         errors = capsys.readouterr().err
         assert "uv-package==2.0.0 from uv.lock" in errors
         assert "pip-package==2.0.0 from requirements.lock" in errors
-
-    @patch("scripts.check_lock_minimum_release_age.subprocess.run")
-    def test_main_skips_renovate_pr(self, mock_run):
-        with (
-            patch(
-                "sys.argv",
-                [
-                    "check_lock_minimum_release_age.py",
-                    "--base-commit",
-                    "base",
-                    "--head-commit",
-                    "head",
-                    "--pr-title",
-                    "chore(deps): update dependency foo (renovate)",
-                ],
-            ),
-            pytest.raises(SystemExit) as raised,
-        ):
-            main()
-        assert raised.value.code == 0
-        mock_run.assert_not_called()
 
 
 @pytest.mark.acceptance_2662
