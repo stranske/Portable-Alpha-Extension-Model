@@ -1,9 +1,7 @@
 """Tests for the Stress Lab dashboard functionality.
 
-Evidence gap (repo review 2026-12-12, issue #2585): ``test_stress_lab_main_*`` flows stub
-``apply_stress_preset`` and never vary the selected preset to assert in-page stressed metrics
-change. Preset sensitivity remains unverified in CI until a test compares outputs across presets
-without that stub.
+``test_stress_lab_main_*`` flows still stub ``apply_stress_preset`` where the goal is UI wiring
+only. Preset sensitivity is witnessed by ``test_stress_lab_preset_changes_displayed_metrics``.
 """
 
 import importlib.util
@@ -15,7 +13,7 @@ import pandas as pd
 import pytest
 
 from pa_core.config import ModelConfig
-from pa_core.stress import apply_stress_preset
+from pa_core.stress import STRESS_PRESETS, apply_stress_preset
 from pa_core.validators import TEST_TOLERANCE_EPSILON, VOLATILITY_STRESS_MULTIPLIER
 
 
@@ -307,6 +305,60 @@ class _StressLabStreamlit:
         self.calls.append(("error", message))
 
 
+class _StressLabPresetStreamlit(_StressLabStreamlit):
+    """Streamlit fake that captures displayed tables and download payloads."""
+
+    def __init__(
+        self,
+        *,
+        run: bool,
+        use_sample: bool,
+        preset_index: int,
+        uploaded_file=None,
+    ) -> None:
+        super().__init__(run=run, use_sample=use_sample, uploaded_file=uploaded_file)
+        self.preset_index = preset_index
+        self.dataframes: list[pd.DataFrame] = []
+        self.download_payloads: dict[str, bytes] = {}
+
+    def selectbox(self, label: str, *, options, index: int, **_kwargs):
+        if label == "Stress preset":
+            return options[self.preset_index]
+        return options[index]
+
+    def number_input(self, label: str, *, value, **_kwargs):
+        if label == "Number of simulations":
+            return 100
+        if label == "Number of months":
+            return 6
+        return value
+
+    def dataframe(self, frame, **_kwargs) -> None:
+        if isinstance(frame, pd.DataFrame):
+            self.dataframes.append(frame.copy())
+            return
+        styled = getattr(frame, "data", None)
+        if isinstance(styled, pd.DataFrame):
+            self.dataframes.append(styled.copy())
+
+    def download_button(self, label: str, data, *_args, **_kwargs) -> None:
+        self.calls.append(("download", label))
+        if isinstance(data, bytes):
+            self.download_payloads[label] = data
+        else:
+            self.download_payloads[label] = str(data).encode("utf-8")
+
+
+def _run_stress_lab_main_with_preset(
+    monkeypatch, stress_lab, preset_index: int
+) -> _StressLabPresetStreamlit:
+    """Drive ``main()`` with a fixed preset index and real stress preset application."""
+    fake_st = _StressLabPresetStreamlit(run=True, use_sample=True, preset_index=preset_index)
+    _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st)
+    stress_lab.main()
+    return fake_st
+
+
 def _patch_stress_lab_shell(
     monkeypatch, stress_lab, fake_st, *, session_cfg=None, session_index=None
 ):
@@ -337,6 +389,29 @@ def test_read_index_csv_accepts_getvalue_and_rejects_non_numeric() -> None:
         stress_lab._read_index_csv(io.BytesIO(b"date,label\n2026-01-01,calm\n"))
 
 
+def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:
+    """Different presets must change stressed summary and delta downloads (no preset stub)."""
+    stress_lab = load_stress_lab_module()
+    sample_returns = pd.Series([0.01, 0.02, -0.01, 0.005] * 3)
+    monkeypatch.setattr(stress_lab, "load_bundled_sample_index", lambda: sample_returns)
+
+    preset_names = sorted(STRESS_PRESETS.keys())
+    vol_idx = preset_names.index("2008_vol_regime")
+    gap_idx = preset_names.index("2020_gap_day")
+
+    run_vol = _run_stress_lab_main_with_preset(monkeypatch, stress_lab, vol_idx)
+    run_gap = _run_stress_lab_main_with_preset(monkeypatch, stress_lab, gap_idx)
+
+    assert len(run_vol.dataframes) >= 2
+    stressed_vol = run_vol.dataframes[1]
+    stressed_gap = run_gap.dataframes[1]
+    assert not stressed_vol.equals(stressed_gap)
+
+    delta_vol = pd.read_csv(io.BytesIO(run_vol.download_payloads["Download deltas as CSV"]))
+    delta_gap = pd.read_csv(io.BytesIO(run_gap.download_payloads["Download deltas as CSV"]))
+    assert not delta_vol.equals(delta_gap)
+
+
 def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch) -> None:
     stress_lab = load_stress_lab_module()
     fake_st = _StressLabStreamlit(run=True, use_sample=True)
@@ -354,8 +429,18 @@ def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch)
 
     _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st)
     monkeypatch.setattr(stress_lab, "load_bundled_sample_index", lambda: sample_returns)
-    monkeypatch.setattr(stress_lab, "build_sample_model_config", lambda **_kwargs: object())
-    monkeypatch.setattr(stress_lab, "apply_stress_preset", lambda config, _preset: config)
+    monkeypatch.setattr(
+        stress_lab,
+        "build_sample_model_config",
+        lambda **kwargs: ModelConfig.model_validate(
+            {
+                "Number of simulations": 100,
+                "Number of months": 6,
+                "financing_mode": "broadcast",
+                **kwargs,
+            }
+        ),
+    )
     monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
     monkeypatch.setattr(
         stress_lab, "build_constraint_report", lambda *_args, **_kwargs: pd.DataFrame()

@@ -55,11 +55,11 @@ The historical scorecard table above is unchanged (`status 2026-09-20`). This se
 | F3 | Excel, PNG, and board-pack CLI exports | `tests/test_export_backend.py`, `tests/test_cli.py`, `tests/test_cli_packet_diff.py` | PARTIAL; exports exercised under `plotly>=6.7.0,<7`, not Plotly 7 |
 | F4 | Scenario Wizard → Results journey | `tests/test_wizard_run_journey_apptest.py::test_index_uploader_survives_rerun_after_run_click` | EXERCISED |
 | F5 | Scenario Grid sweep, frontier, and promotion | `tests/test_scenario_grid.py` (e.g. `test_main_runs_cached_sweep_and_promotes_clicked_selection`, `test_funded_grid_totals_and_config_roundtrip`) | EXERCISED; grid range and capital inputs vary with compared in-page results |
-| F6 | Stress Lab sample/upload/session run flow | `tests/test_stress_lab.py` (`test_stress_lab_main_*`) | FLOW EXERCISED; preset sensitivity **unverified** (gap below) |
+| F6 | Stress Lab sample/upload/session run flow and preset sensitivity | `tests/test_stress_lab.py` (`test_stress_lab_main_*`, `test_stress_lab_preset_changes_displayed_metrics`) | EXERCISED; `test_stress_lab_preset_changes_displayed_metrics` varies preset without stubbing `apply_stress_preset` and compares stressed summaries and delta downloads |
 
-### Stress Lab preset-sensitivity gap (2026-12-12)
+### Stress Lab preset sensitivity (witnessed 2026-12-25)
 
-Dashboard `main()` tests stub `apply_stress_preset` and do not vary the selected preset to assert stressed metrics change in-page. The gap is documented at the top of `tests/test_stress_lab.py`. Closing it requires a test that compares outputs across presets without stubbing the preset applier.
+`test_stress_lab_preset_changes_displayed_metrics` drives Stress Lab `main()` with distinct presets, uses the real preset applier, and asserts in-page stressed summaries and delta CSV payloads differ across presets. Other `test_stress_lab_main_*` tests may still stub `apply_stress_preset` when exercising upload and session wiring only.
 
 ## Plotly image export (sources)
 
