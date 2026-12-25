@@ -93,6 +93,25 @@ def _prior_output_path(prior_manifest: dict | None, prior_manifest_path: Path) -
     return resolve_manifest_output_path(prior_manifest, manifest_path=prior_manifest_path)
 
 
+def _load_packet_prior_inputs(
+    manifest_data: dict | None,
+) -> tuple[dict | None, pd.DataFrame | None]:
+    """Load prior manifest and Summary sheet for committee packet diffs."""
+    try:
+        prev_manifest_data, prev_manifest_path = load_prior_manifest(manifest_data)
+    except Exception:
+        return None, None
+    if prev_manifest_data is None or prev_manifest_path is None:
+        return None, None
+    try:
+        prev_summary_df, _ = load_prior_summary(
+            prev_manifest_data, manifest_path=prev_manifest_path
+        )
+    except Exception:
+        prev_summary_df = None
+    return prev_manifest_data, prev_summary_df
+
+
 def _load_readable_manifest(manifest_path: Path) -> dict | None:
     try:
         if not manifest_path.is_file():
