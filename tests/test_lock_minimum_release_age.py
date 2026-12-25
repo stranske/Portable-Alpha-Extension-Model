@@ -24,6 +24,7 @@ Verification commands (record in PR comments)::
     pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.check_lock_minimum_release_age import (
+    MINIMUM_RELEASE_AGE_DAYS,
     check_minimum_release_age,
     get_changed_packages,
     is_renovate_pr,
@@ -214,6 +216,33 @@ class TestOriginMainEnforcementGap(unittest.TestCase):
                 "this branch adds pr-00-gate lock-minimum-release-age and the checker script",
             )
             self.assertFalse(origin_enforces)
+
+    def test_renovate_json_cites_fleet_minimum_release_age_preset(self):
+        """Cited policy path: fleet Renovate preset enforces 3-day minimumReleaseAge for Renovate PRs."""
+        renovate_path = REPO_ROOT / ".github" / "renovate.json"
+        config = json.loads(renovate_path.read_text(encoding="utf-8"))
+        extends = config.get("extends") or []
+        self.assertTrue(
+            any("renovate-presets/fleet" in entry for entry in extends),
+            f".github/renovate.json must extend fleet preset for minimumReleaseAge; got {extends}",
+        )
+        self.assertEqual(
+            MINIMUM_RELEASE_AGE_DAYS,
+            3,
+            "Gate checker must match fleet minimumReleaseAge (3 days)",
+        )
+
+    def test_issue_2662_finding_reproduces_gate_fix_not_close_as_not_planned(self):
+        """Task close-as-not-planned branch N/A: gap reproduces on origin/main; this PR adds Gate enforcement."""
+        origin_rev = _rev_parse("origin/main")
+        self.assertFalse(
+            _gate_enforces_minimum_release_age_at(origin_rev),
+            "origin/main still lacks Gate lock-age job (PR #2659 bypass class)",
+        )
+        self.assertTrue(
+            _working_tree_enforces_minimum_release_age(),
+            "fix path: pr-00-gate lock-minimum-release-age + check_lock_minimum_release_age.py",
+        )
 
 
 class TestParseUvLock(unittest.TestCase):
