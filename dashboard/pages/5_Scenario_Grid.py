@@ -22,7 +22,7 @@ from dashboard.utils import (
     bump_session_token,
     friendly_validation_error_message,
     load_bundled_sample_index,
-    load_index_returns_from_upload,
+    load_index_returns_from_upload as _read_index_csv,
     make_grid_cache_key,
 )
 from pa_core.contracts import (
@@ -102,11 +102,6 @@ def _set_grid_cache(cache_key: str, grid_df: pd.DataFrame, y_col: str, total_fun
         oldest = order.pop(0)
         entries.pop(oldest, None)
     st.session_state[_GRID_CACHE_KEY] = cached
-
-
-def _read_index_csv(file) -> pd.Series:
-    """Load uploaded index returns using the shared dashboard CSV loader."""
-    return load_index_returns_from_upload(file)
 
 
 def _read_csv(file) -> pd.DataFrame:

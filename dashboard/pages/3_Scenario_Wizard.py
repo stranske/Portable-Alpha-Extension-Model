@@ -894,7 +894,7 @@ def _temp_yaml_file(data: Dict[str, Any]):
 
 
 def _read_index_csv_bytes(data: bytes) -> pd.Series:
-    """Return index returns from uploaded CSV bytes using the core loader."""
+    """Return index returns from uploaded CSV bytes using the shared dashboard loader."""
     return load_index_returns_from_upload(io.BytesIO(data))
 
 

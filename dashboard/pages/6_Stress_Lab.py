@@ -22,7 +22,7 @@ from dashboard.utils import (
     current_scenario_config,
     friendly_validation_error_message,
     load_bundled_sample_index,
-    load_index_returns_from_upload,
+    load_index_returns_from_upload as _read_index_csv,
 )
 from pa_core.config import ModelConfig
 from pa_core.orchestrator import SimulatorOrchestrator
@@ -33,11 +33,6 @@ from pa_core.reporting.stress_delta import (
     format_delta_table,
 )
 from pa_core.stress import STRESS_PRESET_LABELS, STRESS_PRESETS, apply_stress_preset
-
-
-def _read_index_csv(file) -> pd.Series:
-    """Load uploaded index returns using the same rules as the Scenario Wizard."""
-    return load_index_returns_from_upload(file)
 
 
 def _config_diff(base: ModelConfig, stressed: ModelConfig) -> pd.DataFrame:
