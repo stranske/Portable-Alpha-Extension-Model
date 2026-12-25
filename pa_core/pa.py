@@ -497,8 +497,8 @@ def _bootstrap_script_entrypoint() -> None:
         try:
             if Path(entry).resolve() == pkg_dir:
                 continue
-        except OSError:
-            pass
+        except OSError as exc:
+            print(f"Warning: failed to resolve sys.path entry {entry!r} during entrypoint bootstrap: {exc}", file=sys.stderr)
         cleaned.append(entry)
     sys.path[:] = cleaned
 

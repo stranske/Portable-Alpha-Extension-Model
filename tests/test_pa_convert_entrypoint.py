@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import pa_core.pa as pa_module
+
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
@@ -78,3 +80,42 @@ def test_convert_cli_as_script_from_repo_root_without_pythonpath(tmp_path: Path)
     assert result.returncode == 0, result.stderr
     assert out_path.is_file()
     assert out_path.stat().st_size > 0
+
+
+def test_bootstrap_script_entrypoint_warns_on_resolve_error(monkeypatch, capsys) -> None:
+    """When Path(entry).resolve() raises OSError, _bootstrap_script_entrypoint
+    should retain the entry and emit a warning to stderr."""
+    dummy_entry = "/nonexistent/path/that/causes/oserror"
+    original_path = sys.path.copy()
+    original_package = pa_module.__package__
+    
+    # Set up conditions for bootstrap to run: __package__ must be None or ""
+    monkeypatch.setattr(pa_module, "__package__", None)
+    
+    # Add dummy entry to sys.path
+    sys.path.insert(0, dummy_entry)
+    
+    # Mock Path.resolve to raise OSError for the dummy entry
+    original_resolve = Path.resolve
+    def mock_resolve(self):
+        if str(self) == dummy_entry:
+            raise OSError("mocked resolve error")
+        return original_resolve(self)
+    
+    monkeypatch.setattr(Path, "resolve", mock_resolve)
+    
+    # Call the function
+    pa_module._bootstrap_script_entrypoint()
+    
+    # Entry should still be in sys.path (cleanup continues after OSError)
+    assert dummy_entry in sys.path
+    
+    # Warning should be in stderr
+    captured = capsys.readouterr()
+    assert f"failed to resolve sys.path entry {dummy_entry!r}" in captured.err
+    assert "mocked resolve error" in captured.err
+    
+    # Restore original state
+    sys.path[:] = original_path
+    monkeypatch.setattr(pa_module, "__package__", original_package)
+    monkeypatch.setattr(Path, "resolve", original_resolve)
