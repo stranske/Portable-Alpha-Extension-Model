@@ -134,6 +134,41 @@ def test_load_config_invalid_yaml_raises_config_error(tmp_path) -> None:
         load_config(bad_path)
 
 
+def test_load_config_ignores_calibration_metadata() -> None:
+    config_data = base_config()
+    config_data["calibration"] = {
+        "settings": {"mean_shrinkage": 0.0},
+        "series": {},
+        "correlations": [],
+    }
+    load_config(config_data)
+
+
+def test_unknown_config_keys_rejected() -> None:
+    config_data = base_config()
+    config_data["fee_shedule"] = {"InternalPA": {"mgmt_fee_bps": 50.0}}
+    with pytest.raises(ValueError, match="fee_shedule") as exc_info:
+        load_config(config_data)
+    assert "fee_schedule" in str(exc_info.value)
+
+    config_data = base_config()
+    config_data["start_date"] = "2020-01-01"
+    with pytest.raises(ValueError, match="start_date") as exc_info:
+        load_config(config_data)
+    assert "not a recognized config field" in str(exc_info.value)
+
+
+def test_unknown_config_keys_near_miss_suggestions() -> None:
+    from pa_core.config import suggest_config_key_corrections, unknown_config_keys
+
+    config_data = base_config()
+    config_data["fee_shedule"] = {}
+    unknown = unknown_config_keys(config_data)
+    assert unknown == ["fee_shedule"]
+    lines = suggest_config_key_corrections(unknown)
+    assert lines == ["Unknown key 'fee_shedule'; did you mean: fee_schedule?"]
+
+
 def test_load_config_missing_required_field_raises_value_error() -> None:
     config_data = {
         "N_SIMULATIONS": 1000,

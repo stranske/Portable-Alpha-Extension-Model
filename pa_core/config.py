@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import logging
 import math
 import warnings
@@ -115,6 +116,57 @@ def get_field_mappings(model_class: type[BaseModel] | None = None) -> Dict[str, 
     return mappings
 
 
+# Top-level YAML keys preserved in calibrated parameter files but not ModelConfig fields.
+MODEL_CONFIG_METADATA_KEYS = frozenset({"calibration"})
+
+
+def model_config_accepted_keys(model_class: type[BaseModel] | None = None) -> set[str]:
+    """Return YAML keys accepted by ``ModelConfig`` (field names and aliases)."""
+    if model_class is None:
+        model_class = ModelConfig
+
+    keys: set[str] = set()
+    for field_name, field_info in model_class.model_fields.items():
+        keys.add(field_name)
+        alias = field_info.alias
+        if isinstance(alias, str):
+            keys.add(alias)
+        validation_alias = field_info.validation_alias
+        if isinstance(validation_alias, str):
+            keys.add(validation_alias)
+        elif isinstance(validation_alias, AliasChoices):
+            keys.update(str(choice) for choice in validation_alias.choices)
+    return keys
+
+
+def unknown_config_keys(
+    data: Mapping[str, Any], model_class: type[BaseModel] | None = None
+) -> list[str]:
+    """List top-level YAML keys that ``ModelConfig`` does not recognize."""
+    accepted = model_config_accepted_keys(model_class)
+    return [key for key in data if key not in accepted and key not in MODEL_CONFIG_METADATA_KEYS]
+
+
+def suggest_config_key_corrections(
+    unknown_keys: Sequence[str],
+    *,
+    cutoff: float = 0.6,
+    model_class: type[BaseModel] | None = None,
+) -> list[str]:
+    """Suggest canonical config keys for unrecognized YAML keys."""
+    if not unknown_keys:
+        return []
+    accepted = sorted(model_config_accepted_keys(model_class))
+    lines: list[str] = []
+    for key in unknown_keys:
+        matches = difflib.get_close_matches(key, accepted, n=3, cutoff=cutoff)
+        if matches:
+            lines.append(f"Unknown key '{key}'; did you mean: {', '.join(matches)}?")
+        else:
+            lines.append(f"Unknown key '{key}' is not a recognized config field.")
+    return lines
+
+
 class AgentConfig(BaseModel):
     name: str
     capital: float
@@ -208,7 +260,11 @@ class ModelConfig(BaseModel):
     needs both run settings and market data.
     """
 
-    model_config = ConfigDict(populate_by_name=True, frozen=True)
+    model_config = ConfigDict(
+        populate_by_name=True,
+        frozen=True,
+        extra="forbid",
+    )
 
     _RETURN_UNIT_EXPLICIT_KEYS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "mu_H": {
@@ -795,6 +851,34 @@ class ModelConfig(BaseModel):
         }
 
     @classmethod
+    def _collapse_duplicate_field_aliases(cls, data: dict[str, Any]) -> dict[str, Any]:
+        """Keep one input key per model field so ``extra='forbid'`` validation succeeds."""
+        collapsed = dict(data)
+        for field_name, field_info in cls.model_fields.items():
+            keys_for_field: list[str] = [field_name]
+            alias = field_info.alias
+            if isinstance(alias, str):
+                keys_for_field.append(alias)
+            validation_alias = field_info.validation_alias
+            if isinstance(validation_alias, str):
+                keys_for_field.append(validation_alias)
+            elif isinstance(validation_alias, AliasChoices):
+                keys_for_field.extend(str(choice) for choice in validation_alias.choices)
+            present = [key for key in keys_for_field if key in collapsed]
+            if not present:
+                continue
+            if field_name in present:
+                for key in present:
+                    if key != field_name:
+                        collapsed.pop(key, None)
+                continue
+            source = present[0]
+            collapsed[field_name] = collapsed.pop(source)
+            for key in present[1:]:
+                collapsed.pop(key, None)
+        return collapsed
+
+    @classmethod
     def normalize_share_inputs(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
@@ -914,6 +998,8 @@ class ModelConfig(BaseModel):
         cls._trace_transform(data, "parse_raw")
         for _, transform in cls._transform_pipeline():
             data = transform(data)
+        if isinstance(data, dict):
+            data = cls._collapse_duplicate_field_aliases(data)
         return data
 
     @staticmethod
@@ -1327,10 +1413,21 @@ def load_config(path: str | Path | Dict[str, Any]) -> ModelConfig:
                 schedule_path = Path(schedule_path)
                 if not schedule_path.is_absolute():
                     data["financing_schedule_path"] = p.parent.joinpath(schedule_path).resolve()
+    model_data = data
+    if isinstance(data, dict):
+        model_data = {
+            key: value for key, value in data.items() if key not in MODEL_CONFIG_METADATA_KEYS
+        }
     try:
-        cfg = ModelConfig(**data)
+        cfg = ModelConfig(**model_data)
     except ValidationError as e:  # pragma: no cover - explicit failure
-        raise ValueError(str(e)) from e
+        msg = str(e)
+        if isinstance(data, dict):
+            unknown = unknown_config_keys(data)
+            suggestions = suggest_config_key_corrections(unknown)
+            if suggestions:
+                msg = f"{msg}\n" + "\n".join(suggestions)
+        raise ValueError(msg) from e
     if "terminal_ShortfallProb" not in cfg.risk_metrics:
         raise ConfigError("risk_metrics must include terminal_ShortfallProb")
     return cfg
