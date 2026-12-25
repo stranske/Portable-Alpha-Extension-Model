@@ -1393,17 +1393,9 @@ def _main(
         except (json.JSONDecodeError, FileNotFoundError, PermissionError):
             manifest_data = None
 
-        from .contracts import SUMMARY_COMBINATION_COLUMN, sweep_combination_label
+        from .reporting.sweep_excel import consolidate_sweep_summary, sweep_summary_frame
 
-        summary_frames = []
-        for res in results:
-            summary = res["summary"].copy()
-            summary["terminal_ShortfallProb"] = summary.get("terminal_ShortfallProb", 0.0)
-            summary[SUMMARY_COMBINATION_COLUMN] = sweep_combination_label(res["combination_id"])
-            summary_frames.append(summary)
-        all_summary = (
-            pd.concat(summary_frames, ignore_index=True) if summary_frames else pd.DataFrame()
-        )
+        all_summary = consolidate_sweep_summary(results)
         sweep_fig = None
         sweep_pptx_figs: list[Any] = []
         if not all_summary.empty and any(
@@ -1417,8 +1409,8 @@ def _main(
                 sweep_fig = viz.sharpe_ladder.make(all_summary)
             if flags.pptx:
                 for result in results:
-                    scenario_summary = result["summary"]
-                    if scenario_summary.empty:
+                    scenario_summary = sweep_summary_frame(result)
+                    if scenario_summary is None or scenario_summary.empty:
                         continue
                     if "terminal_ShortfallProb" in scenario_summary.columns:
                         scenario_fig = viz.risk_return.make(scenario_summary)
