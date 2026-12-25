@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from collections.abc import MutableMapping
 from importlib import resources
 from pathlib import Path
@@ -169,6 +170,15 @@ def load_bundled_sample_index() -> pd.Series:
     """
     path = bundled_sample_index_path()
     return load_index_returns(path)
+
+
+def load_index_returns_from_upload(file: object) -> pd.Series:
+    """Return index returns from an uploaded dashboard CSV file-like object."""
+    data = file.getvalue() if hasattr(file, "getvalue") else file.read()
+    with tempfile.NamedTemporaryFile(mode="wb", suffix=".csv") as tmp:
+        tmp.write(data)
+        tmp.flush()
+        return load_index_returns(tmp.name)
 
 
 def bundled_asset_timeseries_path() -> Path:

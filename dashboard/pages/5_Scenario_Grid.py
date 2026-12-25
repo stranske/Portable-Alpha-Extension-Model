@@ -22,6 +22,7 @@ from dashboard.utils import (
     bump_session_token,
     friendly_validation_error_message,
     load_bundled_sample_index,
+    load_index_returns_from_upload,
     make_grid_cache_key,
 )
 from pa_core.contracts import (
@@ -101,6 +102,11 @@ def _set_grid_cache(cache_key: str, grid_df: pd.DataFrame, y_col: str, total_fun
         oldest = order.pop(0)
         entries.pop(oldest, None)
     st.session_state[_GRID_CACHE_KEY] = cached
+
+
+def _read_index_csv(file) -> pd.Series:
+    """Load uploaded index returns using the shared dashboard CSV loader."""
+    return load_index_returns_from_upload(file)
 
 
 def _read_csv(file) -> pd.DataFrame:
@@ -290,14 +296,7 @@ def main() -> None:
 
         try:
             if idx_file is not None:
-                idx_df = _read_csv(idx_file)
-                # Use first numeric column as index series
-                num_cols = [c for c in idx_df.columns if pd.api.types.is_numeric_dtype(idx_df[c])]
-                if not num_cols:
-                    st.error("No numeric column found in index CSV")
-                    return
-                # Ensure a plain pandas Series for type-checker
-                index_series = pd.Series(idx_df[num_cols[0]].dropna().to_numpy())
+                index_series = _read_index_csv(idx_file)
             else:
                 try:
                     index_series = load_bundled_sample_index()
