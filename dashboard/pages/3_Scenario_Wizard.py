@@ -37,8 +37,8 @@ from dashboard.utils import (
 )
 from pa_core import cli as pa_cli
 from pa_core.backend import SUPPORTED_BACKENDS
-from pa_core.config import DEFAULT_MEAN_CONVERSION, load_config
-from pa_core.units import convert_mean, convert_volatility
+from pa_core.config import annual_mean_to_monthly, load_config, monthly_mean_to_annual
+from pa_core.units import convert_volatility
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
@@ -725,23 +725,12 @@ def _validate_regime_inputs(
 
 def _monthly_mean_to_annual_percent(monthly_mean: float) -> float:
     """Convert stored monthly mean return to an annual percentage for widget display."""
-    annual = convert_mean(
-        float(monthly_mean),
-        from_unit="monthly",
-        to_unit="annual",
-        method=DEFAULT_MEAN_CONVERSION,
-    )
-    return annual * 100.0
+    return monthly_mean_to_annual(float(monthly_mean)) * 100.0
 
 
 def _annual_percent_to_monthly_mean(annual_percent: float) -> float:
     """Convert widget annual percentage input to stored monthly mean return."""
-    return convert_mean(
-        float(annual_percent) / 100.0,
-        from_unit="annual",
-        to_unit="monthly",
-        method=DEFAULT_MEAN_CONVERSION,
-    )
+    return annual_mean_to_monthly(float(annual_percent) / 100.0)
 
 
 def _monthly_vol_to_annual_percent(monthly_vol: float) -> float:
