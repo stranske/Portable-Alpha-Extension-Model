@@ -105,3 +105,52 @@ def test_packet_without_prior_manifest_writes_pptx(
     workbook = pd.ExcelFile(excel_path)
     assert "ConfigDiff" not in workbook.sheet_names
     assert "MetricDiff" not in workbook.sheet_names
+
+
+def test_first_run_packet_export_failure_exits_nonzero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """First-run packet errors must not report success or leave a deck on disk."""
+    monkeypatch.chdir(tmp_path)
+    _install_fake_viz(monkeypatch)
+    monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_args, **_kwargs: None)
+
+    def _fail_packet(**_kwargs: object) -> tuple[Path, Path]:
+        raise ValueError("packet unavailable")
+
+    monkeypatch.setattr("pa_core.reporting.export_packet.create_export_packet", _fail_packet)
+
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "single_with_sensitivity",
+            }
+        )
+    )
+    index = Path(__file__).resolve().parents[1] / "data/sp500tr_fred_divyield.csv"
+    output = tmp_path / "result.xlsx"
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(config),
+                "--index",
+                str(index),
+                "--output",
+                str(output),
+                "--seed",
+                "123",
+                "--sensitivity",
+                "--packet",
+            ],
+            emit_deprecation_warning=False,
+        )
+
+    assert exc_info.value.code == 1
+    assert "Export packet failed" in capsys.readouterr().out
+    assert not (tmp_path / "result.pptx").exists(), "failed packet export must not write a deck"
