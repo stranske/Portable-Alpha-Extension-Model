@@ -134,6 +134,18 @@ def test_load_config_invalid_yaml_raises_config_error(tmp_path) -> None:
         load_config(bad_path)
 
 
+def test_unknown_config_keys_rejected() -> None:
+    config_data = base_config()
+    config_data["fee_shedule"] = {"InternalPA": {"mgmt_fee_bps": 50.0}}
+    with pytest.raises(ValueError, match="fee_shedule"):
+        load_config(config_data)
+
+    config_data = base_config()
+    config_data["start_date"] = "2020-01-01"
+    with pytest.raises(ValueError, match="start_date"):
+        load_config(config_data)
+
+
 def test_load_config_missing_required_field_raises_value_error() -> None:
     config_data = {
         "N_SIMULATIONS": 1000,

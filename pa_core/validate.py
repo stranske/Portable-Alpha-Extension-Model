@@ -6,7 +6,11 @@ import types
 
 from pydantic import ValidationError
 
-from .config import load_config
+from .config import (
+    load_config,
+    suggest_config_key_corrections,
+    unknown_config_keys,
+)
 from .schema import load_scenario
 
 _yaml: types.ModuleType | None
@@ -27,6 +31,16 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("path", help="YAML file")
     args = parser.parse_args(argv)
+    raw_config: dict[str, object] | None = None
+    if args.schema == "config" and yaml is not None:
+        try:
+            from pathlib import Path
+
+            loaded = yaml.safe_load(Path(args.path).read_text()) or {}
+            if isinstance(loaded, dict):
+                raw_config = loaded
+        except (FileNotFoundError, PermissionError, yaml.YAMLError):
+            raw_config = None
     try:
         if args.schema == "scenario":
             load_scenario(args.path)
@@ -38,18 +52,19 @@ def main(argv: list[str] | None = None) -> None:
     ) as exc:  # pragma: no cover - reached via SystemExit
         print(exc)
         # For config schema, also surface canonical field names to aid users/tests
-        if args.schema == "config" and yaml is not None:
-            try:
-                from pathlib import Path
-
-                data = yaml.safe_load(Path(args.path).read_text()) or {}
-                required = ("N_SIMULATIONS", "N_MONTHS")
-                missing = [k for k in required if k not in data]
-                if missing:
-                    print("Missing required field(s): " + ", ".join(missing))
-            except (FileNotFoundError, PermissionError, yaml.YAMLError):
-                pass
+        if args.schema == "config" and raw_config is not None:
+            unknown = unknown_config_keys(raw_config)
+            for line in suggest_config_key_corrections(unknown):
+                print(line)
+            required = ("N_SIMULATIONS", "N_MONTHS")
+            missing = [k for k in required if k not in raw_config]
+            if missing:
+                print("Missing required field(s): " + ", ".join(missing))
         sys.exit(1)
+    if args.schema == "config" and raw_config is not None:
+        unknown = unknown_config_keys(raw_config)
+        for line in suggest_config_key_corrections(unknown):
+            print(line)
     print("OK")
 
 
