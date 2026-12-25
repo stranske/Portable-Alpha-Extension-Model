@@ -50,6 +50,7 @@ from scripts.check_lock_minimum_release_age import (
 )
 
 REPO_ROOT = Path(__file__).parent.parent
+pytestmark = pytest.mark.xdist_group("lock_minimum_release_age")
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
 
@@ -100,6 +101,27 @@ def _rev_parse(rev: str) -> str:
     return completed.stdout.strip()
 
 
+@pytest.fixture(scope="module")
+def main_git_history():
+    refspecs = []
+    for revision, refspec in (
+        ("refs/remotes/origin/main", "refs/heads/main:refs/remotes/origin/main"),
+        (MAIN_AT_PR_OPEN, f"{MAIN_AT_PR_OPEN}:refs/lock-age-test/pre-fix-main"),
+    ):
+        try:
+            _rev_parse(f"{revision}^{{commit}}")
+        except subprocess.CalledProcessError:
+            refspecs.append(refspec)
+
+    if refspecs:
+        subprocess.run(
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", *refspecs],
+            cwd=REPO_ROOT,
+            check=True,
+            timeout=120,
+        )
+
+
 def _gate_enforces_minimum_release_age_at(rev: str) -> bool:
     """True when Gate wires ``lock-minimum-release-age`` and the checker script exists at ``rev``."""
     gate = _git_show(rev, ".github/workflows/pr-00-gate.yml")
@@ -133,6 +155,7 @@ def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.usefixtures("main_git_history")
 class TestOriginMainEnforcementGap(unittest.TestCase):
     """Document that ``main`` at merge-base did not enforce minimumReleaseAge for agent PRs."""
 
@@ -646,6 +669,7 @@ class TestMainCLIRegression(unittest.TestCase):
 
 
 @pytest.mark.acceptance_2662
+@pytest.mark.usefixtures("main_git_history")
 class TestAcceptanceCriterion2662(unittest.TestCase):
     """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
 
