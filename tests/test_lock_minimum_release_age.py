@@ -34,6 +34,49 @@ from scripts.check_lock_minimum_release_age import (
     parse_uv_lock,
 )
 
+REPO_ROOT = Path(__file__).parent.parent
+# ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
+MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
+
+
+def _git_show(rev: str, path: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "show", f"{rev}:{path}"],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        timeout=30,
+        check=False,
+    )
+
+
+class TestOriginMainEnforcementGap(unittest.TestCase):
+    """Document that ``main`` at merge-base did not enforce minimumReleaseAge for agent PRs."""
+
+    def test_main_gate_workflow_lacked_lock_minimum_release_age_job(self):
+        """pr-00-gate.yml on main had no lockfile age job (bypass for non-Renovate PRs)."""
+        result = _git_show(MAIN_AT_PR_OPEN, ".github/workflows/pr-00-gate.yml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("lock-minimum-release-age", result.stdout)
+        self.assertNotIn("check_lock_minimum_release_age.py", result.stdout)
+
+    def test_main_lacked_lock_minimum_release_age_script(self):
+        result = _git_show(MAIN_AT_PR_OPEN, "scripts/check_lock_minimum_release_age.py")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_main_lacked_regression_test_module(self):
+        """Regression suite introduced with this PR; absent on pre-fix main."""
+        result = _git_show(MAIN_AT_PR_OPEN, "tests/test_lock_minimum_release_age.py")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_current_branch_gate_enforces_policy_for_lockfiles(self):
+        """Post-fix wiring present in the PR branch (regression target for Gate)."""
+        gate_yml_path = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
+        content = gate_yml_path.read_text(encoding="utf-8")
+        self.assertIn("lock-minimum-release-age", content)
+        script_path = REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py"
+        self.assertTrue(script_path.is_file())
+
 
 class TestParseUvLock(unittest.TestCase):
     """Tests for uv.lock parsing."""
