@@ -793,3 +793,13 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
             expected_used_breach,
             expected_used_cvar,
         ]
+
+
+def test_stress_lab_sleeve_constraint_defaults_match_wizard_fallbacks() -> None:
+    """None-valued session sleeve limits must fall back to the same defaults as wizard step 5."""
+    stress_lab = load_stress_lab_module()
+    assert (
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_TE,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR,
+    ) == (0.02, 0.5, 0.05)
