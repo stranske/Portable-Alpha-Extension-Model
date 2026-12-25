@@ -68,6 +68,30 @@ def test_validate_cli_config_error(tmp_path: Path, capsys: pytest.CaptureFixture
     assert "N_MONTHS" in captured.out
 
 
+def test_validate_cli_issue_2642_reproduction_typos_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression for issue #2642: typo keys must not validate as OK."""
+    data = {
+        "N_SIMULATIONS": 1,
+        "N_MONTHS": 1,
+        "financing_mode": "broadcast",
+        "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
+        "fee_shedule": 2,
+        "exp_return_H": [0.04, 0.05],
+    }
+    path = tmp_path / "typo.yml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(SystemExit) as exc:
+        validate.main(["--schema", "config", str(path)])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "OK" not in captured.out
+    assert "fee_shedule" in captured.out
+    assert "fee_schedule" in captured.out
+    assert "exp_return_H" in captured.out
+
+
 def test_validate_cli_config_unknown_key_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
