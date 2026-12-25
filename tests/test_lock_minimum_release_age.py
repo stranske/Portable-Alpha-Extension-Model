@@ -65,6 +65,14 @@ REGRESSION_PYTEST_NODES = [
         "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
         "test_issue_2662_verify_origin_main_lockfile_gate_status"
     ),
+    (
+        "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
+        "test_renovate_json_cites_fleet_minimum_release_age_preset"
+    ),
+    (
+        "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
+        "test_issue_2662_finding_reproduces_gate_fix_not_close_as_not_planned"
+    ),
 ]
 
 
@@ -684,6 +692,11 @@ class TestAcceptanceCriterion2662(unittest.TestCase):
         )
         self.assertIn(
             "tests/test_lock_minimum_release_age.py::TestMainCLIRegression",
+            REGRESSION_PYTEST_NODES,
+        )
+        self.assertIn(
+            "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
+            "test_renovate_json_cites_fleet_minimum_release_age_preset",
             REGRESSION_PYTEST_NODES,
         )
 
