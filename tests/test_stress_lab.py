@@ -420,8 +420,11 @@ def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:
     run_gap = _run_stress_lab_main_with_preset(monkeypatch, stress_lab, gap_idx)
 
     assert len(run_vol.dataframes) >= 2
+    base_vol = run_vol.dataframes[0]
+    base_gap = run_gap.dataframes[0]
     stressed_vol = run_vol.dataframes[1]
     stressed_gap = run_gap.dataframes[1]
+    assert base_vol.equals(base_gap)
     assert not stressed_vol.equals(stressed_gap)
 
     delta_vol = pd.read_csv(io.BytesIO(run_vol.download_payloads["Download deltas as CSV"]))
