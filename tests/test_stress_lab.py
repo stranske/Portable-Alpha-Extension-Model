@@ -660,6 +660,9 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(
         assert kwargs["max_te"] == expected_te
         assert kwargs["max_breach"] == expected_breach
         assert kwargs["max_cvar"] == expected_cvar
+        assert isinstance(kwargs["max_te"], float)
+        assert isinstance(kwargs["max_breach"], float)
+        assert isinstance(kwargs["max_cvar"], float)
 
 
 def test_stress_lab_main_errors_when_index_resolves_to_none(monkeypatch) -> None:
