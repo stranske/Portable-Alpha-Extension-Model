@@ -32,6 +32,13 @@ def _print_config_key_suggestions(
             print(line)
 
 
+def _exit_if_unknown_config_keys(raw_config: dict[str, object]) -> None:
+    """Reject configs whose raw YAML still contains unrecognized top-level keys."""
+    if unknown_config_keys(raw_config):
+        _print_config_key_suggestions(raw_config)
+        raise SystemExit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Validate YAML against a schema")
     parser.add_argument(
@@ -71,10 +78,7 @@ def main(argv: list[str] | None = None) -> None:
                 print("Missing required field(s): " + ", ".join(missing))
         sys.exit(1)
     if args.schema == "config" and raw_config is not None:
-        unknown = unknown_config_keys(raw_config)
-        if unknown:
-            _print_config_key_suggestions(raw_config)
-            sys.exit(1)
+        _exit_if_unknown_config_keys(raw_config)
     print("OK")
 
 
