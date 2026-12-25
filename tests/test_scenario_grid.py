@@ -673,11 +673,15 @@ def test_weekly_review_update_the_product_contract_with_dated_dashboard_evidence
     assert "disposition 2026-12-12" in evidence
     assert "test_main_runs_cached_sweep_and_promotes_clicked_selection" in evidence
     assert "EXERCISED" in evidence.split("F5", 1)[1].split("F6", 1)[0]
-    assert "preset sensitivity **unverified**" in evidence
-    assert "FLOW EXERCISED" in evidence.split("F6", 1)[1].split("##", 1)[0]
+    f6_evidence = evidence.split("F6", 1)[1].split("##", 1)[0]
+    assert "test_stress_lab_preset_changes_displayed_metrics" in f6_evidence
+    assert "EXERCISED" in f6_evidence
+    assert "preset sensitivity **unverified**" not in evidence
 
-    stress_gap = contract.split("### Stress Lab preset-sensitivity gap (2026-12-12)", 1)[1]
-    assert "tests/test_stress_lab.py" in stress_gap
+    stress_witness = contract.split("### Stress Lab preset sensitivity (witnessed 2026-12-25)", 1)[
+        1
+    ]
+    assert "test_stress_lab_preset_changes_displayed_metrics" in stress_witness
 
     plotly_section = contract.split("## Plotly image export (sources)", 1)[1]
     assert "2026-09-20" in plotly_section
@@ -688,5 +692,4 @@ def test_weekly_review_update_the_product_contract_with_dated_dashboard_evidence
     assert "plotly>=6.7.0,<7" in pyproject
     assert "#2287" in pyproject
 
-    assert "Evidence gap (repo review 2026-12-12, issue #2585)" in stress_lab_source
-    assert "Preset sensitivity remains unverified" in stress_lab_source
+    assert "test_stress_lab_preset_changes_displayed_metrics" in stress_lab_source
