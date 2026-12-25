@@ -66,6 +66,64 @@ def _git_show(rev: str, path: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def run_regression_pytest_nodes(cwd: Path) -> int:
+    """Run the #2662 regression node bundle; non-zero means pre-fix Gate wiring is missing."""
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", *REGRESSION_PYTEST_NODES, "-q"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    return completed.returncode
+
+
+class _PreFixMainWorktree:
+    """Detached worktree at merge-base main, with this branch's lock-age tests and checker copied in."""
+
+    _tmpdir: str | None = None
+    root: Path | None = None
+
+    @classmethod
+    def ensure(cls) -> Path:
+        if cls.root is not None:
+            return cls.root
+        cls._tmpdir = tempfile.mkdtemp(prefix="lock-age-prefixed-")
+        cls.root = Path(cls._tmpdir) / "pre-fix"
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", str(cls.root), MAIN_AT_PR_OPEN],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        shutil.copy(
+            REPO_ROOT / "tests" / "test_lock_minimum_release_age.py",
+            cls.root / "tests" / "test_lock_minimum_release_age.py",
+        )
+        shutil.copy(
+            REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py",
+            cls.root / "scripts" / "check_lock_minimum_release_age.py",
+        )
+        return cls.root
+
+    @classmethod
+    def remove(cls) -> None:
+        if cls.root is not None:
+            subprocess.run(
+                ["git", "worktree", "remove", "-f", str(cls.root)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        if cls._tmpdir is not None:
+            shutil.rmtree(cls._tmpdir, ignore_errors=True)
+        cls.root = None
+        cls._tmpdir = None
+
+
 class TestOriginMainEnforcementGap(unittest.TestCase):
     """Document that ``main`` at merge-base did not enforce minimumReleaseAge for agent PRs."""
 
@@ -503,66 +561,46 @@ class TestMainCLIRegression(unittest.TestCase):
 class TestRegressionPrefixedVerification(unittest.TestCase):
     """Lockfile minimumReleaseAge regression: fail on pre-fix main, pass after Gate wiring."""
 
-    _worktree_root: Path | None = None
-
     @classmethod
     def setUpClass(cls):
-        cls._tmpdir = tempfile.mkdtemp(prefix="lock-age-prefixed-")
-        cls._worktree_root = Path(cls._tmpdir) / "pre-fix"
-        subprocess.run(
-            ["git", "worktree", "add", "--detach", str(cls._worktree_root), MAIN_AT_PR_OPEN],
-            cwd=REPO_ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        shutil.copy(
-            REPO_ROOT / "tests" / "test_lock_minimum_release_age.py",
-            cls._worktree_root / "tests" / "test_lock_minimum_release_age.py",
-        )
-        shutil.copy(
-            REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py",
-            cls._worktree_root / "scripts" / "check_lock_minimum_release_age.py",
-        )
+        cls._worktree_root = _PreFixMainWorktree.ensure()
 
     @classmethod
     def tearDownClass(cls):
-        if cls._worktree_root is not None:
-            subprocess.run(
-                ["git", "worktree", "remove", "-f", str(cls._worktree_root)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        shutil.rmtree(cls._tmpdir, ignore_errors=True)
-
-    def _run_regression_nodes(self, cwd: Path) -> int:
-        completed = subprocess.run(
-            [sys.executable, "-m", "pytest", *REGRESSION_PYTEST_NODES, "-q"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        return completed.returncode
+        _PreFixMainWorktree.remove()
 
     def test_regression_nodes_fail_on_merge_base_without_gate_fix(self):
         """Pre-fix main: lockfile age tests fail (no Gate job); confirms bypass reproduced."""
-        exit_code = self._run_regression_nodes(self._worktree_root)
+        exit_code = run_regression_pytest_nodes(self._worktree_root)
         self.assertNotEqual(
             exit_code, 0, "expected Gate/lockfile regression to fail on pre-fix main"
         )
 
     def test_regression_nodes_pass_on_fixed_branch(self):
         """Fixed branch: uv.lock / requirements.lock enforcement and Gate wiring pass."""
-        exit_code = self._run_regression_nodes(REPO_ROOT)
+        exit_code = run_regression_pytest_nodes(REPO_ROOT)
         self.assertEqual(exit_code, 0)
 
 
 class TestAcceptanceCriterion2662(unittest.TestCase):
     """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._worktree_root = _PreFixMainWorktree.ensure()
+
+    @classmethod
+    def tearDownClass(cls):
+        _PreFixMainWorktree.remove()
+
+    def test_issue_2662_acceptance_regression_fails_on_pre_fix_main(self):
+        """Deliberate break: regression bundle fails on merge-base main (no Gate lock-age job)."""
+        exit_code = run_regression_pytest_nodes(self._worktree_root)
+        self.assertNotEqual(exit_code, 0)
+
+    def test_issue_2662_acceptance_regression_passes_on_fixed_branch(self):
+        """Fixed branch: regression bundle passes (Gate job + checker for lockfiles)."""
+        self.assertEqual(run_regression_pytest_nodes(REPO_ROOT), 0)
 
     def test_regression_nodes_cover_gate_and_lockfiles(self):
         """REGRESSION_PYTEST_NODES exercise Gate wiring and under-72h rejection."""
@@ -577,21 +615,6 @@ class TestAcceptanceCriterion2662(unittest.TestCase):
         self.assertIn(
             "tests/test_lock_minimum_release_age.py::TestMainCLIRegression",
             REGRESSION_PYTEST_NODES,
-        )
-
-    def test_acceptance_worktree_pair_is_automated(self):
-        """Pre-fix fail / post-fix pass checks live in TestRegressionPrefixedVerification."""
-        self.assertTrue(
-            hasattr(
-                TestRegressionPrefixedVerification,
-                "test_regression_nodes_fail_on_merge_base_without_gate_fix",
-            )
-        )
-        self.assertTrue(
-            hasattr(
-                TestRegressionPrefixedVerification,
-                "test_regression_nodes_pass_on_fixed_branch",
-            )
         )
 
 
