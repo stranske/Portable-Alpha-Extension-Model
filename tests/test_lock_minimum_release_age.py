@@ -5,6 +5,13 @@ Covers:
 - Rejection of under-72h uv.lock/requirements.lock bumps
 - pr-00-gate.yml job wiring
 - Script functionality
+
+Issue #2662 verification: ``origin/main`` before this change had no
+``lock-minimum-release-age`` job in ``pr-00-gate.yml`` and no
+``scripts/check_lock_minimum_release_age.py``, so non-Renovate PRs (e.g. agent
+PR #2659) could merge ``uv.lock`` / ``requirements.lock`` bumps without the
+fleet 3-day ``minimumReleaseAge`` policy. Renovate PRs rely on
+``renovate/stability-days``; this Gate job closes the bypass for other authors.
 """
 
 import re
@@ -14,7 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-
 # Import the module under test
 import sys
 
@@ -23,6 +29,7 @@ from scripts.check_lock_minimum_release_age import (
     check_minimum_release_age,
     get_changed_packages,
     is_renovate_pr,
+    main,
     parse_requirements_lock,
     parse_uv_lock,
 )
@@ -343,16 +350,19 @@ class TestUnder72hRejection(unittest.TestCase):
         assert len(violations) == 1
         assert "fresh-package==1.0.0" in violations[0]
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp")
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_requirements_lock_under_72h_rejected(self, mock_datetime, mock_get_content):
-        """Test that requirements.lock bumps under 72h are rejected."""
-        # Set current time to 2026-12-25 12:00:00
+    def test_requirements_lock_under_72h_rejected(
+        self, mock_datetime, mock_get_content, mock_pypi_time
+    ):
+        """Test that requirements.lock bumps under 72h are rejected (PyPI timestamps)."""
         now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        upload_time = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
         mock_datetime.now.return_value = now
         mock_datetime.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
+        mock_pypi_time.return_value = upload_time
 
-        # New package in requirements.lock
         base_lock = """
 aiohappyeyeballs==2.7.1
 """
@@ -367,9 +377,68 @@ fresh-package==1.0.0
 
         all_pass, violations = check_minimum_release_age("base", "head", ["requirements.lock"])
 
-        # Note: requirements.lock doesn't have upload times, so we'd need PyPI lookup
-        # For now, the test just verifies the package is detected as changed
-        # The actual age check would require mocking get_pypi_release_timestamp
+        assert not all_pass
+        assert len(violations) == 1
+        assert "fresh-package==1.0.0" in violations[0]
+        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
+
+
+class TestMainCLIRegression(unittest.TestCase):
+    """Regression: non-Renovate lockfile PRs must fail Gate when packages are under 3 days old."""
+
+    @patch("scripts.check_lock_minimum_release_age.check_minimum_release_age")
+    @patch("scripts.check_lock_minimum_release_age.subprocess.run")
+    @patch("scripts.check_lock_minimum_release_age.Path.exists", return_value=True)
+    def test_main_exits_one_on_violations_for_agent_pr(self, _mock_exists, mock_run, mock_check):
+        mock_check.return_value = (
+            False,
+            [
+                "fresh-package==1.0.0 from uv.lock: uploaded 2026-12-24T12:00:00+00:00 "
+                "(24.0h ago), which is less than 3 days"
+            ],
+        )
+
+        def run_side_effect(cmd, *args, **kwargs):
+            if cmd[:3] == ["git", "diff", "--name-only"]:
+                return subprocess.CompletedProcess(cmd, 0, "uv.lock\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        mock_run.side_effect = run_side_effect
+
+        with patch(
+            "sys.argv",
+            [
+                "check_lock_minimum_release_age.py",
+                "--base-commit",
+                "base",
+                "--head-commit",
+                "head",
+                "--pr-title",
+                "chore(cursor): bootstrap issue #2658",
+            ],
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                main()
+        self.assertEqual(raised.exception.code, 1)
+
+    @patch("scripts.check_lock_minimum_release_age.subprocess.run")
+    def test_main_skips_renovate_pr(self, mock_run):
+        with patch(
+            "sys.argv",
+            [
+                "check_lock_minimum_release_age.py",
+                "--base-commit",
+                "base",
+                "--head-commit",
+                "head",
+                "--pr-title",
+                "chore(deps): update dependency foo (renovate)",
+            ],
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                main()
+        self.assertEqual(raised.exception.code, 0)
+        mock_run.assert_not_called()
 
 
 class TestScriptCLI(unittest.TestCase):
