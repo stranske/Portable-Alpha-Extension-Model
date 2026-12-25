@@ -2356,9 +2356,8 @@ def main() -> None:
                     index_series: pd.Series | None = None
                     try:
                         os.close(fd)  # Close file descriptor before writing to path
-                        idx_bytes = idx.getvalue()
-                        Path(idx_path).write_bytes(idx_bytes)
-                        index_series = _read_index_csv_bytes(idx_bytes)
+                        Path(idx_path).write_bytes(idx.getvalue())
+                        index_series = load_index_returns(idx_path)
 
                         use_seed = st.session_state.get("wizard_use_seed", True)
                         seed_value = st.session_state.get("wizard_seed", 42)
