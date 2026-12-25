@@ -84,6 +84,13 @@ def test_wizard_yaml_and_pa_cli_args_share_analysis_mode() -> None:
         st.session_state.clear()
 
 
+def test_issue_2641_capital_default_analysis_mode_regression() -> None:
+    """Regression for #2641: CAPITAL defaults must not keep RETURNS analysis_mode."""
+    view = get_default_config(AnalysisMode.CAPITAL)
+    assert view.mu_h == pytest.approx(1.0 / 300.0)
+    assert view.analysis_mode == AnalysisMode.CAPITAL
+
+
 def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
     st.session_state.clear()
     try:
