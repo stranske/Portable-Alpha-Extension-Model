@@ -59,7 +59,7 @@ The historical scorecard table above is unchanged (`status 2026-09-20`). This se
 
 ### Stress Lab preset sensitivity (witnessed 2026-12-25)
 
-`test_stress_lab_preset_changes_displayed_metrics` drives Stress Lab `main()` with distinct presets, uses the real preset applier, and asserts in-page stressed summaries and delta CSV payloads differ across presets. Other `test_stress_lab_main_*` tests may still stub `apply_stress_preset` when exercising upload and session wiring only.
+`test_stress_lab_preset_changes_displayed_metrics` drives Stress Lab `main()` with distinct presets, uses the real preset applier, and asserts in-page stressed summaries and delta CSV payloads differ across presets. `test_stress_lab_main_*` tests also call the real preset applier (orchestrator and reporting remain stubbed for deterministic wiring checks).
 
 ## Plotly image export (sources)
 

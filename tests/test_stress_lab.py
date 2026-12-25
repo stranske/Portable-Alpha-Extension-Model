@@ -1,7 +1,7 @@
 """Tests for the Stress Lab dashboard functionality.
 
-``test_stress_lab_main_*`` flows still stub ``apply_stress_preset`` where the goal is UI wiring
-only. Preset sensitivity is witnessed by ``test_stress_lab_preset_changes_displayed_metrics``.
+``test_stress_lab_main_*`` exercises real ``apply_stress_preset`` via stubbed orchestrator/report
+helpers. Preset sensitivity is witnessed by ``test_stress_lab_preset_changes_displayed_metrics``.
 """
 
 import importlib.util
@@ -359,6 +359,23 @@ def _run_stress_lab_main_with_preset(
     return fake_st
 
 
+def _minimal_stress_lab_model_config(**kwargs) -> ModelConfig:
+    """Build a valid ``ModelConfig`` for ``main()`` wiring tests (real preset application)."""
+    return ModelConfig.model_validate(
+        {
+            "Number of simulations": kwargs.get("Number of simulations", 100),
+            "Number of months": kwargs.get("Number of months", 6),
+            "financing_mode": kwargs.get("financing_mode", "broadcast"),
+            "Total fund capital (mm)": kwargs.get("Total fund capital (mm)", 100.0),
+            "External PA capital (mm)": kwargs.get("External PA capital (mm)", 30.0),
+            "Active Extension capital (mm)": kwargs.get("Active Extension capital (mm)", 30.0),
+            "Internal PA capital (mm)": kwargs.get("Internal PA capital (mm)", 30.0),
+            "External PA alpha fraction": kwargs.get("External PA alpha fraction", 0.5),
+            "Active share": kwargs.get("Active share", 0.5),
+        }
+    )
+
+
 def _patch_stress_lab_shell(
     monkeypatch, stress_lab, fake_st, *, session_cfg=None, session_index=None
 ):
@@ -418,9 +435,11 @@ def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch)
     sample_returns = pd.Series([0.01, 0.02])
     summary = pd.DataFrame({"Agent": ["Base"], "Return": [0.01]})
     constructor_index_series = []
+    orchestrator_configs: list[ModelConfig] = []
 
     class _Orchestrator:
-        def __init__(self, _config, index_series) -> None:
+        def __init__(self, config, index_series) -> None:
+            orchestrator_configs.append(config)
             constructor_index_series.append(index_series)
 
         def run(self, *, seed: int):
@@ -429,18 +448,7 @@ def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch)
 
     _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st)
     monkeypatch.setattr(stress_lab, "load_bundled_sample_index", lambda: sample_returns)
-    monkeypatch.setattr(
-        stress_lab,
-        "build_sample_model_config",
-        lambda **kwargs: ModelConfig.model_validate(
-            {
-                "Number of simulations": 100,
-                "Number of months": 6,
-                "financing_mode": "broadcast",
-                **kwargs,
-            }
-        ),
-    )
+    monkeypatch.setattr(stress_lab, "build_sample_model_config", _minimal_stress_lab_model_config)
     monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
     monkeypatch.setattr(
         stress_lab, "build_constraint_report", lambda *_args, **_kwargs: pd.DataFrame()
@@ -461,6 +469,8 @@ def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch)
     ]
     assert constructor_index_series == [sample_returns, sample_returns]
     assert all(index_series is sample_returns for index_series in constructor_index_series)
+    assert len(orchestrator_configs) == 2
+    assert orchestrator_configs[0] != orchestrator_configs[1]
     assert "No base constraint breaches." in fake_st.info_messages
     assert "No stressed constraint breaches." in fake_st.info_messages
 
@@ -504,13 +514,12 @@ def test_stress_lab_main_parses_uploaded_csv_and_shows_constraint_deltas(monkeyp
         active_share = 0.6
         financing_mode = "broadcast"
 
+    def _capture_config(**kwargs):
+        config_overrides.append(kwargs)
+        return _minimal_stress_lab_model_config(**kwargs)
+
     _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st, session_cfg=_SessionCfg())
-    monkeypatch.setattr(
-        stress_lab,
-        "build_sample_model_config",
-        lambda **kwargs: config_overrides.append(kwargs) or object(),
-    )
-    monkeypatch.setattr(stress_lab, "apply_stress_preset", lambda config, _preset: config)
+    monkeypatch.setattr(stress_lab, "build_sample_model_config", _capture_config)
     monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
     monkeypatch.setattr(
         stress_lab, "build_constraint_report", lambda *_args, **_kwargs: constraint_rows
@@ -556,8 +565,7 @@ def test_stress_lab_main_uses_session_index_when_no_upload(monkeypatch) -> None:
             return {}, pd.DataFrame({"Agent": ["Base"], "Return": [0.01]})
 
     _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st, session_index=session_returns)
-    monkeypatch.setattr(stress_lab, "build_sample_model_config", lambda **_kwargs: object())
-    monkeypatch.setattr(stress_lab, "apply_stress_preset", lambda config, _preset: config)
+    monkeypatch.setattr(stress_lab, "build_sample_model_config", _minimal_stress_lab_model_config)
     monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
     monkeypatch.setattr(
         stress_lab, "build_constraint_report", lambda *_args, **_kwargs: pd.DataFrame()
