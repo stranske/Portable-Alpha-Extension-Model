@@ -431,6 +431,10 @@ def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:
     delta_gap = pd.read_csv(io.BytesIO(run_gap.download_payloads["Download deltas as CSV"]))
     assert not delta_vol.equals(delta_gap)
 
+    config_diff_vol = pd.read_csv(io.BytesIO(run_vol.download_payloads["Download config diff"]))
+    config_diff_gap = pd.read_csv(io.BytesIO(run_gap.download_payloads["Download config diff"]))
+    assert not config_diff_vol.equals(config_diff_gap)
+
 
 def test_stress_lab_main_runs_sample_flow_and_exposes_all_downloads(monkeypatch) -> None:
     stress_lab = load_stress_lab_module()
