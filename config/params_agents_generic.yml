@@ -26,9 +26,9 @@ agents:
     extra:
       active_share: 0.5
   - name: InternalPA
-    capital: 150.0
+    capital: 125.0
     beta_share: 0.0
-    alpha_share: 0.5
+    alpha_share: 0.4166666667
     extra: {}
   - name: CustomSleeve
     capital: 25.0
