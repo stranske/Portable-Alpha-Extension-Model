@@ -610,61 +610,79 @@ class TestUnder72hRejection(unittest.TestCase):
         mock_pypi_time.assert_not_called()
 
 
-class TestMainCLIRegression(unittest.TestCase):
+class TestMainCLIRegression:
     """Regression: non-Renovate lockfile PRs must fail Gate when packages are under 3 days old."""
 
-    @patch("scripts.check_lock_minimum_release_age.check_minimum_release_age")
-    @patch("scripts.check_lock_minimum_release_age.subprocess.run")
-    @patch("scripts.check_lock_minimum_release_age.Path.exists", return_value=True)
-    def test_main_exits_one_on_violations_for_agent_pr(self, _mock_exists, mock_run, mock_check):
-        mock_check.return_value = (
-            False,
-            [
-                "fresh-package==1.0.0 from uv.lock: uploaded 2026-12-24T12:00:00+00:00 "
-                "(24.0h ago), which is less than 3 days"
-            ],
-        )
+    def test_main_exits_one_on_violations_for_agent_pr(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        git = ["git", "-c", "user.name=Lock age test", "-c", "user.email=test@example.invalid"]
+        subprocess.run([*git, "init", "--quiet"], check=True, timeout=10)
+        for version, upload_time in (
+            ("1.0.0", "2026-12-01T12:00:00Z"),
+            ("2.0.0", "2026-12-24T12:00:00Z"),
+        ):
+            (tmp_path / "uv.lock").write_text(
+                '[[package]]\nname = "uv-package"\n'
+                f'version = "{version}"\n'
+                f'sdist = {{ upload-time = "{upload_time}" }}\n',
+                encoding="utf-8",
+            )
+            (tmp_path / "requirements.lock").write_text(
+                f"pip-package=={version}\n", encoding="utf-8"
+            )
+            subprocess.run([*git, "add", "uv.lock", "requirements.lock"], check=True, timeout=10)
+            subprocess.run(
+                [*git, "commit", "--quiet", "-m", f"Pin {version}"], check=True, timeout=10
+            )
 
-        def run_side_effect(cmd, *args, **kwargs):
-            if cmd[:3] == ["git", "diff", "--name-only"]:
-                return subprocess.CompletedProcess(cmd, 0, "uv.lock\n", "")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        mock_run.side_effect = run_side_effect
-
-        with patch(
-            "sys.argv",
+        monkeypatch.setattr(
+            sys,
+            "argv",
             [
                 "check_lock_minimum_release_age.py",
                 "--base-commit",
-                "base",
+                "HEAD^",
                 "--head-commit",
-                "head",
+                "HEAD",
                 "--pr-title",
-                "chore(cursor): bootstrap issue #2658",
+                "Cursor bootstrap for #2658",
             ],
+        )
+        pypi_release = {"urls": [{"upload_time_iso_8601": "2026-12-24T12:00:00Z"}]}
+        with (
+            patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime) as clock,
+            patch(
+                "urllib.request.urlopen", return_value=BytesIO(json.dumps(pypi_release).encode())
+            ),
+            pytest.raises(SystemExit) as raised,
         ):
-            with self.assertRaises(SystemExit) as raised:
-                main()
-        self.assertEqual(raised.exception.code, 1)
+            clock.now.return_value = datetime(2026, 12, 25, 8, 19, tzinfo=timezone.utc)
+            main()
+
+        assert raised.value.code == 1
+        errors = capsys.readouterr().err
+        assert "uv-package==2.0.0 from uv.lock" in errors
+        assert "pip-package==2.0.0 from requirements.lock" in errors
 
     @patch("scripts.check_lock_minimum_release_age.subprocess.run")
     def test_main_skips_renovate_pr(self, mock_run):
-        with patch(
-            "sys.argv",
-            [
-                "check_lock_minimum_release_age.py",
-                "--base-commit",
-                "base",
-                "--head-commit",
-                "head",
-                "--pr-title",
-                "chore(deps): update dependency foo (renovate)",
-            ],
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "check_lock_minimum_release_age.py",
+                    "--base-commit",
+                    "base",
+                    "--head-commit",
+                    "head",
+                    "--pr-title",
+                    "chore(deps): update dependency foo (renovate)",
+                ],
+            ),
+            pytest.raises(SystemExit) as raised,
         ):
-            with self.assertRaises(SystemExit) as raised:
-                main()
-        self.assertEqual(raised.exception.code, 0)
+            main()
+        assert raised.value.code == 0
         mock_run.assert_not_called()
 
 
