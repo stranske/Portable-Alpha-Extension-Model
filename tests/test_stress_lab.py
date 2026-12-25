@@ -267,6 +267,7 @@ class _StressLabStreamlit:
         self.uploaded_file = uploaded_file
         self.calls: list[tuple[str, str]] = []
         self.info_messages: list[str] = []
+        self.number_input_values: dict[str, object] = {}
 
     def __getattr__(self, name: str):
         if name in {"title", "markdown", "subheader", "dataframe"}:
@@ -283,7 +284,8 @@ class _StressLabStreamlit:
         self.info_messages.append(message)
         self.calls.append(("info", message))
 
-    def number_input(self, _label: str, *, value, **_kwargs):
+    def number_input(self, label: str, *, value, **_kwargs):
+        self.number_input_values[label] = value
         return value
 
     def slider(self, _label: str, *, value, **_kwargs):
@@ -587,6 +589,77 @@ def test_stress_lab_main_uses_session_index_when_no_upload(monkeypatch) -> None:
     stress_lab.main()
 
     assert used_index == [session_returns, session_returns]
+
+
+@pytest.mark.parametrize(
+    "sleeve_limits,expected_te,expected_breach,expected_cvar",
+    [
+        (
+            {"sleeve_max_te": 0.011, "sleeve_max_breach": 0.33, "sleeve_max_cvar": 0.044},
+            0.011,
+            0.33,
+            0.044,
+        ),
+        (
+            {"sleeve_max_te": None, "sleeve_max_breach": None, "sleeve_max_cvar": None},
+            0.02,
+            0.5,
+            0.05,
+        ),
+        (
+            {"sleeve_max_te": 0.0, "sleeve_max_breach": 0.25, "sleeve_max_cvar": 0.05},
+            0.0,
+            0.25,
+            0.05,
+        ),
+    ],
+)
+def test_stress_lab_seeds_constraint_limits_from_session_config(
+    monkeypatch,
+    sleeve_limits: dict,
+    expected_te: float,
+    expected_breach: float,
+    expected_cvar: float,
+) -> None:
+    """Sidebar defaults and constraint reports follow wizard sleeve_max_* limits."""
+    stress_lab = load_stress_lab_module()
+    fake_st = _StressLabStreamlit(run=True, use_sample=True)
+    session_cfg = _minimal_stress_lab_model_config().model_copy(update=sleeve_limits)
+    constraint_report_kwargs: list[dict] = []
+
+    class _Orchestrator:
+        def __init__(self, _config, _index_series) -> None:
+            pass
+
+        def run(self, *, seed: int):
+            return {}, pd.DataFrame({"Agent": ["Base"], "Return": [0.01]})
+
+    def _capture_constraint_report(*_args, **kwargs):
+        constraint_report_kwargs.append(kwargs)
+        return pd.DataFrame()
+
+    _patch_stress_lab_shell(monkeypatch, stress_lab, fake_st, session_cfg=session_cfg)
+    monkeypatch.setattr(stress_lab, "load_bundled_sample_index", lambda: pd.Series([0.01]))
+    monkeypatch.setattr(stress_lab, "build_sample_model_config", _minimal_stress_lab_model_config)
+    monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
+    monkeypatch.setattr(stress_lab, "build_constraint_report", _capture_constraint_report)
+    monkeypatch.setattr(
+        stress_lab, "build_delta_table", lambda *_args: pd.DataFrame({"delta": [0.0]})
+    )
+    monkeypatch.setattr(stress_lab, "format_delta_table", lambda frame: frame)
+    monkeypatch.setattr(stress_lab, "build_stress_workbook", lambda *_args: b"workbook")
+    monkeypatch.setattr(stress_lab, "_config_diff", lambda *_args: pd.DataFrame())
+
+    stress_lab.main()
+
+    assert fake_st.number_input_values["Max tracking error"] == expected_te
+    assert fake_st.number_input_values["Max breach probability"] == expected_breach
+    assert fake_st.number_input_values["Max monthly CVaR"] == expected_cvar
+    assert len(constraint_report_kwargs) == 2
+    for kwargs in constraint_report_kwargs:
+        assert kwargs["max_te"] == expected_te
+        assert kwargs["max_breach"] == expected_breach
+        assert kwargs["max_cvar"] == expected_cvar
 
 
 def test_stress_lab_main_errors_when_index_resolves_to_none(monkeypatch) -> None:

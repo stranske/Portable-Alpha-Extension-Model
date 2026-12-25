@@ -144,11 +144,30 @@ def main() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Constraint limits**")
-    max_te = st.sidebar.number_input("Max tracking error", value=0.02, step=0.005, format="%.3f")
-    max_breach = st.sidebar.number_input(
-        "Max breach probability", value=0.5, step=0.05, format="%.2f"
+    max_te_default = (
+        0.02
+        if session_cfg is None or getattr(session_cfg, "sleeve_max_te", None) is None
+        else session_cfg.sleeve_max_te
     )
-    max_cvar = st.sidebar.number_input("Max monthly CVaR", value=0.05, step=0.01, format="%.3f")
+    max_breach_default = (
+        0.5
+        if session_cfg is None or getattr(session_cfg, "sleeve_max_breach", None) is None
+        else session_cfg.sleeve_max_breach
+    )
+    max_cvar_default = (
+        0.05
+        if session_cfg is None or getattr(session_cfg, "sleeve_max_cvar", None) is None
+        else session_cfg.sleeve_max_cvar
+    )
+    max_te = st.sidebar.number_input(
+        "Max tracking error", value=max_te_default, step=0.005, format="%.3f"
+    )
+    max_breach = st.sidebar.number_input(
+        "Max breach probability", value=max_breach_default, step=0.05, format="%.2f"
+    )
+    max_cvar = st.sidebar.number_input(
+        "Max monthly CVaR", value=max_cvar_default, step=0.01, format="%.3f"
+    )
 
     preset_names = sorted(STRESS_PRESETS.keys())
     preset = st.selectbox(
