@@ -32,7 +32,7 @@ from dashboard.glossary import tooltip
 from dashboard.theme import apply_theme as apply_ds_theme
 from dashboard.utils import (
     friendly_validation_error_message,
-    load_index_returns_from_upload,
+    load_index_returns_from_upload as _read_index_csv,
     remember_current_scenario,
     run_sleeve_frontier,
     run_sleeve_suggestions,
@@ -895,7 +895,7 @@ def _temp_yaml_file(data: Dict[str, Any]):
 
 def _read_index_csv_bytes(data: bytes) -> pd.Series:
     """Return index returns from uploaded CSV bytes using the shared dashboard loader."""
-    return load_index_returns_from_upload(io.BytesIO(data))
+    return _read_index_csv(io.BytesIO(data))
 
 
 def _render_progress_bar(current_step: int, total_steps: int = 5) -> None:
