@@ -660,6 +660,50 @@ class TestMainCLIRegression:
 
 
 @pytest.mark.acceptance_2662
+@pytest.mark.parametrize("lockfile", ["uv.lock", "requirements.lock"])
+def test_pr_2659_lockfile_is_rejected_at_merge_time(lockfile, monkeypatch):
+    """Replay the lockfile updates from the squash merge of PR #2659."""
+    merge = "c94a1b67bd07954466e392b1c51a254183671176"
+    try:
+        parent = _rev_parse(f"{merge}^")
+    except subprocess.CalledProcessError:
+        subprocess.run(
+            ["git", "fetch", "--no-tags", "--depth=2", "origin", merge],
+            cwd=REPO_ROOT,
+            check=True,
+            timeout=120,
+        )
+        parent = _rev_parse(f"{merge}^")
+    monkeypatch.chdir(REPO_ROOT)
+
+    # Use the checked-in upload timestamps as fixtures for the requirements-only lookup.
+    uploads = {
+        ("httpcore2", "2.18.2"): "2026-12-23T19:01:52.039+00:00",
+        ("httpx2", "2.18.2"): "2026-12-23T19:01:53.317+00:00",
+        ("openai", "3.76.1"): "2026-12-23T03:13:13.377+00:00",
+        ("pytest-regressions", "3.1.1"): "2026-12-23T18:53:22.442+00:00",
+        ("regex", "2026.12.23"): "2026-12-23T18:37:37.871+00:00",
+    }
+
+    with (
+        patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime) as clock,
+        patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp") as lookup,
+    ):
+        clock.now.return_value = datetime(2026, 12, 25, 8, 19, 22, tzinfo=timezone.utc)
+        lookup.return_value = None
+        if lockfile == "requirements.lock":
+            timestamps = {
+                pin: datetime.fromisoformat(timestamp) for pin, timestamp in uploads.items()
+            }
+            lookup.side_effect = lambda name, version: timestamps.get((name, version))
+        passed, violations = check_minimum_release_age(parent, merge, [lockfile])
+
+    assert not passed
+    rejected = {violation.split(": ", 1)[0] for violation in violations}
+    assert {f"{name}=={version} from {lockfile}" for name, version in uploads} <= rejected
+
+
+@pytest.mark.acceptance_2662
 @pytest.mark.usefixtures("main_git_history")
 class TestAcceptanceCriterion2662(unittest.TestCase):
     """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
