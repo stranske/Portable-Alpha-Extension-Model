@@ -91,3 +91,9 @@ def test_packet_without_prior_manifest_writes_pptx(
     pptx_path = tmp_path / "result.pptx"
     assert pptx_path.is_file()
     assert pptx_path.stat().st_size > 0
+
+    excel_path = tmp_path / "result.xlsx"
+    assert excel_path.is_file()
+    workbook = pd.ExcelFile(excel_path)
+    assert "ConfigDiff" not in workbook.sheet_names
+    assert "MetricDiff" not in workbook.sheet_names
