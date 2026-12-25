@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import math
 import os
 import re
@@ -33,7 +32,6 @@ from dashboard.theme import apply_theme as apply_ds_theme
 from dashboard.utils import (
     friendly_validation_error_message,
     load_index_returns_from_bytes as _read_index_csv_bytes,
-    load_index_returns_from_upload as _read_index_csv,
     remember_current_scenario,
     run_sleeve_frontier,
     run_sleeve_suggestions,
