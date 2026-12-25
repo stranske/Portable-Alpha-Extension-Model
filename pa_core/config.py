@@ -119,6 +119,101 @@ def get_field_mappings(model_class: type[BaseModel] | None = None) -> Dict[str, 
 # Top-level YAML keys preserved in calibrated parameter files but not ModelConfig fields.
 MODEL_CONFIG_METADATA_KEYS = frozenset({"calibration"})
 
+# Unsupported legacy / UserGuide shorthand keys mapped to (canonical_field, fix_guidance).
+FORBIDDEN_CONFIG_KEY_ALIASES: dict[str, tuple[str, str]] = {
+    "exp_return_H": (
+        "mu_H_annual",
+        "Use 'mu_H_annual' (scalar) for a single run, 'in_house_return_min_pct'/"
+        "'in_house_return_max_pct'/'in_house_return_step_pct' with 'analysis_mode: returns', "
+        "or a 'sweep:' block (e.g. sweep: {method: grid, parameters: {mu_H: {values: [...]}}}) "
+        "with `pa sweep`.",
+    ),
+    "exp_return_E": (
+        "mu_E_annual",
+        "Use 'mu_E_annual' (scalar) for a single run, 'alpha_ext_return_min_pct'/"
+        "'alpha_ext_return_max_pct'/'alpha_ext_return_step_pct' with 'analysis_mode: returns', "
+        "or a 'sweep:' block (e.g. sweep: {method: grid, parameters: {mu_E: {values: [...]}}}) "
+        "with `pa sweep`.",
+    ),
+    "exp_return_M": (
+        "mu_M_annual",
+        "Use 'mu_M_annual' (scalar) for a single run, or a 'sweep:' block "
+        "(e.g. sweep: {method: grid, parameters: {mu_M: {values: [...]}}}) with `pa sweep`.",
+    ),
+    "vol_H": (
+        "sigma_H_annual",
+        "Use 'sigma_H_annual' (scalar) for a single run, 'in_house_vol_min_pct'/"
+        "'in_house_vol_max_pct'/'in_house_vol_step_pct' with 'analysis_mode: returns', "
+        "or a 'sweep:' block (e.g. sweep: {method: grid, parameters: {sigma_H: {values: [...]}}}) "
+        "with `pa sweep`.",
+    ),
+    "vol_E": (
+        "sigma_E_annual",
+        "Use 'sigma_E_annual' (scalar) for a single run, 'alpha_ext_vol_min_pct'/"
+        "'alpha_ext_vol_max_pct'/'alpha_ext_vol_step_pct' with 'analysis_mode: returns', "
+        "or a 'sweep:' block (e.g. sweep: {method: grid, parameters: {sigma_E: {values: [...]}}}) "
+        "with `pa sweep`.",
+    ),
+    "vol_M": (
+        "sigma_M_annual",
+        "Use 'sigma_M_annual' (scalar) for a single run, or a 'sweep:' block "
+        "(e.g. sweep: {method: grid, parameters: {sigma_M: {values: [...]}}}) with `pa sweep`.",
+    ),
+    "external_pa_alpha_fraction": (
+        "theta_extpa",
+        "Use 'theta_extpa' (scalar) for a single run, 'external_pa_alpha_min_pct'/"
+        "'external_pa_alpha_max_pct'/'external_pa_alpha_step_pct' with "
+        "'analysis_mode: alpha_shares', or a 'sweep:' block "
+        "(e.g. sweep: {method: grid, parameters: {theta_extpa: {values: [...]}}}) with `pa sweep`.",
+    ),
+    "vol_mult": (
+        "sd_multiple_min/sd_multiple_max/sd_multiple_step",
+        "Use 'sd_multiple_min', 'sd_multiple_max', and 'sd_multiple_step' with "
+        "'analysis_mode: vol_mult' (or 'volatility_multiple' for margin scaling, "
+        "or a 'sweep:' block on 'sigma_H'/'sigma_E'/'sigma_M').",
+    ),
+}
+
+# ModelConfig fields that legitimately accept YAML lists.
+MODEL_CONFIG_LIST_FIELDS = frozenset(
+    {
+        "agents",
+        "internal_pa_financing_series",
+        "regimes",
+        "regime_transition",
+        "risk_metrics",
+    }
+)
+
+
+def _format_forbidden_alias_error(key: str, value: Any | None = None) -> str:
+    canonical, guidance = FORBIDDEN_CONFIG_KEY_ALIASES[key]
+    if isinstance(value, (list, tuple)):
+        return (
+            f"Unsupported alias '{key}' with list value ({list(value)!r}); "
+            f"use '{canonical}' instead. {guidance}"
+        )
+    return f"Unsupported alias '{key}' (use '{canonical}'). {guidance}"
+
+
+def _format_scalar_list_error(field: str, input_key: str, value: Sequence[Any]) -> str:
+    label = f"'{input_key}' (canonical '{field}')" if input_key != field else f"'{field}'"
+    preview = list(value)
+    if field in {"mu_H", "mu_E", "mu_M", "sigma_H", "sigma_E", "sigma_M"}:
+        return (
+            f"Field {label} expects a scalar value, not a list ({preview!r}). "
+            "Parameter-list shorthand is not supported; use 'analysis_mode: returns' range fields "
+            f"(e.g. 'in_house_return_min_pct'/'max'/'step') or a 'sweep:' block with monthly "
+            f"'{field}' values (e.g. sweep: {{method: grid, parameters: {{{field}: {{values: [...]}}}}}}) "
+            "or run `pa sweep`."
+        )
+    return (
+        f"Field {label} expects a scalar value, not a list ({preview!r}). "
+        "Parameter-list shorthand is not supported; define a 'sweep:' block instead "
+        f"(e.g. sweep: {{method: grid, parameters: {{{field}: {{values: {preview!r}}}}}}}) "
+        "or run `pa sweep`."
+    )
+
 
 def model_config_accepted_keys(model_class: type[BaseModel] | None = None) -> set[str]:
     """Return YAML keys accepted by ``ModelConfig`` (field names and aliases)."""
@@ -136,6 +231,12 @@ def model_config_accepted_keys(model_class: type[BaseModel] | None = None) -> se
             keys.add(validation_alias)
         elif isinstance(validation_alias, AliasChoices):
             keys.update(str(choice) for choice in validation_alias.choices)
+    explicit_return_keys = getattr(model_class, "_RETURN_UNIT_EXPLICIT_KEYS", None)
+    if isinstance(explicit_return_keys, Mapping):
+        for unit_map in explicit_return_keys.values():
+            if isinstance(unit_map, Mapping):
+                for unit_keys in unit_map.values():
+                    keys.update(str(k) for k in unit_keys)
     return keys
 
 
@@ -159,6 +260,9 @@ def suggest_config_key_corrections(
     accepted = sorted(model_config_accepted_keys(model_class))
     lines: list[str] = []
     for key in unknown_keys:
+        if key in FORBIDDEN_CONFIG_KEY_ALIASES:
+            lines.append(_format_forbidden_alias_error(key))
+            continue
         matches = difflib.get_close_matches(key, accepted, n=3, cutoff=cutoff)
         if matches:
             lines.append(f"Unknown key '{key}'; did you mean: {', '.join(matches)}?")
@@ -234,6 +338,9 @@ class SweepConfig(BaseModel):
     def check_config(self) -> "SweepConfig":
         if not self.parameters:
             raise ValueError("SweepConfig.parameters must not be empty.")
+        forbidden = [name for name in self.parameters if name in FORBIDDEN_CONFIG_KEY_ALIASES]
+        if forbidden:
+            raise ValueError("; ".join(_format_forbidden_alias_error(name) for name in forbidden))
         if self.method == "grid":
             if self.samples is not None:
                 raise ValueError("SweepConfig.samples is only supported for random sampling.")
@@ -661,6 +768,25 @@ class ModelConfig(BaseModel):
             return data
         cls._trace_transform(data, "compile_agent_config")
 
+        scalar_specs: tuple[tuple[str, tuple[str, ...]], ...] = (
+            ("total_fund_capital", ("Total fund capital (mm)",)),
+            ("w_beta_H", ("In-House beta share",)),
+            ("w_alpha_H", ("In-House alpha share",)),
+            ("theta_extpa", ("External PA alpha fraction",)),
+            ("active_share", ("Active share (%)", "Active share")),
+            ("external_pa_capital", ("External PA capital (mm)",)),
+            ("active_ext_capital", ("Active Extension capital (mm)",)),
+            ("internal_pa_capital", ("Internal PA capital (mm)",)),
+        )
+        list_errors = [
+            _format_scalar_list_error(field, key, data[key])
+            for field, aliases in scalar_specs
+            for key in (field, *aliases)
+            if key in data and isinstance(data[key], (list, tuple))
+        ]
+        if list_errors:
+            raise ValueError("; ".join(list_errors))
+
         convenience_keys = {
             "external_pa_capital",
             "active_ext_capital",
@@ -932,6 +1058,16 @@ class ModelConfig(BaseModel):
         if not isinstance(data, dict):
             return data
         cls._trace_transform(data, "normalize_return_units")
+
+        return_list_errors: list[str] = []
+        for field, unit_keys in cls._RETURN_UNIT_EXPLICIT_KEYS.items():
+            candidate_keys = (field, *unit_keys["annual"], *unit_keys["monthly"])
+            for key in candidate_keys:
+                if key in data and isinstance(data[key], (list, tuple)):
+                    return_list_errors.append(_format_scalar_list_error(field, key, data[key]))
+        if return_list_errors:
+            raise ValueError("; ".join(return_list_errors))
+
         updated, explicit_unit, legacy_fields = cls._apply_explicit_return_units(data)
         unit = explicit_unit or updated.get("return_unit", DEFAULT_RETURN_UNIT)
         if explicit_unit and "return_unit" in updated and updated["return_unit"] != explicit_unit:
@@ -1000,6 +1136,18 @@ class ModelConfig(BaseModel):
             data = transform(data)
         if isinstance(data, dict):
             data = cls._collapse_duplicate_field_aliases(data)
+            validation_errors: list[str] = []
+            for key, value in data.items():
+                if key in FORBIDDEN_CONFIG_KEY_ALIASES:
+                    validation_errors.append(_format_forbidden_alias_error(key, value))
+                elif (
+                    key in cls.model_fields
+                    and key not in MODEL_CONFIG_LIST_FIELDS
+                    and isinstance(value, (list, tuple))
+                ):
+                    validation_errors.append(_format_scalar_list_error(key, key, value))
+            if validation_errors:
+                raise ValueError("; ".join(validation_errors))
         return data
 
     @staticmethod
@@ -1423,8 +1571,14 @@ def load_config(path: str | Path | Dict[str, Any]) -> ModelConfig:
     except ValidationError as e:  # pragma: no cover - explicit failure
         msg = str(e)
         if isinstance(data, dict):
-            unknown = unknown_config_keys(data)
-            suggestions = suggest_config_key_corrections(unknown)
+            unknown = [
+                key
+                for key in unknown_config_keys(data)
+                if not (key in FORBIDDEN_CONFIG_KEY_ALIASES and f"Unsupported alias '{key}'" in msg)
+            ]
+            suggestions = [
+                line for line in suggest_config_key_corrections(unknown) if line not in msg
+            ]
             if suggestions:
                 msg = f"{msg}\n" + "\n".join(suggestions)
         raise ValueError(msg) from e
