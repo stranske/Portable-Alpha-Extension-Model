@@ -399,13 +399,15 @@ def _patch_stress_lab_shell(
 def test_read_index_csv_accepts_getvalue_and_rejects_non_numeric() -> None:
     stress_lab = load_stress_lab_module()
 
-    series = stress_lab._read_index_csv(
+    series = stress_lab.load_index_returns_from_upload(
         io.BytesIO(b"Date,Monthly_TR\n2026-01-01,0.01\n2026-02-01,\n")
     )
 
     assert series.tolist() == [0.01]
     with pytest.raises(ValueError, match="Monthly_TR"):
-        stress_lab._read_index_csv(io.BytesIO(b"date,label\n2026-01-01,calm\n"))
+        stress_lab.load_index_returns_from_upload(
+            io.BytesIO(b"date,label\n2026-01-01,calm\n")
+        )
 
 
 def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:

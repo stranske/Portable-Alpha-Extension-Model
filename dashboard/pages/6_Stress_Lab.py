@@ -22,7 +22,7 @@ from dashboard.utils import (
     current_scenario_config,
     friendly_validation_error_message,
     load_bundled_sample_index,
-    _read_index_csv,
+    load_index_returns_from_upload,
 )
 from pa_core.config import ModelConfig
 from pa_core.orchestrator import SimulatorOrchestrator
@@ -150,7 +150,7 @@ def main() -> None:
     if st.button("Run stress test"):
         try:
             if idx_file is not None:
-                index_series = _read_index_csv(idx_file)
+                index_series = load_index_returns_from_upload(idx_file)
             elif use_sample:
                 index_series = load_bundled_sample_index()
             else:

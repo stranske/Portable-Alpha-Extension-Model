@@ -187,10 +187,6 @@ def load_index_returns_from_bytes(data: bytes) -> pd.Series:
     return load_index_returns_from_upload(io.BytesIO(data))
 
 
-# Stress Lab / Scenario Grid page modules expose this name for upload parsing tests.
-_read_index_csv = load_index_returns_from_upload
-
-
 def bundled_asset_timeseries_path() -> Path:
     """Return the bundled wide-format asset time-series CSV path."""
     return _bundled_template_path(SAMPLE_ASSET_TIMESERIES_FILENAME)
@@ -371,7 +367,6 @@ __all__ = [
     "load_bundled_sample_index",
     "load_index_returns_from_upload",
     "load_index_returns_from_bytes",
-    "_read_index_csv",
     "SAMPLE_ASSET_TIMESERIES_FILENAME",
     "SAMPLE_PORTFOLIO_TEMPLATE_FILENAME",
     "bundled_asset_timeseries_path",
