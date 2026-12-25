@@ -34,6 +34,11 @@ from pa_core.reporting.stress_delta import (
 )
 from pa_core.stress import STRESS_PRESET_LABELS, STRESS_PRESETS, apply_stress_preset
 
+# Mirror Scenario Wizard step-5 sidebar defaults (3_Scenario_Wizard.py).
+SLEEVE_CONSTRAINT_DEFAULT_MAX_TE = 0.02
+SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH = 0.5
+SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR = 0.05
+
 
 def _read_index_csv(file) -> pd.Series:
     data = file.getvalue() if hasattr(file, "getvalue") else file.read()
@@ -145,17 +150,17 @@ def main() -> None:
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Constraint limits**")
     max_te_default = (
-        0.02
+        SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
         if session_cfg is None or getattr(session_cfg, "sleeve_max_te", None) is None
         else session_cfg.sleeve_max_te
     )
     max_breach_default = (
-        0.5
+        SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
         if session_cfg is None or getattr(session_cfg, "sleeve_max_breach", None) is None
         else session_cfg.sleeve_max_breach
     )
     max_cvar_default = (
-        0.05
+        SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
         if session_cfg is None or getattr(session_cfg, "sleeve_max_cvar", None) is None
         else session_cfg.sleeve_max_cvar
     )

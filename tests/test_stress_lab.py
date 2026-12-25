@@ -652,6 +652,11 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(
 
     stress_lab.main()
 
+    if sleeve_limits.get("sleeve_max_te") is None:
+        assert expected_te == stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
+        assert expected_breach == stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
+        assert expected_cvar == stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
+
     assert fake_st.number_input_values["Max tracking error"] == expected_te
     assert fake_st.number_input_values["Max breach probability"] == expected_breach
     assert fake_st.number_input_values["Max monthly CVaR"] == expected_cvar
