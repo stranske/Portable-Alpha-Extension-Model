@@ -78,9 +78,9 @@ def test_results_default_path_uses_wizard_session_path() -> None:
 
 
 def test_wizard_index_upload_bytes_uses_core_monthly_tr_loader() -> None:
-    module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+    from dashboard.utils import load_index_returns_from_bytes
 
-    series = module["_read_index_csv_bytes"](
+    series = load_index_returns_from_bytes(
         b"Date,Other,Monthly_TR\n2026-02-28,5,-0.02\n2026-01-31,6,0.01\n"
     )
 
