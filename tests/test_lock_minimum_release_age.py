@@ -15,14 +15,14 @@ fleet 3-day ``minimumReleaseAge`` policy. Renovate PRs rely on
 """
 
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-
-# Import the module under test
-import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from scripts.check_lock_minimum_release_age import (
@@ -37,6 +37,17 @@ from scripts.check_lock_minimum_release_age import (
 REPO_ROOT = Path(__file__).parent.parent
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
+
+# Acceptance #2662: these nodes fail on merge-base main (no Gate job / checker) and pass on this branch.
+REGRESSION_PYTEST_NODES = [
+    "tests/test_lock_minimum_release_age.py::TestGateWorkflowWiring",
+    "tests/test_lock_minimum_release_age.py::TestUnder72hRejection",
+    "tests/test_lock_minimum_release_age.py::TestMainCLIRegression",
+    (
+        "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
+        "test_current_branch_gate_enforces_policy_for_lockfiles"
+    ),
+]
 
 
 def _git_show(rev: str, path: str) -> subprocess.CompletedProcess[str]:
@@ -482,6 +493,67 @@ class TestMainCLIRegression(unittest.TestCase):
                 main()
         self.assertEqual(raised.exception.code, 0)
         mock_run.assert_not_called()
+
+
+class TestRegressionPrefixedVerification(unittest.TestCase):
+    """Lockfile minimumReleaseAge regression: fail on pre-fix main, pass after Gate wiring."""
+
+    _worktree_root: Path | None = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.mkdtemp(prefix="lock-age-prefixed-")
+        cls._worktree_root = Path(cls._tmpdir) / "pre-fix"
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", str(cls._worktree_root), MAIN_AT_PR_OPEN],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        shutil.copy(
+            REPO_ROOT / "tests" / "test_lock_minimum_release_age.py",
+            cls._worktree_root / "tests" / "test_lock_minimum_release_age.py",
+        )
+        shutil.copy(
+            REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py",
+            cls._worktree_root / "scripts" / "check_lock_minimum_release_age.py",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._worktree_root is not None:
+            subprocess.run(
+                ["git", "worktree", "remove", "-f", str(cls._worktree_root)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        shutil.rmtree(cls._tmpdir, ignore_errors=True)
+
+    def _run_regression_nodes(self, cwd: Path) -> int:
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", *REGRESSION_PYTEST_NODES, "-q"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        return completed.returncode
+
+    def test_regression_nodes_fail_on_merge_base_without_gate_fix(self):
+        """Pre-fix main: lockfile age tests fail (no Gate job); confirms bypass reproduced."""
+        exit_code = self._run_regression_nodes(self._worktree_root)
+        self.assertNotEqual(
+            exit_code, 0, "expected Gate/lockfile regression to fail on pre-fix main"
+        )
+
+    def test_regression_nodes_pass_on_fixed_branch(self):
+        """Fixed branch: uv.lock / requirements.lock enforcement and Gate wiring pass."""
+        exit_code = self._run_regression_nodes(REPO_ROOT)
+        self.assertEqual(exit_code, 0)
 
 
 class TestScriptCLI(unittest.TestCase):
