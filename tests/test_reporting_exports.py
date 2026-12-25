@@ -124,6 +124,10 @@ def test_export_sweep_results_includes_parameter_columns_in_summary(
     header = [cell.value for cell in next(wb["Summary"].iter_rows(max_row=1))]
     assert param_key in header
 
+    run_header = [cell.value for cell in next(wb["Run1"].iter_rows(max_row=1))]
+    assert param_key in run_header
+    assert "Combination" not in run_header
+
     rows = list(wb["Summary"].iter_rows(min_row=2, max_row=wb["Summary"].max_row, values_only=True))
     values = [dict(zip(header, row))[param_key] for row in rows]
     assert set(values) == set(param_values)
@@ -162,17 +166,36 @@ def test_consolidate_sweep_summary_includes_parameter_columns() -> None:
 
 
 def test_create_export_packet_summary_includes_swept_parameters(tmp_path: Path) -> None:
+    """Packet Excel and summary slides mirror consolidate_sweep_summary columns."""
     from pa_core.reporting.export_packet import create_export_packet
 
-    summary = pd.DataFrame(
+    results = [
         {
-            "Agent": ["Base", "Base"],
-            "terminal_AnnReturn": [0.05, 0.06],
-            "monthly_AnnVol": [0.1, 0.11],
-            "mu_H": [0.01, 0.02],
-            "Combination": ["Run1", "Run2"],
-        }
-    )
+            "combination_id": 1,
+            "parameters": {"mu_H": 0.01},
+            "summary": pd.DataFrame(
+                {
+                    "Agent": ["Base"],
+                    "terminal_AnnReturn": [0.05],
+                    "monthly_AnnVol": [0.1],
+                    "terminal_ShortfallProb": [0.08],
+                }
+            ),
+        },
+        {
+            "combination_id": 2,
+            "parameters": {"mu_H": 0.02},
+            "summary": pd.DataFrame(
+                {
+                    "Agent": ["Base"],
+                    "terminal_AnnReturn": [0.06],
+                    "monthly_AnnVol": [0.11],
+                    "terminal_ShortfallProb": [0.09],
+                }
+            ),
+        },
+    ]
+    summary = consolidate_sweep_summary(results)
 
     class _Fig:
         def to_image(self, format: str = "png", engine: str = "kaleido") -> bytes:
