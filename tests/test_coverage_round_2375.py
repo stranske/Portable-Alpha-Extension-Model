@@ -188,6 +188,7 @@ def test_single_run_packet_failure_reports_the_failure_class(
 
     assert exc_info.value.code == 1
     assert f"❌ {expected}" in capsys.readouterr().out
+    assert not (tmp_path / "result.pptx").exists(), "failed packet export must not write a deck"
 
 
 @pytest.mark.parametrize("error_type", [ValueError, TypeError])

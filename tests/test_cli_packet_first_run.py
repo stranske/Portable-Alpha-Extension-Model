@@ -53,6 +53,14 @@ def test_packet_without_prior_manifest_writes_pptx(
     _install_fake_viz(monkeypatch)
     monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_args, **_kwargs: None)
 
+    def _unexpected_build_run_diff(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("build_run_diff must not run without a prior manifest or summary")
+
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.build_run_diff",
+        _unexpected_build_run_diff,
+    )
+
     config = tmp_path / "config.yaml"
     config.write_text(
         yaml.safe_dump(
