@@ -255,7 +255,9 @@ def test_help_lists_attribution_only_if_supported() -> None:
     for path in (root / "README.md", root / "docs" / "UserGuide.md"):
         doc_mentions_attribution = "--attribution" in path.read_text(encoding="utf-8")
         if doc_mentions_attribution:
-            assert run_has_attribution, f"{path.name} documents --attribution but pa run --help does not"
+            assert (
+                run_has_attribution
+            ), f"{path.name} documents --attribution but pa run --help does not"
 
 
 def test_module_command_outputs_and_exit_code(monkeypatch, capsys) -> None:
