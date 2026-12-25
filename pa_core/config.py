@@ -144,11 +144,7 @@ def unknown_config_keys(
 ) -> list[str]:
     """List top-level YAML keys that ``ModelConfig`` does not recognize."""
     accepted = model_config_accepted_keys(model_class)
-    return [
-        key
-        for key in data
-        if key not in accepted and key not in MODEL_CONFIG_METADATA_KEYS
-    ]
+    return [key for key in data if key not in accepted and key not in MODEL_CONFIG_METADATA_KEYS]
 
 
 def suggest_config_key_corrections(
@@ -1395,9 +1391,7 @@ def load_config(path: str | Path | Dict[str, Any]) -> ModelConfig:
     model_data = data
     if isinstance(data, dict):
         model_data = {
-            key: value
-            for key, value in data.items()
-            if key not in MODEL_CONFIG_METADATA_KEYS
+            key: value for key, value in data.items() if key not in MODEL_CONFIG_METADATA_KEYS
         }
     try:
         cfg = ModelConfig(**model_data)
