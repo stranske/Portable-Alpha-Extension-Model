@@ -31,6 +31,7 @@ from dashboard.glossary import tooltip
 from dashboard.theme import apply_theme as apply_ds_theme
 from dashboard.utils import (
     friendly_validation_error_message,
+    load_index_returns_from_upload,
     remember_current_scenario,
     run_sleeve_frontier,
     run_sleeve_suggestions,
@@ -2356,7 +2357,7 @@ def main() -> None:
                     try:
                         os.close(fd)  # Close file descriptor before writing to path
                         Path(idx_path).write_bytes(idx.getvalue())
-                        index_series = load_index_returns(idx_path)
+                        index_series = load_index_returns_from_upload(idx)
 
                         use_seed = st.session_state.get("wizard_use_seed", True)
                         seed_value = st.session_state.get("wizard_seed", 42)
