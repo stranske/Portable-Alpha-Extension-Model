@@ -319,62 +319,100 @@ CSV file so the CLI can iterate through each scenario automatically.
 #### Capital mode
 - **Purpose:** Test different allocation mixes between the external PA and
   active‑extension sleeves.
-- **Key parameters:** `external_pa_capital`, `active_ext_capital`,
-  `internal_pa_capital` (must sum to the total fund size).
+- **Key parameters:** Built-in mode grid uses `max_external_combined_pct`,
+  `external_step_size_pct`, and `total_fund_capital` (with scalar baseline
+  fields `external_pa_capital`, `active_ext_capital`, `internal_pa_capital`).
+  For explicit lists of capital values, use a `sweep:` block (scalar fields do
+  not accept YAML lists directly).
 - **CLI example:**
   ```bash
-  pa run --mode capital --config my_params.yml
+  pa run --mode capital --config my_params.yml --index data/sp500tr_fred_divyield.csv
+  # or run a custom sweep: block directly
+  pa sweep --config my_params.yml --index data/sp500tr_fred_divyield.csv --output Sweep.xlsx
   ```
-  Example parameter file snippet:
+  Example parameter file snippet using a `sweep:` block:
   ```yaml
   analysis_mode: capital
-  external_pa_capital: [80, 100]
-  active_ext_capital: [20, 40]
-  internal_pa_capital: [100]
+  total_fund_capital: 300.0
+  sweep:
+    method: grid
+    parameters:
+      external_pa_capital:
+        values: [80, 100]
+      active_ext_capital:
+        values: [20, 40]
+      internal_pa_capital:
+        values: [100]
   ```
 
 #### Returns mode
 - **Purpose:** Explore how varying return and volatility assumptions affects
   portfolio metrics.
-- **Key parameters:** `exp_return_*` and `vol_*` values in the config file.
+- **Key parameters:** Scalar baseline fields `mu_H_annual`, `sigma_H_annual`,
+  `mu_E_annual`, `sigma_E_annual`, `mu_M_annual`, `sigma_M_annual` (or
+  `*_monthly`), plus built-in sweep range fields `in_house_return_min_pct` /
+  `in_house_return_max_pct` / `in_house_return_step_pct` and
+  `in_house_vol_min_pct` / `in_house_vol_max_pct` / `in_house_vol_step_pct`
+  (and `alpha_ext_return_*` / `alpha_ext_vol_*`). For explicit custom lists,
+  use a `sweep:` block overriding monthly `mu_*` / `sigma_*` fields with
+  `pa sweep`.
 - **CLI example:**
   ```bash
-  pa run --mode returns --config my_params.yml
+  pa run --mode returns --config my_params.yml --index data/sp500tr_fred_divyield.csv
   ```
   Example snippet:
   ```yaml
   analysis_mode: returns
-  exp_return_H: [0.04, 0.05]
-  vol_H: [0.01]
+  mu_H_annual: 0.04
+  sigma_H_annual: 0.01
+  in_house_return_min_pct: 4.0
+  in_house_return_max_pct: 5.0
+  in_house_return_step_pct: 1.0
+  in_house_vol_min_pct: 1.0
+  in_house_vol_max_pct: 1.0
+  in_house_vol_step_pct: 1.0
   ```
 
 #### Alpha shares mode
 - **Purpose:** Sweep the alpha/beta splits for external PA and active extension
   managers.
-- **Key parameters:** `external_pa_alpha_fraction`, `active_share`.
+- **Key parameters:** Scalar fields `theta_extpa` (external PA alpha fraction)
+  and `active_share`; built-in sweep ranges use `external_pa_alpha_min_pct` /
+  `external_pa_alpha_max_pct` / `external_pa_alpha_step_pct` and
+  `active_share_min_pct` / `active_share_max_pct` / `active_share_step_pct`, or
+  an explicit `sweep:` block.
 - **CLI example:**
   ```bash
-  pa run --mode alpha_shares --config my_params.yml
+  pa run --mode alpha_shares --config my_params.yml --index data/sp500tr_fred_divyield.csv
+  # or with a sweep: block
+  pa sweep --config my_params.yml --index data/sp500tr_fred_divyield.csv --output Sweep.xlsx
   ```
   Example snippet:
   ```yaml
   analysis_mode: alpha_shares
-  external_pa_alpha_fraction: [0.4, 0.6]
-  active_share: [0.5, 0.7]
+  sweep:
+    method: grid
+    parameters:
+      theta_extpa:
+        values: [0.4, 0.6]
+      active_share:
+        values: [0.5, 0.7]
   ```
 
 #### Vol mult mode
 - **Purpose:** Stress test the strategy under higher volatility regimes by
-  applying multipliers to all volatilities.
-- **Key parameters:** `vol_mult` values such as `1.5, 2.0, 2.5`.
+  applying multipliers to all volatilities (`sigma_H`, `sigma_E`, `sigma_M`).
+- **Key parameters:** `sd_multiple_min`, `sd_multiple_max`, `sd_multiple_step`.
 - **CLI example:**
   ```bash
-  pa run --mode vol_mult --config my_params.yml
+  pa run --mode vol_mult --config my_params.yml --index data/sp500tr_fred_divyield.csv
   ```
   Example snippet:
   ```yaml
   analysis_mode: vol_mult
-  vol_mult: [1.5, 2.0, 2.5]
+  sd_multiple_min: 1.5
+  sd_multiple_max: 2.5
+  sd_multiple_step: 0.5
   ```
 
 Each sweep mode produces one Excel sheet per parameter combination and an
@@ -446,20 +484,26 @@ The `--mode=capital` parameter runs multiple scenarios automatically, varying ex
    ```bash
    cp config/params_template.yml my_capital_sweep.yml
    ```
-   Edit the file to set `analysis_mode: capital` and add capital ranges:
+   Edit the file to set `analysis_mode: capital` and add a `sweep:` block (or adjust `max_external_combined_pct` / `external_step_size_pct`):
    ```yaml
    analysis_mode: capital
-   external_pa_capital: [80, 100, 120]
-   active_ext_capital: [20, 40, 60]
-   internal_pa_capital: [100]
+   total_fund_capital: 300.0
+   sweep:
+     method: grid
+     parameters:
+       external_pa_capital:
+         values: [80, 100, 120]
+       active_ext_capital:
+         values: [20, 40, 60]
+       internal_pa_capital:
+         values: [100]
    ```
 
 2. **Run a capital allocation sweep**:
    ```bash
-   pa run \
+   pa sweep \
      --config my_capital_sweep.yml \
      --index data/sp500tr_fred_divyield.csv \
-     --mode capital \
      --output CapitalSweep.xlsx
    ```
 
@@ -483,19 +527,23 @@ Use `--mode=alpha_shares` to optimize the split between alpha-generating and bet
    ```bash
    cp config/params_template.yml my_alpha_sweep.yml
    ```
-   Edit to set `analysis_mode: alpha_shares` and add alpha/beta ranges:
+   Edit to set `analysis_mode: alpha_shares` and add a `sweep:` block for `theta_extpa` and `active_share` (or set `external_pa_alpha_min_pct` / `max` / `step` and `active_share_min_pct` / `max` / `step`):
    ```yaml
    analysis_mode: alpha_shares
-   external_pa_alpha_fraction: [0.4, 0.5, 0.6]
-   active_share: [0.5, 0.6, 0.7]
+   sweep:
+     method: grid
+     parameters:
+       theta_extpa:
+         values: [0.4, 0.5, 0.6]
+       active_share:
+         values: [0.5, 0.6, 0.7]
    ```
 
 2. **Run alpha/beta optimization**:
    ```bash
-   pa run \
+   pa sweep \
      --config my_alpha_sweep.yml \
      --index data/sp500tr_fred_divyield.csv \
-     --mode alpha_shares \
      --output AlphaSweep.xlsx
    ```
 
@@ -515,10 +563,12 @@ Use `--mode=vol_mult` to test how your strategy performs under different volatil
    ```bash
    cp config/params_template.yml my_vol_sweep.yml
    ```
-   Edit to set `analysis_mode: vol_mult` and add multiplier ranges:
+   Edit to set `analysis_mode: vol_mult` and configure the standard-deviation multiplier range:
    ```yaml
    analysis_mode: vol_mult
-   vol_mult: [1.0, 1.5, 2.0, 2.5]
+   sd_multiple_min: 1.0
+   sd_multiple_max: 2.5
+   sd_multiple_step: 0.5
    ```
 
 2. **Run volatility stress test**:
@@ -528,6 +578,7 @@ Use `--mode=vol_mult` to test how your strategy performs under different volatil
      --index data/sp500tr_fred_divyield.csv \
      --mode vol_mult \
      --output VolStressTest.xlsx
+   ```
 
    > **Note**: Parameter sweeps run silently. Check the output Excel file for results.
 
@@ -567,11 +618,17 @@ Use `--mode=returns` to test various return/volatility scenarios:
    ```bash
    cp config/params_template.yml my_returns_sweep.yml
    ```
-   Edit to set `analysis_mode: returns` and add return/volatility ranges:
+   Edit to set `analysis_mode: returns`, baseline `mu_H_annual` / `sigma_H_annual`, and return/volatility sweep ranges (in annual %):
    ```yaml
    analysis_mode: returns
-   exp_return_H: [0.03, 0.04, 0.05]
-   vol_H: [0.01, 0.015]
+   mu_H_annual: 0.04
+   sigma_H_annual: 0.01
+   in_house_return_min_pct: 3.0
+   in_house_return_max_pct: 5.0
+   in_house_return_step_pct: 1.0
+   in_house_vol_min_pct: 1.0
+   in_house_vol_max_pct: 1.5
+   in_house_vol_step_pct: 0.5
    ```
 
 2. **Run returns sensitivity analysis**:
