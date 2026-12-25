@@ -59,6 +59,10 @@ REGRESSION_PYTEST_NODES = [
         "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
         "test_current_branch_gate_enforces_policy_for_lockfiles"
     ),
+    (
+        "tests/test_lock_minimum_release_age.py::TestOriginMainEnforcementGap::"
+        "test_issue_2662_verify_origin_main_lockfile_gate_status"
+    ),
 ]
 
 
@@ -71,6 +75,40 @@ def _git_show(rev: str, path: str) -> subprocess.CompletedProcess[str]:
         timeout=30,
         check=False,
     )
+
+
+def _rev_parse(rev: str) -> str:
+    completed = subprocess.run(
+        ["git", "rev-parse", rev],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        timeout=30,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+def _gate_enforces_minimum_release_age_at(rev: str) -> bool:
+    """True when Gate wires ``lock-minimum-release-age`` and the checker script exists at ``rev``."""
+    gate = _git_show(rev, ".github/workflows/pr-00-gate.yml")
+    if gate.returncode != 0:
+        return False
+    if "lock-minimum-release-age" not in gate.stdout:
+        return False
+    if "check_lock_minimum_release_age.py" not in gate.stdout:
+        return False
+    script = _git_show(rev, "scripts/check_lock_minimum_release_age.py")
+    return script.returncode == 0
+
+
+def _working_tree_enforces_minimum_release_age() -> bool:
+    gate_path = REPO_ROOT / ".github/workflows/pr-00-gate.yml"
+    script_path = REPO_ROOT / "scripts/check_lock_minimum_release_age.py"
+    if not gate_path.is_file() or not script_path.is_file():
+        return False
+    content = gate_path.read_text(encoding="utf-8")
+    return "lock-minimum-release-age" in content and "check_lock_minimum_release_age.py" in content
 
 
 def run_regression_pytest_nodes(cwd: Path) -> int:
@@ -152,11 +190,30 @@ class TestOriginMainEnforcementGap(unittest.TestCase):
 
     def test_current_branch_gate_enforces_policy_for_lockfiles(self):
         """Post-fix wiring present in the PR branch (regression target for Gate)."""
-        gate_yml_path = REPO_ROOT / ".github" / "workflows" / "pr-00-gate.yml"
-        content = gate_yml_path.read_text(encoding="utf-8")
-        self.assertIn("lock-minimum-release-age", content)
-        script_path = REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py"
-        self.assertTrue(script_path.is_file())
+        self.assertTrue(_working_tree_enforces_minimum_release_age())
+
+    def test_issue_2662_verify_origin_main_lockfile_gate_status(self):
+        """Task verify: document whether ``origin/main`` enforces fleet minimumReleaseAge for lockfiles.
+
+        Renovate applies ``minimumReleaseAge`` via fleet preset (``.github/renovate.json``); non-Renovate
+        PRs need the Gate job in ``pr-00-gate.yml`` plus ``scripts/check_lock_minimum_release_age.py``.
+        """
+        origin_rev = _rev_parse("origin/main")
+        origin_enforces = _gate_enforces_minimum_release_age_at(origin_rev)
+        branch_enforces = _working_tree_enforces_minimum_release_age()
+
+        if origin_enforces:
+            self.assertTrue(
+                branch_enforces,
+                "origin/main enforces lockfile minimumReleaseAge; working tree should match",
+            )
+        else:
+            self.assertTrue(
+                branch_enforces,
+                "Issue #2662 finding reproduces: origin/main lacks Gate lock-age enforcement; "
+                "this branch adds pr-00-gate lock-minimum-release-age and the checker script",
+            )
+            self.assertFalse(origin_enforces)
 
 
 class TestParseUvLock(unittest.TestCase):
