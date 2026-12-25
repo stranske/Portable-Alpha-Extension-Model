@@ -111,6 +111,10 @@ def test_get_default_config_sets_analysis_mode_and_annual_labels() -> None:
         assert module["_monthly_mean_to_annual_percent"](alpha_shares.mu_h) == pytest.approx(
             4.0, abs=0.1
         )
+
+        build_yaml = module["_build_yaml_from_config"]
+        assert build_yaml(capital)["analysis_mode"] == "capital"
+        assert build_yaml(alpha_shares)["analysis_mode"] == "alpha_shares"
     finally:
         st.session_state.clear()
 
