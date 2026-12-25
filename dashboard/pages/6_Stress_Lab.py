@@ -152,17 +152,17 @@ def main() -> None:
     max_te_default = (
         SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
         if session_cfg is None or getattr(session_cfg, "sleeve_max_te", None) is None
-        else session_cfg.sleeve_max_te
+        else float(session_cfg.sleeve_max_te)
     )
     max_breach_default = (
         SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
         if session_cfg is None or getattr(session_cfg, "sleeve_max_breach", None) is None
-        else session_cfg.sleeve_max_breach
+        else float(session_cfg.sleeve_max_breach)
     )
     max_cvar_default = (
         SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
         if session_cfg is None or getattr(session_cfg, "sleeve_max_cvar", None) is None
-        else session_cfg.sleeve_max_cvar
+        else float(session_cfg.sleeve_max_cvar)
     )
     max_te = st.sidebar.number_input(
         "Max tracking error", value=max_te_default, step=0.005, format="%.3f"
