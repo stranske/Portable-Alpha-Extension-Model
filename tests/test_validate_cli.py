@@ -109,6 +109,38 @@ def test_validate_cli_config_unknown_start_date_rejected(
     assert "not a recognized config field" in captured.out
 
 
+def test_validate_cli_rejects_unknown_keys_after_load_succeeds(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Post-load raw YAML guard suggests near-miss names when load_config returns OK."""
+    data = {
+        "N_SIMULATIONS": 1,
+        "N_MONTHS": 1,
+        "financing_mode": "broadcast",
+        "risk_metrics": ["Return", "Risk", "terminal_ShortfallProb"],
+        "fee_shedule": {"InternalPA": {"mgmt_fee_bps": 50.0}},
+    }
+    path = tmp_path / "conf.yml"
+    path.write_text(yaml.safe_dump(data))
+    monkeypatch.setattr(validate, "load_config", lambda _path: object())
+    with pytest.raises(SystemExit) as exc:
+        validate.main(["--schema", "config", str(path)])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out.count("did you mean: fee_schedule?") == 1
+
+
+def test_print_config_key_suggestions_skips_duplicate_lines(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    raw = {"fee_shedule": {}}
+    suggestion = "Unknown key 'fee_shedule'; did you mean: fee_schedule?"
+    validate._print_config_key_suggestions(raw, exc_text=suggestion)
+    assert capsys.readouterr().out == ""
+
+
 def test_validate_cli_config_ok_with_calibration_metadata(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
