@@ -76,7 +76,7 @@ def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
     return packages
 
 
-def parse_requirements_lock(lock_content: str) -> Dict[str, str]:
+def parse_requirements_lock(lock_content: str) -> Dict[str, Dict[str, Any]]:
     """Parse requirements.lock file content and extract package versions."""
     packages = {}
 
@@ -168,6 +168,9 @@ def get_changed_packages(
                     base_by_name[pkg_name] = pkg_info
 
                 for pkg_key, pkg_info in head_packages.items():
+                    # Keep uv.lock upload metadata when both lockfiles pin this version.
+                    if pkg_key in changed_packages:
+                        continue
                     pkg_name = pkg_info["name"]
                     if pkg_name not in base_by_name:
                         changed_packages[pkg_key] = {
@@ -187,9 +190,9 @@ def get_changed_packages(
 
 
 def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
-    """Get the upload timestamp for a package version from PyPI."""
-    import urllib.request
+    """Get the earliest distribution upload timestamp for a PyPI release."""
     import urllib.error
+    import urllib.request
 
     try:
         url = f"https://pypi.org/pypi/{package}/{version}/json"
@@ -197,36 +200,22 @@ def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
         req.add_header("Accept", "application/json")
 
         with urllib.request.urlopen(req, timeout=10) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            upload_time_str = data.get("releases", {}).get(version, [{}])[0].get("upload_time")
+            data = json.load(response)
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return None
 
-            if upload_time_str:
-                # PyPI upload_time is in ISO 8601 format with Z suffix
-                upload_time_str = upload_time_str.replace("T", " ").replace("Z", "+00:00")
-                try:
-                    return datetime.fromisoformat(upload_time_str)
-                except ValueError:
-                    # Try parsing with different formats
-                    for fmt in ["%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S.%f%z"]:
-                        try:
-                            return datetime.strptime(upload_time_str, fmt)
-                        except ValueError:
-                            continue
-
-            # Try the info section
-            info = data.get("info", {})
-            upload_time_str = info.get("upload_time")
-            if upload_time_str:
-                upload_time_str = upload_time_str.replace("T", " ").replace("Z", "+00:00")
-                try:
-                    return datetime.fromisoformat(upload_time_str)
-                except ValueError:
-                    pass
-
-    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, ValueError):
-        pass
-
-    return None
+    timestamps = []
+    for distribution in data.get("urls", []):
+        upload_time = distribution.get("upload_time_iso_8601")
+        if not upload_time:
+            continue
+        try:
+            timestamp = datetime.fromisoformat(upload_time.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if timestamp.tzinfo is not None:
+            timestamps.append(timestamp)
+    return min(timestamps, default=None)
 
 
 def check_minimum_release_age(

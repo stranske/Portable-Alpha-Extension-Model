@@ -31,7 +31,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,62 +122,15 @@ def _working_tree_enforces_minimum_release_age() -> bool:
     return "lock-minimum-release-age" in content and "check_lock_minimum_release_age.py" in content
 
 
-def run_regression_pytest_nodes(cwd: Path) -> int:
-    """Run the #2662 regression node bundle; non-zero means pre-fix Gate wiring is missing."""
-    completed = subprocess.run(
+def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run the #2662 regression node bundle in the selected checkout."""
+    return subprocess.run(
         [sys.executable, "-m", "pytest", *REGRESSION_PYTEST_NODES, "-q"],
         cwd=cwd,
         capture_output=True,
         text=True,
         timeout=180,
     )
-    return completed.returncode
-
-
-class _PreFixMainWorktree:
-    """Detached worktree at merge-base main, with this branch's lock-age tests and checker copied in."""
-
-    _tmpdir: str | None = None
-    root: Path | None = None
-
-    @classmethod
-    def ensure(cls) -> Path:
-        if cls.root is not None:
-            return cls.root
-        cls._tmpdir = tempfile.mkdtemp(prefix="lock-age-prefixed-")
-        cls.root = Path(cls._tmpdir) / "pre-fix"
-        subprocess.run(
-            ["git", "worktree", "add", "--detach", str(cls.root), MAIN_AT_PR_OPEN],
-            cwd=REPO_ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        shutil.copy(
-            REPO_ROOT / "tests" / "test_lock_minimum_release_age.py",
-            cls.root / "tests" / "test_lock_minimum_release_age.py",
-        )
-        shutil.copy(
-            REPO_ROOT / "scripts" / "check_lock_minimum_release_age.py",
-            cls.root / "scripts" / "check_lock_minimum_release_age.py",
-        )
-        return cls.root
-
-    @classmethod
-    def remove(cls) -> None:
-        if cls.root is not None:
-            subprocess.run(
-                ["git", "worktree", "remove", "-f", str(cls.root)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        if cls._tmpdir is not None:
-            shutil.rmtree(cls._tmpdir, ignore_errors=True)
-        cls.root = None
-        cls._tmpdir = None
 
 
 class TestOriginMainEnforcementGap(unittest.TestCase):
@@ -241,11 +195,10 @@ class TestOriginMainEnforcementGap(unittest.TestCase):
         )
 
     def test_issue_2662_finding_reproduces_gate_fix_not_close_as_not_planned(self):
-        """Task close-as-not-planned branch N/A: gap reproduces on origin/main; this PR adds Gate enforcement."""
-        origin_rev = _rev_parse("origin/main")
+        """Evaluate the finding against the pre-fix revision even after the fix merges."""
         self.assertFalse(
-            _gate_enforces_minimum_release_age_at(origin_rev),
-            "origin/main still lacks Gate lock-age job (PR #2659 bypass class)",
+            _gate_enforces_minimum_release_age_at(MAIN_AT_PR_OPEN),
+            "Pre-fix main lacked a Gate lock-age job",
         )
         self.assertTrue(
             _working_tree_enforces_minimum_release_age(),
@@ -568,37 +521,70 @@ class TestUnder72hRejection(unittest.TestCase):
         assert len(violations) == 1
         assert "fresh-package==1.0.0" in violations[0]
 
-    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp")
+    @patch("urllib.request.urlopen")
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
-    @patch("scripts.check_lock_minimum_release_age.datetime")
+    @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
     def test_requirements_lock_under_72h_rejected(
-        self, mock_datetime, mock_get_content, mock_pypi_time
+        self, mock_datetime, mock_get_content, mock_urlopen
     ):
-        """Test that requirements.lock bumps under 72h are rejected (PyPI timestamps)."""
+        """Read the release-specific PyPI response when checking requirements.lock."""
         now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
-        upload_time = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
         mock_datetime.now.return_value = now
-        mock_datetime.side_effect = lambda *args, **kwargs: datetime(*args, **kwargs)
-        mock_pypi_time.return_value = upload_time
+        mock_get_content.side_effect = ["fresh-package==0.9.0\n", "fresh-package==1.0.0\n"] * 2
 
-        base_lock = """
-aiohappyeyeballs==2.7.1
-"""
-        head_lock = """
-aiohappyeyeballs==2.7.1
-fresh-package==1.0.0
-"""
+        for hours, expected_pass in ((71, False), (72, True)):
+            with self.subTest(hours=hours):
+                response = {
+                    "info": {"version": "1.0.0"},
+                    "urls": [
+                        {"upload_time_iso_8601": (now - timedelta(hours=24)).isoformat()},
+                        {"upload_time_iso_8601": (now - timedelta(hours=hours)).isoformat()},
+                    ],
+                }
+                mock_urlopen.return_value = BytesIO(json.dumps(response).encode())
 
-        mock_get_content.side_effect = lambda commit, path: (
-            base_lock if commit == "base" else head_lock
+                all_pass, violations = check_minimum_release_age(
+                    "base", "head", ["requirements.lock"]
+                )
+
+                assert all_pass is expected_pass
+                if expected_pass:
+                    assert not violations
+                else:
+                    assert "fresh-package==1.0.0 from requirements.lock" in violations[0]
+
+        assert mock_urlopen.call_count == 2
+        assert (
+            mock_urlopen.call_args.args[0].full_url
+            == "https://pypi.org/pypi/fresh-package/1.0.0/json"
         )
 
-        all_pass, violations = check_minimum_release_age("base", "head", ["requirements.lock"])
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
+    def test_matching_pins_keep_uv_upload_time(
+        self, mock_datetime, mock_get_content, mock_pypi_time
+    ):
+        mock_datetime.now.return_value = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+        contents = {
+            ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
+            ("head", "uv.lock"): (
+                '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
+                'sdist = { upload-time = "2026-12-24T12:00:00Z" }\n'
+            ),
+            ("base", "requirements.lock"): "fresh-package==0.9.0\n",
+            ("head", "requirements.lock"): "fresh-package==1.0.0\n",
+        }
+        mock_get_content.side_effect = lambda commit, path: contents[commit, path]
+
+        all_pass, violations = check_minimum_release_age(
+            "base", "head", ["uv.lock", "requirements.lock"]
+        )
 
         assert not all_pass
         assert len(violations) == 1
-        assert "fresh-package==1.0.0" in violations[0]
-        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
+        assert "fresh-package==1.0.0 from uv.lock" in violations[0]
+        mock_pypi_time.assert_not_called()
 
 
 class TestMainCLIRegression(unittest.TestCase):
@@ -663,22 +649,42 @@ class TestMainCLIRegression(unittest.TestCase):
 class TestAcceptanceCriterion2662(unittest.TestCase):
     """Acceptance #2662: deliberate-break pair for lockfile minimumReleaseAge gate."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls._worktree_root = _PreFixMainWorktree.ensure()
-
-    @classmethod
-    def tearDownClass(cls):
-        _PreFixMainWorktree.remove()
-
     def test_issue_2662_acceptance_regression_fails_on_pre_fix_main(self):
         """Deliberate break: regression bundle fails on merge-base main (no Gate lock-age job)."""
-        exit_code = run_regression_pytest_nodes(self._worktree_root)
-        self.assertNotEqual(exit_code, 0)
+        with tempfile.TemporaryDirectory(prefix="lock-age-pre-fix-") as directory:
+            root = Path(directory)
+            for command in (
+                ["init", "--quiet"],
+                [
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--depth=1",
+                    str(REPO_ROOT),
+                    f"{MAIN_AT_PR_OPEN}:refs/remotes/origin/main",
+                ],
+                ["checkout", "--quiet", "--detach", MAIN_AT_PR_OPEN],
+            ):
+                subprocess.run(["git", *command], cwd=root, check=True, timeout=120)
+            # Copy the regression suite and checker to isolate the missing Gate wiring.
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                shutil.copy(REPO_ROOT / path, root / path)
+            result = run_regression_pytest_nodes(root)
+
+        self.assertEqual(
+            result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+        )
+        self.assertIn(
+            "FAILED tests/test_lock_minimum_release_age.py::TestGateWorkflowWiring", result.stdout
+        )
 
     def test_issue_2662_acceptance_regression_passes_on_fixed_branch(self):
         """Fixed branch: regression bundle passes (Gate job + checker for lockfiles)."""
-        self.assertEqual(run_regression_pytest_nodes(REPO_ROOT), 0)
+        result = run_regression_pytest_nodes(REPO_ROOT)
+        self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
 
     def test_regression_nodes_cover_gate_and_lockfiles(self):
         """REGRESSION_PYTEST_NODES exercise Gate wiring and under-72h rejection."""
