@@ -38,3 +38,22 @@ def test_convert_cli_as_script_and_module(tmp_path: Path, argv_tail: list[str]) 
     assert result.returncode == 0, result.stderr
     assert out_path.is_file()
     assert out_path.stat().st_size > 0
+
+
+def test_convert_cli_as_script_from_repo_root_without_pythonpath(tmp_path: Path) -> None:
+    """Match README: ``python pa_core/pa.py convert`` from the repo root without PYTHONPATH."""
+    root = _repo_root()
+    csv_path = root / "templates" / "parameters_template.csv"
+    out_path = tmp_path / "params.yml"
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, str(root / "pa_core" / "pa.py"), "convert", str(csv_path), str(out_path)],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert out_path.is_file()
+    assert out_path.stat().st_size > 0
