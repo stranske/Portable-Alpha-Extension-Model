@@ -131,7 +131,7 @@ def model_config_accepted_keys(model_class: type[BaseModel] | None = None) -> se
         if isinstance(validation_alias, str):
             keys.add(validation_alias)
         elif isinstance(validation_alias, AliasChoices):
-            keys.update(validation_alias.choices)
+            keys.update(str(choice) for choice in validation_alias.choices)
     return keys
 
 
@@ -855,7 +855,7 @@ class ModelConfig(BaseModel):
             if isinstance(validation_alias, str):
                 keys_for_field.append(validation_alias)
             elif isinstance(validation_alias, AliasChoices):
-                keys_for_field.extend(validation_alias.choices)
+                keys_for_field.extend(str(choice) for choice in validation_alias.choices)
             present = [key for key in keys_for_field if key in collapsed]
             if not present:
                 continue

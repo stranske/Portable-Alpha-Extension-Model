@@ -15,14 +15,18 @@ w_alpha_H: 0.2     # low alpha weight (conservative)
 theta_extpa: 0.3   # external PA more beta-focused
 active_share: 0.2  # low active share
 
-alpha_ret_E: 0.04    # conservative alpha returns
-alpha_vol_E: 0.08    # lower alpha volatility
-alpha_ret_H: 0.03    # conservative internal alpha
-alpha_vol_H: 0.06    # lower internal volatility
+return_unit: annual
 
-beta_vol_E: 0.06     # lower beta volatility
-beta_vol_H: 0.05     # lower internal beta vol
+mu_E_annual: 0.04    # conservative extension alpha return
+sigma_E_annual: 0.08 # lower extension alpha volatility
+mu_H_annual: 0.03    # conservative in-house alpha return
+sigma_H_annual: 0.06 # lower in-house alpha volatility
 
-corr_EB: 0.5         # higher correlation
-corr_EH: 0.4         # higher correlation
-corr_BH: 0.6         # high correlation
+rho_H_E: 0.4         # higher in-house vs extension correlation
+rho_idx_H: 0.6       # high index vs in-house correlation
+rho_E_M: 0.5         # higher extension vs external PA correlation
+
+risk_metrics:
+  - Return
+  - Risk
+  - terminal_ShortfallProb
