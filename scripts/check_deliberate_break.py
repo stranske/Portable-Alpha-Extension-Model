@@ -162,14 +162,6 @@ def _explicit_marker(section: str) -> DeliberateBreakSpec | None:
 def _extract_fallback_test_name(named_line: str) -> str | None:
     """Extract a pytest test name from acceptance-criteria prose."""
 
-    named_test_id = re.search(r"\bnamed test:\s*`([^`]+)`", named_line, re.IGNORECASE)
-    if named_test_id:
-        token = named_test_id.group(1).strip()
-        if "::" in token:
-            return token.rsplit("::", 1)[-1]
-        if token.startswith("test_"):
-            return token
-
     quoted_with = re.search(r"\bwith\s+`([^`]+)`", named_line)
     if quoted_with:
         return quoted_with.group(1).strip()
@@ -207,34 +199,19 @@ def _fallback_marker(section: str, markdown: str = "") -> DeliberateBreakSpec | 
     if not named_line or not break_line:
         return None
 
-    test_file: str | None = None
-    test_name: str | None = None
-    named_node = re.search(
-        r"\bnamed test:\s*`([^`]*\.py::test_[^`]+)`",
-        named_line,
-        re.IGNORECASE,
-    )
-    if named_node:
-        test_file, test_name = named_node.group(1).split("::", 1)
-    else:
-        test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
-        test_name = _extract_fallback_test_name(named_line)
-        if test_file_match:
-            test_file = test_file_match.group(1)
+    test_file_match = re.search(r"`([^`]*(?:test|tests)[^`]*\.py)`", named_line)
+    test_name = _extract_fallback_test_name(named_line)
     break_file = _infer_break_file(break_line, named_line, markdown)
-    if not test_file or not test_name or not break_file:
+    if not test_file_match or not test_name or not break_file:
         return None
 
+    test_file = test_file_match.group(1)
     test_id = f"{test_file}::{test_name}"
     return DeliberateBreakSpec(test_id, test_file, break_file, _pytest_command(test_id))
 
 
 def _infer_break_file(break_line: str, named_line: str, markdown: str) -> str | None:
     """Pick a revert target from acceptance wording, skipping label-like backticks."""
-
-    if re.search(r"ignore\s+extras", break_line, re.IGNORECASE):
-        for match in re.finditer(r"`(pa_core/config\.py)(?::\d+)?`", markdown, re.IGNORECASE):
-            return match.group(1)
 
     def _candidate_paths(text: str) -> list[str]:
         paths: list[str] = []
