@@ -436,7 +436,7 @@ def test_manifest_output_resolution_legacy_absolute_path(monkeypatch, tmp_path, 
 
 def test_manifest_output_resolution_legacy_relative_subdir_fallback(tmp_path):
     """Regression test for legacy relative subdirectory cli_args.output fallback.
-    
+
     When cli_args.output is a relative path like "results/Outputs.xlsx" but
     manifest_dir/results/Outputs.xlsx doesn't exist, fall back to manifest_dir/Outputs.xlsx.
     """
@@ -445,19 +445,19 @@ def test_manifest_output_resolution_legacy_relative_subdir_fallback(tmp_path):
     results_dir = tmp_path / "results"
     results_dir.mkdir()
     manifest_path = results_dir / "manifest.json"
-    
+
     # Manifest in results/ directory with cli_args.output = "results/Outputs.xlsx"
     # But we want to test the case where results/Outputs.xlsx doesn't exist
     # and we should fall back to results/Outputs.xlsx (just the filename in manifest_dir)
-    
+
     # Actually, the test case is: manifest in results/, cli_args.output = "results/Outputs.xlsx"
     # The full path would be results/results/Outputs.xlsx which doesn't exist
     # So we should fall back to results/Outputs.xlsx
-    
+
     manifest_data = {
         "cli_args": {"output": "results/Outputs.xlsx"},
     }
-    
+
     resolved = resolve_manifest_output_path(manifest_data, manifest_path=manifest_path)
     # Should fall back to manifest_dir / output_path.name = results/Outputs.xlsx
     assert resolved == results_dir / "Outputs.xlsx"
@@ -473,12 +473,12 @@ def test_manifest_output_resolution_legacy_relative_subdir_no_fallback_needed(tm
     nested_results.mkdir()
     output_file = nested_results / "Outputs.xlsx"
     output_file.write_text("test")
-    
+
     manifest_path = results_dir / "manifest.json"
     manifest_data = {
         "cli_args": {"output": "results/Outputs.xlsx"},
     }
-    
+
     resolved = resolve_manifest_output_path(manifest_data, manifest_path=manifest_path)
     # Should resolve to results/results/Outputs.xlsx since it exists
     assert resolved == nested_results / "Outputs.xlsx"

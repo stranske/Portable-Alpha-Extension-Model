@@ -251,31 +251,31 @@ def test_replay_removes_private_tree_manifest_pycache_files(checkout, tmp_path, 
         pycache_dir.mkdir(parents=True, exist_ok=True)
         manifest_pyc = pycache_dir / "manifest.cpython-312.pyc"
         manifest_pyc.write_bytes(b"private tree pycache file")
-        
+
         # Also create another pyc file
         manifest_pyc2 = pycache_dir / "manifest.cpython-311.pyc"
         manifest_pyc2.write_bytes(b"another private tree pycache file")
-        
+
         private_dirs.append(cwd)
         private_marker.write_text(str(cwd))
-        
+
         assert (cwd / files[0]).read_bytes() != original
         assert (active / files[0]).read_bytes() == original
-        
+
         raise KeyboardInterrupt
 
     monkeypatch.setattr(module.subprocess, "run", track_and_fail)
 
     with pytest.raises(KeyboardInterrupt):
         module.main()
-    
+
     # Verify private tree was created and then cleaned up
     assert len(private_dirs) == 1
     private_tree = Path(private_marker.read_text())
-    
+
     # Private tree should not exist after cleanup
     assert not private_tree.exists()
-    
+
     # But verify that the manifest.*.pyc files would have been removed
     # (we can't check this directly since the tree was deleted, but we can verify
     # that the replay script attempts to clean up pycache files)

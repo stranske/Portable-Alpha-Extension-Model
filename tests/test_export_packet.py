@@ -241,12 +241,12 @@ def test_no_function_attribute_caching_antipattern():
         function_name._cache = pd.DataFrame()
     """
     # The function should not have any cache attributes attached to it
-    assert not hasattr(
-        test_export_packet_handles_empty_data, "_empty_summary_cache"
-    ), "Function should not have cache attributes attached"
-    assert not hasattr(
-        test_export_packet_handles_empty_data, "_cache"
-    ), "Function should not have generic cache attributes"
+    assert not hasattr(test_export_packet_handles_empty_data, "_empty_summary_cache"), (
+        "Function should not have cache attributes attached"
+    )
+    assert not hasattr(test_export_packet_handles_empty_data, "_cache"), (
+        "Function should not have generic cache attributes"
+    )
 
     # Instead, we should use the module-level pattern
     assert "_EMPTY_DATAFRAME" in globals(), "Should use module-level cached variable"
@@ -314,7 +314,7 @@ def test_export_packet_manifest_details():
 
 def test_export_packet_empty_body_cells():
     """Regression test for empty string cells in summary_df and raw_returns_dict.
-    
+
     Tests that _add_summary_table_slide and _add_table_slide handle empty string
     cells without IndexError when accessing cell.text_frame.paragraphs[0].runs.
     """
@@ -330,10 +330,12 @@ def test_export_packet_empty_body_cells():
 
     raw_returns_dict = {
         "Summary": summary_df,
-        "Detail": pd.DataFrame({
-            "Date": ["2020-01", "2020-02", ""],
-            "Return": [0.01, 0.02, ""],
-        })
+        "Detail": pd.DataFrame(
+            {
+                "Date": ["2020-01", "2020-02", ""],
+                "Return": [0.01, 0.02, ""],
+            }
+        ),
     }
 
     inputs_dict = {"N_SIMULATIONS": 1000, "N_MONTHS": 12, "analysis_mode": "returns"}
@@ -371,6 +373,7 @@ def test_export_packet_empty_body_cells():
 
             # Verify the PPTX was created without IndexError
             from pptx import Presentation
+
             prs = Presentation(pptx_path)
             # Should have slides for summary table and detail table
             assert len(prs.slides) >= 2

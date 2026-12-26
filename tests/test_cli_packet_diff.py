@@ -15,7 +15,14 @@ from pa_core.cli import main
 @pytest.mark.parametrize(
     "read_error",
     [None, IndexError, ImportError, OSError, PermissionError, ValueError],
-    ids=["available", "index-error", "missing-engine", "io-error", "permission-error", "invalid-workbook"],
+    ids=[
+        "available",
+        "index-error",
+        "missing-engine",
+        "io-error",
+        "permission-error",
+        "invalid-workbook",
+    ],
 )
 def test_sweep_packet_passes_prev_diff(monkeypatch, tmp_path, read_error):
     config_path = tmp_path / "cfg.yaml"
@@ -120,9 +127,9 @@ def test_sweep_packet_passes_prev_diff(monkeypatch, tmp_path, read_error):
     else:
         assert read_calls == [(str(prev_output), "Summary")]
         assert isinstance(captured["prev_summary_df"], pd.DataFrame)
-        assert captured[
-            "prev_summary_df"
-        ].empty, "unavailable summary must not invent prior metrics"
+        assert captured["prev_summary_df"].empty, (
+            "unavailable summary must not invent prior metrics"
+        )
         assert captured["prev_summary_df"].columns.empty
     assert captured["prev_manifest"] == prev_manifest
 
@@ -780,9 +787,9 @@ def test_cli_prev_manifest_prefers_manifest_artifact_over_decoy_across_cwd(
             rf"{re.escape(metric)}.*{re.escape(f'{curr_val:.4f}')}.*"
             rf"{re.escape(f'{prev_val:.4f}')}.*{re.escape(f'{delta_val:+.4f}')}"
         )
-        assert any(
-            row_pattern.search(line) for line in stdout.splitlines()
-        ), f"Expected console diff row for {metric} in stdout:\n{stdout}"
+        assert any(row_pattern.search(line) for line in stdout.splitlines()), (
+            f"Expected console diff row for {metric} in stdout:\n{stdout}"
+        )
 
     if mode == "sweep":
         packet_excel = other_cwd / f"current_{mode}_packet.xlsx"
