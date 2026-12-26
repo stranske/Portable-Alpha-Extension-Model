@@ -40,6 +40,11 @@ SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH = 0.5
 SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR = 0.05
 
 
+def _constraint_limit_default(session_cfg: object | None, attr: str, fallback: float) -> float:
+    raw_value = getattr(session_cfg, attr, None)
+    return fallback if raw_value is None else float(raw_value)
+
+
 def _read_index_csv(file) -> pd.Series:
     data = file.getvalue() if hasattr(file, "getvalue") else file.read()
     df = pd.read_csv(io.BytesIO(data))
@@ -149,20 +154,14 @@ def main() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Constraint limits**")
-    max_te_default = (
-        SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
-        if session_cfg is None or getattr(session_cfg, "sleeve_max_te", None) is None
-        else float(session_cfg.sleeve_max_te)
+    max_te_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_te", SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
     )
-    max_breach_default = (
-        SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
-        if session_cfg is None or getattr(session_cfg, "sleeve_max_breach", None) is None
-        else float(session_cfg.sleeve_max_breach)
+    max_breach_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_breach", SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
     )
-    max_cvar_default = (
-        SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
-        if session_cfg is None or getattr(session_cfg, "sleeve_max_cvar", None) is None
-        else float(session_cfg.sleeve_max_cvar)
+    max_cvar_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_cvar", SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
     )
     max_te = st.sidebar.number_input(
         "Max tracking error", value=max_te_default, step=0.005, format="%.3f"
