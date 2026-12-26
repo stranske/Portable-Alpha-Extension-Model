@@ -20,6 +20,16 @@ _HEADLINE_METRICS = (
 _ID_COLUMNS = ("Agent", "Combination", "Label")
 
 
+def should_build_run_diff(
+    previous_manifest: Mapping[str, Any] | None,
+    previous_summary: pd.DataFrame | None,
+) -> bool:
+    """Return whether prior-run inputs are present enough to compute a diff."""
+    if previous_manifest is None and (previous_summary is None or previous_summary.empty):
+        return False
+    return True
+
+
 def build_run_diff(
     current_manifest: Mapping[str, Any] | None,
     previous_manifest: Mapping[str, Any] | None,

@@ -133,6 +133,85 @@ def test_export_packet_handles_empty_data():
                 raise
 
 
+def test_export_packet_skips_run_diff_when_no_prior_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """First-run packets pass an empty prev summary; diff must stay disabled."""
+    summary_df, raw_returns_dict, inputs_dict, fig = create_test_data()
+
+    def _unexpected_build_run_diff(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("build_run_diff must not run without a prior manifest or summary")
+
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.build_run_diff",
+        _unexpected_build_run_diff,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            pptx_path, excel_path = create_export_packet(
+                figs=[fig],
+                summary_df=summary_df,
+                raw_returns_dict=raw_returns_dict,
+                inputs_dict=inputs_dict,
+                base_filename=str(Path(tmpdir) / "test_packet_first_run"),
+                prev_summary_df=pd.DataFrame(),
+                prev_manifest=None,
+            )
+            assert Path(pptx_path).exists()
+            assert Path(excel_path).exists()
+            with pd.ExcelFile(excel_path) as workbook:
+                assert "ConfigDiff" not in workbook.sheet_names
+                assert "MetricDiff" not in workbook.sheet_names
+        except RuntimeError as e:
+            if "Chrome" in str(e) or "Chromium" in str(e) or "Kaleido" in str(e):
+                pytest.skip("Chrome/Chromium not available in test environment")
+            raise
+
+
+def test_export_packet_honors_should_build_run_diff_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Packet export must consult should_build_run_diff before calling build_run_diff."""
+    summary_df, raw_returns_dict, inputs_dict, fig = create_test_data()
+    prev_summary = summary_df.copy()
+    prev_manifest = {"seed": 9, "config": {"N_SIMULATIONS": 500}}
+
+    gate_calls: list[tuple[object, object]] = []
+
+    def _record_gate(previous_manifest: object, previous_summary: object) -> bool:
+        gate_calls.append((previous_manifest, previous_summary))
+        return False
+
+    def _unexpected_build_run_diff(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("build_run_diff must not run when should_build_run_diff is false")
+
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.should_build_run_diff",
+        _record_gate,
+    )
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.build_run_diff",
+        _unexpected_build_run_diff,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            pptx_path, excel_path = create_export_packet(
+                figs=[fig],
+                summary_df=summary_df,
+                raw_returns_dict=raw_returns_dict,
+                inputs_dict=inputs_dict,
+                base_filename=str(Path(tmpdir) / "test_packet_gated_diff"),
+                manifest={"seed": 1},
+                prev_summary_df=prev_summary,
+                prev_manifest=prev_manifest,
+            )
+            assert gate_calls == [(prev_manifest, prev_summary)]
+            assert Path(pptx_path).exists()
+            assert Path(excel_path).exists()
+        except RuntimeError as e:
+            if "Chrome" in str(e) or "Chromium" in str(e) or "Kaleido" in str(e):
+                pytest.skip("Chrome/Chromium not available in test environment")
+            raise
+
+
 def test_export_packet_diff_appendix():
     summary_df, raw_returns_dict, inputs_dict, fig = create_test_data()
 

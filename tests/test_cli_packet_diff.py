@@ -1,3 +1,9 @@
+"""CLI packet diff behavior when a prior manifest is supplied.
+
+First-run committee packet export without ``--prev-manifest`` is covered in
+``tests/test_cli_packet_first_run.py``.
+"""
+
 import json
 import sys
 import types
