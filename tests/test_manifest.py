@@ -322,3 +322,74 @@ def test_manifest_records_previous_run(tmp_path):
 
     manifest2 = json.loads(out_file2.with_name("manifest.json").read_text())
     assert manifest2["previous_run"] == str(manifest1)
+
+
+def test_resolve_prior_output_path_prefers_manifest_relative_artifact(tmp_path, monkeypatch):
+    from pa_core.manifest import resolve_prior_output_path
+
+    manifest_path = tmp_path / "runs" / "prior" / "manifest.json"
+    monkeypatch.chdir(tmp_path)
+    manifest = {
+        "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+        "artifact_paths": {"output": "Outputs.xlsx"},
+    }
+    assert resolve_prior_output_path(manifest, manifest_path=manifest_path) == (
+        manifest_path.parent / "Outputs.xlsx"
+    )
+
+
+def test_resolve_prior_output_path_legacy_absolute_and_relative(tmp_path):
+    from pa_core.manifest import resolve_prior_output_path
+
+    manifest_path = tmp_path / "run" / "manifest.json"
+    absolute = tmp_path / "elsewhere" / "Outputs.xlsx"
+    assert (
+        resolve_prior_output_path(
+            {"cli_args": {"output": str(absolute)}}, manifest_path=manifest_path
+        )
+        == absolute
+    )
+    assert (
+        resolve_prior_output_path({"cli_args": {"output": "out.xlsx"}}, manifest_path=manifest_path)
+        == manifest_path.parent / "out.xlsx"
+    )
+    assert (
+        resolve_prior_output_path({"cli_args": {"output": ""}}, manifest_path=manifest_path) is None
+    )
+    assert resolve_prior_output_path({"cli_args": "bad"}, manifest_path=manifest_path) is None
+    assert resolve_prior_output_path(None, manifest_path=manifest_path) is None
+
+
+def test_cli_prev_manifest_missing_workbook_keeps_empty_prior_summary(tmp_path, monkeypatch):
+    """A prior manifest whose artifact workbook is gone must not break the run."""
+
+    cfg = {"N_SIMULATIONS": 1, "N_MONTHS": 1, "financing_mode": "broadcast"}
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    idx_csv = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
+
+    run1_dir = tmp_path / "run1"
+    run1_dir.mkdir()
+    out_file1 = run1_dir / "out.xlsx"
+    main(["--config", str(cfg_path), "--index", str(idx_csv), "--output", str(out_file1)])
+    manifest1 = out_file1.with_name("manifest.json")
+    assert json.loads(manifest1.read_text())["artifact_paths"] == {"output": "out.xlsx"}
+    out_file1.unlink(missing_ok=True)
+
+    run2_dir = tmp_path / "run2"
+    run2_dir.mkdir()
+    out_file2 = run2_dir / "out.xlsx"
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(idx_csv),
+            "--output",
+            str(out_file2),
+            "--prev-manifest",
+            str(manifest1),
+        ]
+    )
+    manifest2 = json.loads(out_file2.with_name("manifest.json").read_text())
+    assert manifest2["previous_run"] == str(manifest1)

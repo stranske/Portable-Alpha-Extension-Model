@@ -33,6 +33,7 @@ from pa_core.llm.prompts import build_comparison_prompt
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
+from pa_core.manifest import resolve_prior_output_path
 
 # Substantive LLM requests use a user/human turn so Anthropic payloads keep
 # nonempty conversational messages (system-only content leaves messages empty).
@@ -119,22 +120,9 @@ def _prior_output_path(
     *,
     manifest_path: Path | None = None,
 ) -> Path | None:
-    if not isinstance(prior_manifest, Mapping):
-        return None
-    artifact_paths = prior_manifest.get("artifact_paths")
-    output = artifact_paths.get("output") if isinstance(artifact_paths, Mapping) else None
-    if not isinstance(output, str) or not output.strip():
-        cli_args = prior_manifest.get("cli_args")
-        if not isinstance(cli_args, Mapping):
-            return None
-        output = cli_args.get("output")
-    if not isinstance(output, str) or not output.strip():
-        return None
+    """Resolve the prior workbook path via the shared artifact-first rule."""
 
-    output_path = Path(output).expanduser()
-    if not output_path.is_absolute() and manifest_path is not None:
-        output_path = manifest_path.expanduser().parent / output_path
-    return output_path
+    return resolve_prior_output_path(prior_manifest, manifest_path=manifest_path)
 
 
 def load_prior_summary(
