@@ -309,12 +309,13 @@ def _maybe_print_run_diff(
     current_summary: "pd.DataFrame",
     prev_summary: "pd.DataFrame" | None,
 ) -> None:
-    if prev_manifest is None and (prev_summary is None or prev_summary.empty):
-        return
     import pandas as pd
 
     from .reporting.console import print_run_diff
-    from .reporting.run_diff import build_run_diff
+    from .reporting.run_diff import build_run_diff, should_build_run_diff
+
+    if not should_build_run_diff(prev_manifest, prev_summary):
+        return
 
     prev_summary_df = prev_summary if prev_summary is not None else pd.DataFrame()
     try:
@@ -1548,16 +1549,24 @@ def _main(
                     print(f"   📋 PowerPoint: {sweep_packet_pptx_path}")
                 else:
                     print("⚠️  No summary data available for export packet")
+                    _emit_run_end(index_hash=index_hash, manifest_data=manifest_data)
+                    raise SystemExit(1)
             except RuntimeError as e:
                 print(f"❌ Export packet failed: {e}")
+                _emit_run_end(index_hash=index_hash, manifest_data=manifest_data)
+                raise SystemExit(1) from e
             except (ImportError, ModuleNotFoundError) as e:
                 logger.error(f"Export packet failed due to missing dependency: {e}")
                 print(f"❌ Export packet failed due to missing dependency: {e}")
                 print("💡 Install required packages: pip install plotly kaleido openpyxl")
+                _emit_run_end(index_hash=index_hash, manifest_data=manifest_data)
+                raise SystemExit(1) from e
             except (ValueError, TypeError, KeyError) as e:
                 logger.error(f"Export packet failed due to data issue: {e}")
                 print(f"❌ Export packet failed due to data issue: {e}")
                 print("💡 Check your configuration and data inputs")
+                _emit_run_end(index_hash=index_hash, manifest_data=manifest_data)
+                raise SystemExit(1) from e
 
         # Sensitivity analysis can also be applied to parameter sweep results
         if args.sensitivity:
@@ -2113,7 +2122,7 @@ def _main(
             except RuntimeError as e:
                 print(f"❌ Export packet failed: {e}")
                 _emit_run_end()
-                return
+                raise SystemExit(1) from e
             except (ImportError, ModuleNotFoundError) as e:
                 logger.error(f"Export packet failed due to missing dependency: {e}")
                 print(f"❌ Export packet failed due to missing dependency: {e}")
@@ -2121,19 +2130,19 @@ def _main(
                     "💡 Install required packages: pip install plotly kaleido openpyxl python-pptx"
                 )
                 _emit_run_end()
-                return
+                raise SystemExit(1) from e
             except (ValueError, TypeError, KeyError) as e:
                 logger.error(f"Export packet failed due to data/config issue: {e}")
                 print(f"❌ Export packet failed due to data or configuration issue: {e}")
                 print("💡 Check your data inputs and configuration settings")
                 _emit_run_end()
-                return
+                raise SystemExit(1) from e
             except (OSError, PermissionError) as e:
                 logger.error(f"Export packet failed due to file system issue: {e}")
                 print(f"❌ Export packet failed due to file system issue: {e}")
                 print("💡 Check file permissions and available disk space")
                 _emit_run_end()
-                return
+                raise SystemExit(1) from e
 
         # Individual export formats (with improved error handling)
         if flags.png:

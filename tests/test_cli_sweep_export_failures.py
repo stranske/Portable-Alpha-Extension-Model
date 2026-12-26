@@ -108,19 +108,21 @@ def test_sweep_packet_export_failure_is_truthful(
     # imports in main also consult its attribute on pa_core, not only sys.modules.
     monkeypatch.setattr(pa_core, "viz", viz)
     index = Path(__file__).resolve().parents[1] / "data/sp500tr_fred_divyield.csv"
-    main(
-        [
-            "--config",
-            str(config),
-            "--index",
-            str(index),
-            "--output",
-            str(output),
-            "--seed",
-            "123",
-            "--packet",
-        ]
-    )
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(config),
+                "--index",
+                str(index),
+                "--output",
+                str(output),
+                "--seed",
+                "123",
+                "--packet",
+            ]
+        )
+    assert exc_info.value.code == 1
     captured = capsys.readouterr()
     # Both streams are visible to users; conflicting stderr diagnostics or
     # remediation must not pass alongside the expected stdout message.
@@ -146,6 +148,8 @@ def test_sweep_packet_export_failure_is_truthful(
     # Both the sweep-specific and shared packet success messages are false
     # after an export failure, regardless of which output stream carries them.
     assert "export packet created" not in (captured.out + captured.err).casefold()
+    sweep_packet = tmp_path / "sweep_packet.pptx"
+    assert not sweep_packet.exists(), "failed sweep packet export must not write a deck"
     assert output.read_bytes() == workbook_before_failure[0] == b"sweep output"
     manifest = json.loads(manifest_path.read_text())
     # Finalization may update timing, warnings and cost. All other contents,
@@ -159,3 +163,65 @@ def test_sweep_packet_export_failure_is_truthful(
     assert manifest["cli_args"]["packet"] is True
     for path in (config, index, output):
         assert manifest["data_files"][str(path)] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_sweep_packet_without_summary_data_exits_nonzero(monkeypatch, tmp_path, capsys):
+    """An empty sweep summary has no figure, so --packet must fail without exporting."""
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 1,
+                "N_MONTHS": 1,
+                "financing_mode": "broadcast",
+                "analysis_mode": "returns",
+            }
+        )
+    )
+    empty_summary = pd.DataFrame(columns=["Agent", "terminal_AnnReturn"])
+    monkeypatch.setattr(
+        "pa_core.sweep.run_parameter_sweep",
+        lambda *_a, **_k: [{"summary": empty_summary, "combination_id": 1}],
+    )
+
+    def export_sweep(_results, filename="Sweep.xlsx", **_kwargs):
+        Path(filename).write_text("sweep output")
+
+    monkeypatch.setattr("pa_core.reporting.sweep_excel.export_sweep_results", export_sweep)
+    packet_calls: list[dict[str, object]] = []
+
+    def fail_if_called(**kwargs):
+        packet_calls.append(kwargs)
+        raise AssertionError("create_export_packet must not run without summary data")
+
+    monkeypatch.setattr("pa_core.reporting.export_packet.create_export_packet", fail_if_called)
+    output = tmp_path / "sweep.xlsx"
+    manifest_path = tmp_path / "manifest.json"
+    index = Path(__file__).resolve().parents[1] / "data/sp500tr_fred_divyield.csv"
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--config",
+                str(config),
+                "--index",
+                str(index),
+                "--output",
+                str(output),
+                "--seed",
+                "123",
+                "--packet",
+            ]
+        )
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "No summary data available for export packet" in captured.out + captured.err
+    assert "export packet created" not in (captured.out + captured.err).casefold()
+    assert packet_calls == []
+    assert not (tmp_path / "sweep_packet.pptx").exists()
+    # _emit_run_end finalizes the manifest with timing, warnings and cost.
+    manifest = json.loads(manifest_path.read_text())
+    assert {"run_timing", "warnings", "cost"} <= manifest.keys()
+    assert manifest["cli_args"]["packet"] is True

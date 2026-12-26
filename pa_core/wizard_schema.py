@@ -350,4 +350,5 @@ def get_default_config(mode: AnalysisMode) -> DefaultConfigView:
         cfg.sigma_e = returns_defaults.sigma_e * 0.9
         cfg.sigma_m = returns_defaults.sigma_m * 0.9
 
+    cfg.analysis_mode = mode
     return cfg

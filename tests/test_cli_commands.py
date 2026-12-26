@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
@@ -232,6 +236,28 @@ def test_pa_sweep_command_exports_results(monkeypatch, tmp_path) -> None:
     assert exit_code == 0
     assert captured["filename"] == str(out_path)
     assert captured["metadata"]["rng_seed"] == 123
+
+
+def test_help_lists_attribution_only_if_supported() -> None:
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    completed = subprocess.run(
+        [sys.executable, "-m", "pa_core.pa", "run", "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    run_help = completed.stdout
+    run_has_attribution = "--attribution" in run_help
+
+    for path in (root / "README.md", root / "docs" / "UserGuide.md"):
+        doc_mentions_attribution = "--attribution" in path.read_text(encoding="utf-8")
+        if doc_mentions_attribution:
+            assert (
+                run_has_attribution
+            ), f"{path.name} documents --attribution but pa run --help does not"
 
 
 def test_module_command_outputs_and_exit_code(monkeypatch, capsys) -> None:

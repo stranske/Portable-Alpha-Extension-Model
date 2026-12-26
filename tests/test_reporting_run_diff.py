@@ -3,7 +3,20 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from pa_core.reporting.run_diff import build_run_diff
+from pa_core.reporting.run_diff import build_run_diff, should_build_run_diff
+
+
+@pytest.mark.parametrize(
+    ("prev_manifest", "prev_summary", "expected"),
+    [
+        (None, None, False),
+        (None, pd.DataFrame(), False),
+        ({"seed": 1}, None, True),
+        (None, pd.DataFrame({"terminal_AnnReturn": [0.01]}), True),
+    ],
+)
+def test_should_build_run_diff(prev_manifest, prev_summary, expected) -> None:
+    assert should_build_run_diff(prev_manifest, prev_summary) is expected
 
 
 def test_build_run_diff_config_and_metrics() -> None:

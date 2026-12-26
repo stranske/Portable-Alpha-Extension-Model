@@ -272,6 +272,44 @@ def test_create_export_packet_writes_files_and_manifest_slide(tmp_path: Path) ->
     assert LIMITATIONS_TITLE in _presentation_text(presentation)
 
 
+def test_create_export_packet_skips_run_diff_without_prior_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pa_core.reporting.export_packet import create_export_packet
+
+    def _unexpected_build_run_diff(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("build_run_diff must not run without prior manifest or summary")
+
+    monkeypatch.setattr(
+        "pa_core.reporting.run_diff.build_run_diff",
+        _unexpected_build_run_diff,
+    )
+
+    summary = pd.DataFrame({"Agent": ["Base"], "terminal_AnnReturn": [0.05]})
+    raw_returns = {"Base": pd.DataFrame([[0.01]], columns=[0])}
+    inputs = {"foo": 1}
+
+    class _Fig:
+        def to_image(self, format: str = "png", engine: str = "kaleido") -> bytes:
+            return ONE_PX_PNG
+
+    pptx_path, excel_path = create_export_packet(
+        figs=[_Fig()],
+        summary_df=summary,
+        raw_returns_dict=raw_returns,
+        inputs_dict=inputs,
+        base_filename=tmp_path / "first_run_packet",
+        prev_summary_df=None,
+        prev_manifest=None,
+    )
+
+    assert Path(pptx_path).is_file()
+    assert Path(excel_path).is_file()
+    with pd.ExcelFile(excel_path) as workbook:
+        assert "ConfigDiff" not in workbook.sheet_names
+        assert "MetricDiff" not in workbook.sheet_names
+
+
 def test_create_export_packet_adds_tornado_slide(tmp_path: Path) -> None:
     from pa_core.reporting.disclaimers import LIMITATIONS_TITLE
     from pa_core.reporting.export_packet import create_export_packet

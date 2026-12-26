@@ -6,6 +6,7 @@ from pa_core.config import (
     annual_cov_to_monthly,
     annual_mean_to_monthly,
     annual_vol_to_monthly,
+    monthly_mean_to_annual,
 )
 from pa_core.sim.metrics import annualised_return
 from pa_core.sim.params import build_simulation_params
@@ -29,6 +30,14 @@ def test_annual_mean_to_monthly_simple_and_geometric() -> None:
     assert annual_mean_to_monthly(annual) == annual / 12.0
     geometric = annual_mean_to_monthly(annual, method="geometric")
     expected = (1.0 + annual) ** (1.0 / 12.0) - 1.0
+    assert np.isclose(geometric, expected)
+
+
+def test_monthly_mean_to_annual_simple_and_geometric() -> None:
+    monthly = 0.01
+    assert monthly_mean_to_annual(monthly) == monthly * 12.0
+    geometric = monthly_mean_to_annual(monthly, method="geometric")
+    expected = (1.0 + monthly) ** 12.0 - 1.0
     assert np.isclose(geometric, expected)
 
 

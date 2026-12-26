@@ -252,6 +252,10 @@ pa run --config config/params_template.yml --index data/sp500tr_fred_divyield.cs
 Legacy CSV parameter files can be converted for this release with:
 
 ```bash
+pa convert old_parameters.csv params.yml
+# or, from a checkout without installing the console script:
+python -m pa_core.pa convert old_parameters.csv params.yml
+# legacy path entry (repo root on PYTHONPATH or run from repo root):
 python pa_core/pa.py convert old_parameters.csv params.yml
 ```
 
