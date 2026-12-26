@@ -276,6 +276,30 @@ sdist = { url = "https://files.pythonhosted.org/packages/test/no-time-package-1.
         assert "no-time-package==1.0.0" in packages
         assert packages["no-time-package==1.0.0"]["upload_time"] is None
 
+    def test_parse_uv_lock_skips_editable_and_virtual(self):
+        """Local editable/virtual root packages are not subject to PyPI release-age checks."""
+        lock_content = """
+[[package]]
+name = "py-dep"
+version = "1.0.0"
+sdist = { url = "https://example.com/py-dep-1.0.0.tar.gz", hash = "sha256:abc", size = 1000, upload-time = "2026-12-20T10:00:00.000Z" }
+
+[[package]]
+name = "root-editable"
+version = "0.1.0"
+source = { editable = "." }
+
+[[package]]
+name = "root-virtual"
+version = "0.2.0"
+source = { virtual = ".venv" }
+"""
+        packages = parse_uv_lock(lock_content)
+
+        assert "py-dep==1.0.0" in packages
+        assert "root-editable==0.1.0" not in packages
+        assert "root-virtual==0.2.0" not in packages
+
 
 class TestParseRequirementsLock(unittest.TestCase):
     """Tests for requirements.lock parsing."""
@@ -433,6 +457,30 @@ class TestCheckMinimumReleaseAge(unittest.TestCase):
         assert len(violations) == 1
         assert "new-package==1.0.0" in violations[0]
         assert "less than 3 days" in violations[0]
+
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    def test_editable_root_version_bump_without_upload_time_passes(self, mock_get_content):
+        """Changed local editable root packages must not fail-closed on missing upload-time."""
+        base_lock = """
+[[package]]
+name = "portable-alpha-extension-model"
+version = "0.1.0"
+source = { editable = "." }
+"""
+        head_lock = """
+[[package]]
+name = "portable-alpha-extension-model"
+version = "0.2.0"
+source = { editable = "." }
+"""
+        mock_get_content.side_effect = lambda commit, path: (
+            base_lock if commit == "base" else head_lock
+        )
+
+        all_pass, violations = check_minimum_release_age("base", "head", ["uv.lock"])
+
+        assert all_pass
+        assert len(violations) == 0
 
 
 class TestGateWorkflowWiring(unittest.TestCase):

@@ -55,6 +55,9 @@ def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
             end_pos = package_matches[i + 1].start()
 
         section_content = lock_content[start_pos:end_pos]
+        if "source = { editable =" in section_content or "source = { virtual =" in section_content:
+            continue
+
         upload_time_match = upload_time_pattern.search(section_content)
 
         if upload_time_match:
