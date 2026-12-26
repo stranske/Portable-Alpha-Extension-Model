@@ -1121,6 +1121,60 @@ def test_compare_with_display_labels_disambiguate_duplicate_minute_and_basename(
     assert "run_b" in labels[str(option_b.manifest_path)]
 
 
+def test_compare_with_display_labels_disambiguate_same_parent_name_under_different_ancestors(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    display_labels = module["_compare_with_display_labels"]
+    shared_label = "2026-01-01 12:00 UTC — results.xlsx"
+    instant = module["_manifest_instant"](
+        {"timestamp": "2026-01-01T12:00:05+00:00"}, tmp_path / "manifest.json"
+    )
+    options = [
+        module["_EarlierRunOption"](
+            manifest_path=tmp_path / batch / "run" / "manifest.json",
+            label=shared_label,
+            sort_instant=instant,
+        )
+        for batch in ("batch_a", "batch_b")
+    ]
+    labels = display_labels(options)
+    assert len(set(labels.values())) == 2
+    assert "batch_a" in labels[str(options[0].manifest_path)]
+    assert "batch_b" in labels[str(options[1].manifest_path)]
+
+
+def test_discover_earlier_run_options_keeps_two_levels_below_current_directory(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+    project_dir = tmp_path / "workspace" / "project"
+    nested_dir = project_dir / "runs" / "older"
+    nested_dir.mkdir(parents=True)
+    nested_out = nested_dir / "older.xlsx"
+    _write_summary_workbook(nested_out, te=0.01)
+    _write_valid_manifest(
+        nested_dir / "manifest.json",
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=1,
+        config={"N_SIMULATIONS": 100},
+        output_path=nested_out,
+    )
+    current_out = project_dir / "current.xlsx"
+    _write_summary_workbook(current_out, te=0.02)
+    current_manifest = project_dir / "manifest.json"
+    _write_valid_manifest(
+        current_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=2,
+        config={"N_SIMULATIONS": 200},
+        output_path=current_out,
+    )
+    options = discover(current_manifest, json.loads(current_manifest.read_text()))
+    assert [opt.manifest_path for opt in options] == [(nested_dir / "manifest.json").resolve()]
+
+
 def test_load_readable_manifest_skips_invalid_utf8(tmp_path: Path) -> None:
     module = _load_results_module()
     load_manifest = module["_load_readable_manifest"]

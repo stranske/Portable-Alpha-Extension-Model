@@ -172,6 +172,13 @@ def _compare_with_display_labels(options: list[_EarlierRunOption]) -> dict[str, 
             instant = option.sort_instant
             label = f"{label} ({instant.strftime('%S')}s, {option.manifest_path.parent.name})"
         display[path_key] = label
+    display_counts: dict[str, int] = {}
+    for label in display.values():
+        display_counts[label] = display_counts.get(label, 0) + 1
+    for option in options:
+        path_key = str(option.manifest_path)
+        if display_counts[display[path_key]] > 1:
+            display[path_key] = f"{option.label} ({option.manifest_path.parent})"
     return display
 
 
@@ -209,15 +216,15 @@ def _collect_discovery_roots(current_manifest_path: Path) -> list[tuple[Path, in
     broad_roots = _broad_search_roots()
     search_roots: list[tuple[Path, int]] = []
     parent = current_resolved.parent
+    if parent.is_dir() and not _is_broad_search_root(parent, broad_roots):
+        search_roots.append((parent, 2))
     grandparent = parent.parent
     if (
         grandparent != parent
         and grandparent.is_dir()
         and not _is_broad_search_root(grandparent, broad_roots)
     ):
-        search_roots.append((grandparent, 2))
-    elif parent.is_dir() and not _is_broad_search_root(parent, broad_roots):
-        search_roots.append((parent, 2))
+        search_roots.append((grandparent, 1))
     return search_roots
 
 
