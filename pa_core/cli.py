@@ -1055,7 +1055,7 @@ def _main(
                 prev_out = resolve_prior_output_path(
                     prev_manifest_data, manifest_path=prev_manifest_path
                 )
-                if prev_out is not None and prev_out.is_file():
+                if prev_out and Path(prev_out).exists():
                     try:
                         prev_summary_df = pd.read_excel(str(prev_out), sheet_name="Summary")
                     except (ImportError, OSError, PermissionError, ValueError):
