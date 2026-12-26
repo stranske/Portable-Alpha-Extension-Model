@@ -1875,3 +1875,32 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     else:
         assert [message["role"] for message in system_only_payload["messages"]] == ["system"]
     assert socket_connect_guard[0] == []
+
+
+def test_load_prior_summary_legacy_relative_subdir_fallback(tmp_path):
+    """Regression test for legacy relative subdirectory cli_args.output fallback.
+    
+    Tests that when manifest is in results/ directory with cli_args.output = "results/Outputs.xlsx"
+    but results/results/Outputs.xlsx doesn't exist, it falls back to results/Outputs.xlsx.
+    """
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    
+    # Create Outputs.xlsx in results/ directory
+    prior_output = results_dir / "Outputs.xlsx"
+    pd.DataFrame({"monthly_TE": [0.02], "monthly_CVaR": [-0.03]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    
+    # Manifest in results/ with cli_args.output = "results/Outputs.xlsx"
+    # The full path results/results/Outputs.xlsx doesn't exist
+    # So it should fall back to results/Outputs.xlsx
+    prior_manifest_path = results_dir / "manifest.json"
+    prior_manifest = {"cli_args": {"output": "results/Outputs.xlsx"}}
+    prior_manifest_path.write_text(json.dumps(prior_manifest))
+    
+    loaded, path = load_prior_summary(prior_manifest, manifest_path=prior_manifest_path)
+    
+    assert isinstance(loaded, pd.DataFrame)
+    assert path == prior_output
+    assert loaded["monthly_TE"].iloc[0] == 0.02

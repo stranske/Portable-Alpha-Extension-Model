@@ -162,22 +162,31 @@ def resolve_manifest_output_path(
     ``cli_args.output`` only when ``artifact_paths.output`` is missing or blank.
     Whitespace in a nonblank path is preserved. Relative paths are resolved
     against the directory containing ``manifest_path`` when provided.
+    For legacy relative paths from ``cli_args.output``, falls back to
+    ``manifest_dir / output_path.name`` when the full relative path doesn't exist.
     """
     if not isinstance(manifest_data, Mapping):
         return None
     artifact_paths = manifest_data.get("artifact_paths")
     output = artifact_paths.get("output") if isinstance(artifact_paths, Mapping) else None
+    legacy_output = False
     if not isinstance(output, str) or not output.strip():
         cli_args = manifest_data.get("cli_args")
         if not isinstance(cli_args, Mapping):
             return None
         output = cli_args.get("output")
+        legacy_output = True
     if not isinstance(output, str) or not output.strip():
         return None
 
     output_path = Path(output).expanduser()
     if not output_path.is_absolute() and manifest_path is not None:
-        output_path = Path(manifest_path).expanduser().parent / output_path
+        manifest_dir = Path(manifest_path).expanduser().parent
+        resolved_path = manifest_dir / output_path
+        # For legacy relative paths, if the full path doesn't exist, try just the filename
+        if legacy_output and not resolved_path.exists():
+            resolved_path = manifest_dir / output_path.name
+        output_path = resolved_path
     return output_path
 
 

@@ -14,8 +14,8 @@ from pa_core.cli import main
 
 @pytest.mark.parametrize(
     "read_error",
-    [None, ImportError, OSError, PermissionError, ValueError],
-    ids=["available", "missing-engine", "io-error", "permission-error", "invalid-workbook"],
+    [None, IndexError, ImportError, OSError, PermissionError, ValueError],
+    ids=["available", "index-error", "missing-engine", "io-error", "permission-error", "invalid-workbook"],
 )
 def test_sweep_packet_passes_prev_diff(monkeypatch, tmp_path, read_error):
     config_path = tmp_path / "cfg.yaml"

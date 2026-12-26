@@ -312,6 +312,76 @@ def test_export_packet_manifest_details():
                 raise
 
 
+def test_export_packet_empty_body_cells():
+    """Regression test for empty string cells in summary_df and raw_returns_dict.
+    
+    Tests that _add_summary_table_slide and _add_table_slide handle empty string
+    cells without IndexError when accessing cell.text_frame.paragraphs[0].runs.
+    """
+    # Create test data with empty string cells
+    summary_df = pd.DataFrame(
+        {
+            "Agent": ["Base", "Total", ""],
+            "terminal_AnnReturn": [0.05, 0.07, 0.06],
+            "monthly_AnnVol": [0.12, 0.15, ""],
+            "terminal_ShortfallProb": [0.1, "", 0.12],
+        }
+    )
+
+    raw_returns_dict = {
+        "Summary": summary_df,
+        "Detail": pd.DataFrame({
+            "Date": ["2020-01", "2020-02", ""],
+            "Return": [0.01, 0.02, ""],
+        })
+    }
+
+    inputs_dict = {"N_SIMULATIONS": 1000, "N_MONTHS": 12, "analysis_mode": "returns"}
+
+    # Create a simple test figure
+    fig = go.Figure()
+    fig.add_scatter(
+        x=summary_df["monthly_AnnVol"],
+        y=summary_df["terminal_AnnReturn"],
+        mode="markers",
+        name="Risk-Return",
+    )
+    fig.update_layout(title="Risk-Return Analysis", xaxis_title="Volatility", yaxis_title="Return")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            pptx_path, excel_path = create_export_packet(
+                figs=[fig],
+                summary_df=summary_df,
+                raw_returns_dict=raw_returns_dict,
+                inputs_dict=inputs_dict,
+                base_filename=str(Path(tmpdir) / "test_empty_cells"),
+            )
+
+            # Check that files were created
+            assert Path(pptx_path).exists(), f"PPTX file not created: {pptx_path}"
+            assert Path(excel_path).exists(), f"Excel file not created: {excel_path}"
+
+            # Check file sizes (should be reasonable)
+            pptx_size = Path(pptx_path).stat().st_size
+            excel_size = Path(excel_path).stat().st_size
+
+            assert pptx_size > 1000, f"PPTX file too small: {pptx_size} bytes"
+            assert excel_size > 1000, f"Excel file too small: {excel_size} bytes"
+
+            # Verify the PPTX was created without IndexError
+            from pptx import Presentation
+            prs = Presentation(pptx_path)
+            # Should have slides for summary table and detail table
+            assert len(prs.slides) >= 2
+
+        except RuntimeError as e:
+            if "Chrome" in str(e) or "Chromium" in str(e) or "Kaleido" in str(e):
+                pytest.skip("Chrome/Chromium not available in test environment")
+            else:
+                raise
+
+
 if __name__ == "__main__":
     # Run tests directly if executed as script
     try:

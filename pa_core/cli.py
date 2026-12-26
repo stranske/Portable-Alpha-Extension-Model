@@ -1050,6 +1050,7 @@ def _main(
 
         workbook_read_errors: tuple[type[BaseException], ...] = (
             EOFError,
+            IndexError,
             ImportError,
             KeyError,
             OSError,
@@ -1079,7 +1080,8 @@ def _main(
                         )
                         if loaded_prev_summary is not None:
                             prev_summary_df = loaded_prev_summary
-                    except workbook_read_errors:
+                    except workbook_read_errors as exc:
+                        logger.warning(f"Failed to load previous workbook: {exc}")
                         prev_summary_df = pd.DataFrame()
         except (json.JSONDecodeError, OSError, PermissionError, TypeError, UnicodeDecodeError):
             prev_manifest_data = None
