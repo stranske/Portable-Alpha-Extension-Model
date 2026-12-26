@@ -34,6 +34,16 @@ from pa_core.reporting.stress_delta import (
 )
 from pa_core.stress import STRESS_PRESET_LABELS, STRESS_PRESETS, apply_stress_preset
 
+# Mirror Scenario Wizard step-5 sidebar defaults (3_Scenario_Wizard.py).
+SLEEVE_CONSTRAINT_DEFAULT_MAX_TE = 0.02
+SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH = 0.5
+SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR = 0.05
+
+
+def _constraint_limit_default(session_cfg: object | None, attr: str, fallback: float) -> float:
+    raw_value = getattr(session_cfg, attr, None)
+    return fallback if raw_value is None else float(raw_value)
+
 
 def _read_index_csv(file) -> pd.Series:
     data = file.getvalue() if hasattr(file, "getvalue") else file.read()
@@ -144,12 +154,15 @@ def main() -> None:
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Constraint limits**")
-    raw_max_te = getattr(session_cfg, "sleeve_max_te", None)
-    raw_max_breach = getattr(session_cfg, "sleeve_max_breach", None)
-    raw_max_cvar = getattr(session_cfg, "sleeve_max_cvar", None)
-    max_te_default = 0.02 if raw_max_te is None else float(raw_max_te)
-    max_breach_default = 0.5 if raw_max_breach is None else float(raw_max_breach)
-    max_cvar_default = 0.05 if raw_max_cvar is None else float(raw_max_cvar)
+    max_te_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_te", SLEEVE_CONSTRAINT_DEFAULT_MAX_TE
+    )
+    max_breach_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_breach", SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH
+    )
+    max_cvar_default = _constraint_limit_default(
+        session_cfg, "sleeve_max_cvar", SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR
+    )
     max_te = st.sidebar.number_input(
         "Max tracking error", value=max_te_default, step=0.005, format="%.3f"
     )

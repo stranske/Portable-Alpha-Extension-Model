@@ -267,6 +267,7 @@ class _StressLabStreamlit:
         self.uploaded_file = uploaded_file
         self.calls: list[tuple[str, str]] = []
         self.info_messages: list[str] = []
+        self.number_input_values: dict[str, object] = {}
 
     def __getattr__(self, name: str):
         if name in {"title", "markdown", "subheader", "dataframe"}:
@@ -283,7 +284,8 @@ class _StressLabStreamlit:
         self.info_messages.append(message)
         self.calls.append(("info", message))
 
-    def number_input(self, _label: str, *, value, **_kwargs):
+    def number_input(self, label: str, *, value, **_kwargs):
+        self.number_input_values[label] = value
         return value
 
     def slider(self, _label: str, *, value, **_kwargs):
@@ -550,6 +552,9 @@ def test_stress_lab_main_parses_uploaded_csv_and_shows_constraint_deltas(monkeyp
         "financing_mode": "broadcast",
     }
     assert {key: config_overrides[0][key] for key in expected} == expected
+    assert fake_st.number_input_values["Max tracking error"] == 0.02
+    assert fake_st.number_input_values["Max breach probability"] == 0.5
+    assert fake_st.number_input_values["Max monthly CVaR"] == 0.05
     assert "No shared numeric metrics to compare." in fake_st.info_messages
     assert [label for kind, label in fake_st.calls if kind == "download"] == [
         "Download deltas as CSV",
@@ -606,6 +611,12 @@ def test_stress_lab_main_errors_when_index_resolves_to_none(monkeypatch) -> None
 def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> None:
     """Stress Lab sidebar limits must seed from session ModelConfig and reach constraint reports."""
     stress_lab = load_stress_lab_module()
+    wizard_defaults = (
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_TE,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR,
+    )
+    assert wizard_defaults == (0.02, 0.5, 0.05)
     session_returns = pd.Series([0.01, -0.005, 0.02])
     base_summary = pd.DataFrame({"Agent": ["Total"], "Return": [0.01]})
     stress_summary = pd.DataFrame({"Agent": ["Total"], "Return": [-0.02]})
@@ -640,26 +651,26 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
             None,
             (0.0, 0.0, 0.0),
         ),
-        # None limits fall back to wizard defaults (0.02, 0.5, 0.05)
+        # None limits fall back to wizard defaults mirrored in Stress Lab module constants
         (
             {"sleeve_max_te": None, "sleeve_max_breach": None, "sleeve_max_cvar": None},
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
         ),
         # Mixed 0.0, None, and custom limits
         (
             {"sleeve_max_te": 0.0, "sleeve_max_breach": None, "sleeve_max_cvar": 0.08},
-            (0.0, 0.5, 0.08),
+            (0.0, wizard_defaults[1], 0.08),
             None,
-            (0.0, 0.5, 0.08),
+            (0.0, wizard_defaults[1], 0.08),
         ),
         # Missing session config falls back to wizard defaults
         (
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
             None,
-            (0.02, 0.5, 0.05),
+            wizard_defaults,
         ),
         # User-adjusted sidebar overrides flow to reports, tables, and workbook
         (
@@ -754,6 +765,10 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
         assert constraint_calls[0][0] is base_summary
         assert constraint_calls[1][0] is stress_summary
         assert [kwargs for _, kwargs in constraint_calls] == [expected_kwargs, expected_kwargs]
+        for _, kwargs in constraint_calls:
+            assert isinstance(kwargs["max_te"], float)
+            assert isinstance(kwargs["max_breach"], float)
+            assert isinstance(kwargs["max_cvar"], float)
 
         displayed_breach_tables = [
             frame for frame in fake_st.dataframes if "Stage" in frame.columns
@@ -786,3 +801,107 @@ def test_stress_lab_seeds_constraint_limits_from_session_config(monkeypatch) -> 
             expected_used_breach,
             expected_used_cvar,
         ]
+
+
+def test_stress_lab_sleeve_constraint_defaults_match_wizard_fallbacks() -> None:
+    """None-valued session sleeve limits must fall back to the same defaults as wizard step 5."""
+    stress_lab = load_stress_lab_module()
+    assert (
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_TE,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_BREACH,
+        stress_lab.SLEEVE_CONSTRAINT_DEFAULT_MAX_CVAR,
+    ) == (0.02, 0.5, 0.05)
+
+
+def test_stress_lab_tightened_session_limits_surface_real_constraint_breaches(monkeypatch) -> None:
+    """Tightened session ModelConfig limits must trigger real build_constraint_report breaches."""
+    stress_lab = load_stress_lab_module()
+    session_returns = pd.Series([0.01, -0.005, 0.02])
+    # All metrics sit below the hard-coded 0.02 / 0.5 / 0.05 defaults, so breaches only surface
+    # when Stress Lab seeds sidebar limits from the tightened session ModelConfig.
+    base_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "monthly_TE": [0.015],
+            "monthly_BreachProb": [0.30],
+            "monthly_CVaR": [0.03],
+        }
+    )
+    stress_summary = pd.DataFrame(
+        {
+            "Agent": ["Total"],
+            "monthly_TE": [0.018],
+            "monthly_BreachProb": [0.40],
+            "monthly_CVaR": [0.04],
+        }
+    )
+    session_cfg = ModelConfig.model_validate(
+        {
+            "N_SIMULATIONS": 100,
+            "N_MONTHS": 6,
+            "financing_mode": "broadcast",
+            "total_fund_capital": 100.0,
+            "external_pa_capital": 30.0,
+            "internal_pa_capital": 30.0,
+            "active_ext_capital": 30.0,
+            "active_share": 0.5,
+            "sleeve_max_te": 0.01,
+            "sleeve_max_breach": 0.20,
+            "sleeve_max_cvar": 0.02,
+        }
+    )
+
+    class _CapturingStreamlit(_StressLabStreamlit):
+        def __init__(self) -> None:
+            super().__init__(run=True, use_sample=False)
+            self.dataframes: list[pd.DataFrame] = []
+
+        def dataframe(self, frame, **_kwargs) -> None:
+            if isinstance(frame, pd.DataFrame):
+                self.dataframes.append(frame.copy())
+
+    fake_st = _CapturingStreamlit()
+    summaries = iter([base_summary, stress_summary])
+    workbook_calls: list[tuple] = []
+
+    class _Orchestrator:
+        def __init__(self, _config, _index_series) -> None:
+            pass
+
+        def run(self, *, seed: int):
+            return {}, next(summaries)
+
+    _patch_stress_lab_shell(
+        monkeypatch,
+        stress_lab,
+        fake_st,
+        session_cfg=session_cfg,
+        session_index=session_returns,
+    )
+    monkeypatch.setattr(stress_lab, "build_sample_model_config", _minimal_stress_lab_model_config)
+    monkeypatch.setattr(stress_lab, "SimulatorOrchestrator", _Orchestrator)
+    monkeypatch.setattr(
+        stress_lab, "build_delta_table", lambda *_args: pd.DataFrame({"delta": [0.0]})
+    )
+    monkeypatch.setattr(stress_lab, "format_delta_table", lambda frame: frame)
+    monkeypatch.setattr(
+        stress_lab,
+        "build_stress_workbook",
+        lambda *args: workbook_calls.append(args) or b"workbook",
+    )
+    monkeypatch.setattr(stress_lab, "_config_diff", lambda *_args: pd.DataFrame())
+
+    stress_lab.main()
+
+    assert "No base constraint breaches." not in fake_st.info_messages
+    assert "No stressed constraint breaches." not in fake_st.info_messages
+    breach_tables = [df for df in fake_st.dataframes if "Constraint" in df.columns]
+    assert len(breach_tables) == 2
+    for table in breach_tables:
+        assert set(table["Metric"]) == {"monthly_TE", "monthly_BreachProb", "monthly_CVaR"}
+        limits = dict(zip(table["Metric"], table["Limit"], strict=True))
+        assert limits == {"monthly_TE": 0.01, "monthly_BreachProb": 0.20, "monthly_CVaR": 0.02}
+
+    assert len(workbook_calls) == 1
+    assert len(workbook_calls[0][4]) == 3
+    assert len(workbook_calls[0][5]) == 3
