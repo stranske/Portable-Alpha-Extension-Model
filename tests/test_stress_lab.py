@@ -405,9 +405,7 @@ def test_read_index_csv_accepts_getvalue_and_rejects_non_numeric() -> None:
 
     assert series.tolist() == [0.01]
     with pytest.raises(ValueError, match="Monthly_TR"):
-        stress_lab.load_index_returns_from_upload(
-            io.BytesIO(b"date,label\n2026-01-01,calm\n")
-        )
+        stress_lab.load_index_returns_from_upload(io.BytesIO(b"date,label\n2026-01-01,calm\n"))
 
 
 def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:
