@@ -176,9 +176,9 @@ def load_bundled_sample_index() -> pd.Series:
 def load_index_returns_from_upload(file: object) -> pd.Series:
     """Return index returns from an uploaded dashboard CSV file-like object."""
     data = file.getvalue() if hasattr(file, "getvalue") else file.read()
-    with tempfile.NamedTemporaryFile(mode="wb", suffix=".csv") as tmp:
+    with tempfile.NamedTemporaryFile(mode="wb", suffix=".csv", delete_on_close=False) as tmp:
         tmp.write(data)
-        tmp.flush()
+        tmp.close()
         return load_index_returns(tmp.name)
 
 

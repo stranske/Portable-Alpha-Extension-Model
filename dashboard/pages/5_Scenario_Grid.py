@@ -227,7 +227,7 @@ def main() -> None:
     with tab2:
         st.markdown("Compute an alpha-shares grid via Monte Carlo sweep.")
         idx_file = st.file_uploader(
-            "Index returns CSV (single numeric column)", type=["csv"], key="idx_csv"
+            "Index returns CSV (requires Monthly_TR column)", type=["csv"], key="idx_csv"
         )
         use_sample = st.checkbox(
             "Use bundled sample data (no upload needed)",
@@ -291,7 +291,11 @@ def main() -> None:
 
         try:
             if idx_file is not None:
-                index_series = load_index_returns_from_upload(idx_file)
+                try:
+                    index_series = load_index_returns_from_upload(idx_file)
+                except ValueError as exc:
+                    st.error(f"Invalid index returns CSV: {exc}")
+                    return
             else:
                 try:
                     index_series = load_bundled_sample_index()

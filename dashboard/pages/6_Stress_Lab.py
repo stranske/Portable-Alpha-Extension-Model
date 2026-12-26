@@ -63,7 +63,7 @@ def main() -> None:
     capital_defaults = config_capital_defaults(session_cfg)
 
     idx_file = st.file_uploader(
-        "Index returns CSV (single numeric column)", type=["csv"], key="stress_idx"
+        "Index returns CSV (requires Monthly_TR column)", type=["csv"], key="stress_idx"
     )
     use_sample = st.checkbox(
         "Use bundled sample data (no upload needed)",
