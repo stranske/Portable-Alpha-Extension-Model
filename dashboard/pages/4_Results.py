@@ -111,7 +111,7 @@ def _load_readable_manifest(manifest_path: Path) -> dict | None:
         if not manifest_path.is_file():
             return None
         loaded = json.loads(manifest_path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     if not isinstance(loaded, dict) or not validate_manifest_payload(loaded):
         return None
@@ -122,7 +122,12 @@ def _manifest_instant(manifest: dict, manifest_path: Path) -> datetime:
     timestamp = manifest.get("timestamp")
     if isinstance(timestamp, str) and timestamp.strip():
         try:
-            return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            instant = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if instant.tzinfo is None:
+                instant = instant.replace(tzinfo=timezone.utc)
+            else:
+                instant = instant.astimezone(timezone.utc)
+            return instant
         except ValueError:
             pass
     return datetime.fromtimestamp(manifest_path.stat().st_mtime, tz=timezone.utc)
@@ -151,6 +156,23 @@ def _earlier_run_label(manifest: dict, manifest_path: Path) -> str:
     run_date = _format_manifest_run_date(instant)
     file_name = _manifest_output_basename(manifest, manifest_path)
     return f"{run_date} — {file_name}"
+
+
+def _compare_with_display_labels(options: list[_EarlierRunOption]) -> dict[str, str]:
+    """Map manifest path strings to unique Compare with labels."""
+
+    label_counts: dict[str, int] = {}
+    for option in options:
+        label_counts[option.label] = label_counts.get(option.label, 0) + 1
+    display: dict[str, str] = {}
+    for option in options:
+        path_key = str(option.manifest_path)
+        label = option.label
+        if label_counts.get(label, 1) > 1:
+            instant = option.sort_instant
+            label = f"{label} ({instant.strftime('%S')}s, {option.manifest_path.parent.name})"
+        display[path_key] = label
+    return display
 
 
 def _broad_search_roots() -> set[Path]:
@@ -187,15 +209,15 @@ def _collect_discovery_roots(current_manifest_path: Path) -> list[tuple[Path, in
     broad_roots = _broad_search_roots()
     search_roots: list[tuple[Path, int]] = []
     parent = current_resolved.parent
-    if parent.is_dir() and not _is_broad_search_root(parent, broad_roots):
-        search_roots.append((parent, 2))
     grandparent = parent.parent
     if (
         grandparent != parent
         and grandparent.is_dir()
         and not _is_broad_search_root(grandparent, broad_roots)
     ):
-        search_roots.append((grandparent, 1))
+        search_roots.append((grandparent, 2))
+    elif parent.is_dir() and not _is_broad_search_root(parent, broad_roots):
+        search_roots.append((parent, 2))
     return search_roots
 
 
@@ -356,8 +378,10 @@ def _render_compare_with_selector(
     else:
         earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
         st.session_state[cache_session_key] = (cache_key, earlier_options)
-    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in earlier_options]
-    label_to_path = {option.label: option.manifest_path for option in earlier_options}
+    display_labels = _compare_with_display_labels(earlier_options)
+    option_keys = [_COMPARE_WITH_NONE_LABEL] + [
+        str(option.manifest_path) for option in earlier_options
+    ]
 
     default_index = 0
     prev_ref = manifest_data.get("previous_run")
@@ -369,14 +393,36 @@ def _render_compare_with_selector(
                 break
 
     if session_key not in st.session_state:
-        st.session_state[session_key] = labels[default_index]
-    elif st.session_state[session_key] not in labels:
-        st.session_state[session_key] = labels[default_index]
+        st.session_state[session_key] = option_keys[default_index]
+    else:
+        stored = st.session_state[session_key]
+        if stored not in option_keys and isinstance(stored, str):
+            for option in earlier_options:
+                if (
+                    display_labels.get(str(option.manifest_path)) == stored
+                    or option.label == stored
+                ):
+                    st.session_state[session_key] = str(option.manifest_path)
+                    break
+            else:
+                st.session_state[session_key] = option_keys[default_index]
+        elif stored not in option_keys:
+            st.session_state[session_key] = option_keys[default_index]
 
-    chosen_label = st.selectbox("Compare with", labels, key=session_key)
-    if chosen_label == _COMPARE_WITH_NONE_LABEL:
+    def _format_compare_option(option_key: str) -> str:
+        if option_key == _COMPARE_WITH_NONE_LABEL:
+            return option_key
+        return display_labels.get(option_key, option_key)
+
+    chosen_key = st.selectbox(
+        "Compare with",
+        option_keys,
+        key=session_key,
+        format_func=_format_compare_option,
+    )
+    if chosen_key == _COMPARE_WITH_NONE_LABEL:
         return None
-    return label_to_path.get(chosen_label)
+    return Path(chosen_key).expanduser().resolve()
 
 
 def _resolve_chosen_prior_run(chosen_manifest_path: Path | None) -> _ChosenPriorRun:
