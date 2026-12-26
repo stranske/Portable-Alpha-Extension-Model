@@ -253,11 +253,39 @@ jobs:
           pytest tests/golden/ -v --tb=short
 
   # ───────────────────────────────────────────────────────────────────────────
+  # Lockfile Minimum Release Age Check
+  # Enforces 3-day minimum release age for non-Renovate PRs touching lockfiles
+  # ───────────────────────────────────────────────────────────────────────────
+  lock-minimum-release-age:
+    name: Lockfile Minimum Release Age
+    needs: detect
+    if: >-
+      ${{
+        needs.detect.outputs.is_docs_only != 'true' &&
+        github.event.pull_request.user.login != 'renovate[bot]'
+      }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # Need full git history to access base commit
+      - name: Run lockfile minimum release age check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python scripts/check_lock_minimum_release_age.py \
+            --base-commit "$BASE_SHA" \
+            --head-commit "$HEAD_SHA" \
+            --verbose
+
+  # ───────────────────────────────────────────────────────────────────────────
   # Gate Summary - Required for keepalive automation
   # ───────────────────────────────────────────────────────────────────────────
   summary:
     name: gate-summary
-    needs: [detect, generated-delivery-seal, python-ci, codespace-validation, dashboard-smoke, integration-tests]
+    needs: [detect, generated-delivery-seal, python-ci, codespace-validation, dashboard-smoke, integration-tests, lock-minimum-release-age]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
@@ -277,6 +305,7 @@ jobs:
           CODESPACE_RESULT: ${{ needs.codespace-validation.result || 'skipped' }}
           DASHBOARD_RESULT: ${{ needs.dashboard-smoke.result || 'skipped' }}
           INTEGRATION_RESULT: ${{ needs.integration-tests.result || 'skipped' }}
+          LOCK_AGE_RESULT: ${{ needs.lock-minimum-release-age.result || 'skipped' }}
         run: |
           set -euo pipefail
 
@@ -285,6 +314,7 @@ jobs:
           codespace_result="${CODESPACE_RESULT:-skipped}"
           dashboard_result="${DASHBOARD_RESULT:-skipped}"
           integration_result="${INTEGRATION_RESULT:-skipped}"
+          lock_age_result="${LOCK_AGE_RESULT:-skipped}"
 
           state="success"
           description="All checks passed"
@@ -322,6 +352,15 @@ jobs:
           if [[ "$state" == "success" && "$integration_result" == "failure" ]]; then
             state="failure"
             description="Integration tests failed"
+          fi
+
+          # Check Lockfile minimum release age (only fail if earlier checks passed)
+          if [[ "$state" == "success" && "$lock_age_result" == "failure" ]]; then
+            state="failure"
+            description="Lockfile minimum release age check failed"
+          elif [[ "$state" == "success" && "$lock_age_result" == "cancelled" ]]; then
+            state="error"
+            description="Lockfile minimum release age check was cancelled"
           fi
 
           detect_result="${DETECT_RESULT:-skipped}"
