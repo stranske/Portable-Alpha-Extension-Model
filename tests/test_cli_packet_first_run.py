@@ -118,9 +118,9 @@ def test_packet_without_prior_manifest_writes_pptx(
 
     excel_path = tmp_path / "result.xlsx"
     assert excel_path.is_file()
-    workbook = pd.ExcelFile(excel_path)
-    assert "ConfigDiff" not in workbook.sheet_names
-    assert "MetricDiff" not in workbook.sheet_names
+    with pd.ExcelFile(excel_path) as workbook:
+        assert "ConfigDiff" not in workbook.sheet_names
+        assert "MetricDiff" not in workbook.sheet_names
 
 
 def test_first_run_packet_export_failure_exits_nonzero(

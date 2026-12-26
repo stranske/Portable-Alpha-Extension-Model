@@ -158,9 +158,9 @@ def test_export_packet_skips_run_diff_when_no_prior_run(monkeypatch: pytest.Monk
             )
             assert Path(pptx_path).exists()
             assert Path(excel_path).exists()
-            workbook = pd.ExcelFile(excel_path)
-            assert "ConfigDiff" not in workbook.sheet_names
-            assert "MetricDiff" not in workbook.sheet_names
+            with pd.ExcelFile(excel_path) as workbook:
+                assert "ConfigDiff" not in workbook.sheet_names
+                assert "MetricDiff" not in workbook.sheet_names
         except RuntimeError as e:
             if "Chrome" in str(e) or "Chromium" in str(e) or "Kaleido" in str(e):
                 pytest.skip("Chrome/Chromium not available in test environment")

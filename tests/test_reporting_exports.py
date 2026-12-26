@@ -171,9 +171,9 @@ def test_create_export_packet_skips_run_diff_without_prior_run(
 
     assert Path(pptx_path).is_file()
     assert Path(excel_path).is_file()
-    workbook = pd.ExcelFile(excel_path)
-    assert "ConfigDiff" not in workbook.sheet_names
-    assert "MetricDiff" not in workbook.sheet_names
+    with pd.ExcelFile(excel_path) as workbook:
+        assert "ConfigDiff" not in workbook.sheet_names
+        assert "MetricDiff" not in workbook.sheet_names
 
 
 def test_create_export_packet_adds_tornado_slide(tmp_path: Path) -> None:
