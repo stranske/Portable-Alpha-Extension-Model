@@ -22,6 +22,7 @@ from dashboard.utils import (
     bump_session_token,
     friendly_validation_error_message,
     load_bundled_sample_index,
+    load_uploaded_index_returns,
     make_grid_cache_key,
 )
 from pa_core.contracts import (
@@ -114,6 +115,10 @@ def _read_csv(file) -> pd.DataFrame:
     ) as exc:  # pragma: no cover - user input variability
         st.error(f"Failed to parse CSV: {exc}")
         return _get_empty_dataframe()
+
+
+def _read_index_csv(file) -> pd.Series:
+    return load_uploaded_index_returns(file)
 
 
 def _extract_plotly_click(selection) -> tuple[float, float] | None:
@@ -226,7 +231,7 @@ def main() -> None:
     with tab2:
         st.markdown("Compute an alpha-shares grid via Monte Carlo sweep.")
         idx_file = st.file_uploader(
-            "Index returns CSV (single numeric column)", type=["csv"], key="idx_csv"
+            "Index returns CSV (Monthly_TR column)", type=["csv"], key="idx_csv"
         )
         use_sample = st.checkbox(
             "Use bundled sample data (no upload needed)",
@@ -290,14 +295,11 @@ def main() -> None:
 
         try:
             if idx_file is not None:
-                idx_df = _read_csv(idx_file)
-                # Use first numeric column as index series
-                num_cols = [c for c in idx_df.columns if pd.api.types.is_numeric_dtype(idx_df[c])]
-                if not num_cols:
-                    st.error("No numeric column found in index CSV")
+                try:
+                    index_series = _read_index_csv(idx_file)
+                except ValueError as exc:
+                    st.error(f"Index CSV could not be loaded: {exc}")
                     return
-                # Ensure a plain pandas Series for type-checker
-                index_series = pd.Series(idx_df[num_cols[0]].dropna().to_numpy())
             else:
                 try:
                     index_series = load_bundled_sample_index()

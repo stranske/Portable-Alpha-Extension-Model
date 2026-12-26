@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from collections.abc import MutableMapping
 from importlib import resources
 from pathlib import Path
@@ -169,6 +170,31 @@ def load_bundled_sample_index() -> pd.Series:
     """
     path = bundled_sample_index_path()
     return load_index_returns(path)
+
+
+def load_uploaded_index_returns(uploaded: Any) -> pd.Series:
+    """Load index returns from uploaded CSV bytes or a file-like object.
+
+    Delegates to :func:`pa_core.data.load_index_returns` via a temporary file so
+    all dashboard upload paths enforce the same ``Monthly_TR`` column selection,
+    date parsing, and sorting rules as the CLI and bundled sample loader.
+    """
+    if isinstance(uploaded, (bytes, bytearray, memoryview)):
+        data = bytes(uploaded)
+    elif hasattr(uploaded, "getvalue"):
+        raw = uploaded.getvalue()
+        data = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+    elif hasattr(uploaded, "read"):
+        raw = uploaded.read()
+        data = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+    else:
+        raise TypeError(
+            "Expected uploaded CSV bytes or a file-like object with getvalue() or read()."
+        )
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir) / "index.csv"
+        tmp_path.write_bytes(data)
+        return load_index_returns(tmp_path)
 
 
 def bundled_asset_timeseries_path() -> Path:
@@ -349,6 +375,7 @@ __all__ = [
     "SAMPLE_INDEX_FILENAME",
     "bundled_sample_index_path",
     "load_bundled_sample_index",
+    "load_uploaded_index_returns",
     "SAMPLE_ASSET_TIMESERIES_FILENAME",
     "SAMPLE_PORTFOLIO_TEMPLATE_FILENAME",
     "bundled_asset_timeseries_path",

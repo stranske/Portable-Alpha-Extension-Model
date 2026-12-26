@@ -31,6 +31,7 @@ from dashboard.glossary import tooltip
 from dashboard.theme import apply_theme as apply_ds_theme
 from dashboard.utils import (
     friendly_validation_error_message,
+    load_uploaded_index_returns,
     remember_current_scenario,
     run_sleeve_frontier,
     run_sleeve_suggestions,
@@ -915,11 +916,8 @@ def _temp_yaml_file(data: Dict[str, Any]):
 
 
 def _read_index_csv_bytes(data: bytes) -> pd.Series:
-    """Return index returns from uploaded CSV bytes using the core loader."""
-    with tempfile.NamedTemporaryFile(mode="wb", suffix=".csv") as tmp:
-        tmp.write(data)
-        tmp.flush()
-        return load_index_returns(tmp.name)
+    """Return index returns from uploaded CSV bytes using the shared core loader."""
+    return load_uploaded_index_returns(data)
 
 
 def _render_progress_bar(current_step: int, total_steps: int = 5) -> None:
