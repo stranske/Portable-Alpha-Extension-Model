@@ -17,6 +17,7 @@ import pytest
 
 from dashboard.utils import load_uploaded_index_returns
 from pa_core.config import ModelConfig
+from pa_core.data import load_index_returns
 
 _REPRO_CSV_BYTES = b"Date,DivYield,Monthly_TR\n2020-01-01,0.02,0.01\n2020-02-01,0.021,0.005\n"
 
@@ -240,7 +241,7 @@ def test_stress_lab_and_grid_prefer_monthly_tr_column(monkeypatch: pytest.Monkey
 
     # 2. Scenario Grid helper and main() upload flow
     grid_st = _FakeGridStreamlit(
-        uploads={"Index returns CSV (single numeric column)": io.BytesIO(_REPRO_CSV_BYTES)}
+        uploads={"Index returns CSV (Monthly_TR column)": io.BytesIO(_REPRO_CSV_BYTES)}
     )
     monkeypatch.setitem(sys.modules, "streamlit", grid_st)
     monkeypatch.setitem(sys.modules, "dashboard.app", _FakeApp())
@@ -311,6 +312,29 @@ def test_wizard_and_shared_helper_prefer_monthly_tr_column() -> None:
     with pytest.raises(TypeError, match="Expected uploaded CSV bytes"):
         load_uploaded_index_returns(12345)
 
+    unsorted_bytes = (
+        b"Date,DivYield,Monthly_TR\n"
+        b"2020-03-01,0.022,0.03\n"
+        b"2020-01-01,0.02,0.01\n"
+        b"2020-02-01,0.021,0.02\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir) / "unsorted.csv"
+        tmp_path.write_bytes(unsorted_bytes)
+        expected = load_index_returns(tmp_path)
+    assert isinstance(expected.index, pd.DatetimeIndex)
+    assert expected.index.is_monotonic_increasing
+    assert expected.tolist() == [0.01, 0.02, 0.03]
+    for uploaded in (
+        unsorted_bytes,
+        bytearray(unsorted_bytes),
+        memoryview(unsorted_bytes),
+        io.StringIO(unsorted_bytes.decode("utf-8")),
+    ):
+        actual = load_uploaded_index_returns(uploaded)
+        assert isinstance(actual.index, pd.DatetimeIndex)
+        pd.testing.assert_series_equal(actual, expected)
+
     wizard_module = runpy.run_path(
         str(Path(__file__).resolve().parents[1] / "dashboard" / "pages" / "3_Scenario_Wizard.py")
     )
@@ -323,7 +347,7 @@ def test_scenario_grid_errors_when_uploaded_csv_missing_monthly_tr(
     """Scenario Grid should surface a Monthly_TR column error instead of picking first numeric."""
     bad_csv = b"Date,DivYield\n2020-01-01,0.02\n2020-02-01,0.021\n"
     grid_st = _FakeGridStreamlit(
-        uploads={"Index returns CSV (single numeric column)": io.BytesIO(bad_csv)}
+        uploads={"Index returns CSV (Monthly_TR column)": io.BytesIO(bad_csv)}
     )
     monkeypatch.setitem(sys.modules, "streamlit", grid_st)
     monkeypatch.setitem(sys.modules, "dashboard.app", _FakeApp())
