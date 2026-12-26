@@ -146,3 +146,42 @@ class ManifestWriter:
             artifact_paths=normalized_artifacts,
         )
         self.path.write_text(json.dumps(asdict(manifest), indent=2))
+
+
+def resolve_prior_output_path(
+    prior_manifest: Mapping[str, Any] | None,
+    *,
+    manifest_path: str | Path | None = None,
+) -> Path | None:
+    """Return the workbook path a prior run's manifest records.
+
+    This is the single resolution rule shared by the CLI run diff / committee
+    packet and the Results comparison helpers:
+
+    1. ``artifact_paths.output`` (written manifest-relative by both CLI writers)
+       is preferred; ``cli_args.output`` is the legacy fallback for manifests
+       written before artifact paths existed.
+    2. Absolute paths are used as recorded.
+    3. Relative paths are resolved from the directory containing the manifest
+       (``manifest_path``), never from the current working directory. Only when
+       no manifest path is known is the relative path returned unchanged.
+
+    Returns ``None`` when the manifest records no usable output path.
+    """
+
+    if not isinstance(prior_manifest, Mapping):
+        return None
+    artifact_paths = prior_manifest.get("artifact_paths")
+    output = artifact_paths.get("output") if isinstance(artifact_paths, Mapping) else None
+    if not isinstance(output, str) or not output.strip():
+        cli_args = prior_manifest.get("cli_args")
+        if not isinstance(cli_args, Mapping):
+            return None
+        output = cli_args.get("output")
+    if not isinstance(output, str) or not output.strip():
+        return None
+
+    output_path = Path(output).expanduser()
+    if not output_path.is_absolute() and manifest_path is not None:
+        output_path = Path(manifest_path).expanduser().parent / output_path
+    return output_path

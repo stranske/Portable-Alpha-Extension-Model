@@ -1641,3 +1641,67 @@ def test_weekly_review_send_an_explicit_user_turn_from_compare_and_config_chat(
     else:
         assert [message["role"] for message in system_only_payload["messages"]] == ["system"]
     assert socket_connect_guard[0] == []
+
+
+def test_load_prior_summary_missing_workbook_returns_expected_path(tmp_path):
+    run_dir = tmp_path / "runs" / "prior"
+    run_dir.mkdir(parents=True)
+    manifest_path = run_dir / "manifest.json"
+    manifest = {
+        "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+        "artifact_paths": {"output": "Outputs.xlsx"},
+    }
+
+    loaded, path = load_prior_summary(manifest, manifest_path=manifest_path)
+
+    assert loaded is None
+    assert path == run_dir / "Outputs.xlsx"
+
+
+def test_load_prior_summary_legacy_absolute_cli_output_without_artifacts(monkeypatch, tmp_path):
+    prior_output = tmp_path / "abs" / "prior.xlsx"
+    prior_output.parent.mkdir()
+    pd.DataFrame({"monthly_TE": [0.03]}).to_excel(prior_output, sheet_name="Summary", index=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    loaded, path = load_prior_summary(
+        {"cli_args": {"output": str(prior_output)}},
+        manifest_path=tmp_path / "manifests" / "manifest.json",
+    )
+
+    assert path == prior_output
+    assert loaded["monthly_TE"].iloc[0] == pytest.approx(0.03)
+
+
+def test_load_prior_summary_unreadable_workbook_propagates_read_error(tmp_path):
+    run_dir = tmp_path / "prior"
+    run_dir.mkdir()
+    (run_dir / "Outputs.xlsx").write_text("not a workbook")
+    manifest_path = run_dir / "manifest.json"
+
+    with pytest.raises(Exception):
+        load_prior_summary(
+            {"artifact_paths": {"output": "Outputs.xlsx"}}, manifest_path=manifest_path
+        )
+
+
+def test_compare_runs_resolver_is_the_shared_manifest_rule(tmp_path):
+    from pa_core.llm.compare_runs import _prior_output_path
+    from pa_core.manifest import resolve_prior_output_path
+
+    manifest_path = tmp_path / "runs" / "prior" / "manifest.json"
+    for manifest in (
+        {
+            "cli_args": {"output": "runs/prior/Outputs.xlsx"},
+            "artifact_paths": {"output": "Outputs.xlsx"},
+        },
+        {"cli_args": {"output": "legacy.xlsx"}},
+        {"cli_args": {"output": str(tmp_path / "abs.xlsx")}},
+        {"cli_args": {"output": "  "}},
+        None,
+    ):
+        assert _prior_output_path(manifest, manifest_path=manifest_path) == (
+            resolve_prior_output_path(manifest, manifest_path=manifest_path)
+        )

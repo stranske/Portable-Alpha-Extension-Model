@@ -1044,18 +1044,20 @@ def _main(
     prev_manifest_data: dict[str, Any] | None = None
     prev_summary_df: pd.DataFrame = pd.DataFrame()
     if getattr(args, "prev_manifest", None):
+        from .manifest import resolve_prior_output_path
+
         try:
             prev_manifest_path = Path(args.prev_manifest)
             if prev_manifest_path.exists():
                 prev_manifest_data = json.loads(prev_manifest_path.read_text())
-                prev_out = (
-                    prev_manifest_data.get("cli_args", {}).get("output")
-                    if isinstance(prev_manifest_data, dict)
-                    else None
+                # Artifact-first, manifest-relative resolution shared with the
+                # Results comparison helpers (pa_core.llm.compare_runs).
+                prev_out = resolve_prior_output_path(
+                    prev_manifest_data, manifest_path=prev_manifest_path
                 )
-                if prev_out and Path(prev_out).exists():
+                if prev_out is not None and prev_out.is_file():
                     try:
-                        prev_summary_df = pd.read_excel(prev_out, sheet_name="Summary")
+                        prev_summary_df = pd.read_excel(str(prev_out), sheet_name="Summary")
                     except (ImportError, OSError, PermissionError, ValueError):
                         prev_summary_df = pd.DataFrame()
         except (json.JSONDecodeError, OSError, PermissionError, TypeError):
