@@ -399,11 +399,15 @@ def _patch_stress_lab_shell(
 def test_read_index_csv_accepts_getvalue_and_rejects_non_numeric() -> None:
     stress_lab = load_stress_lab_module()
 
-    series = stress_lab._read_index_csv(io.BytesIO(b"date,return\n2026-01-01,0.01\n2026-02-01,\n"))
+    series = stress_lab._read_index_csv(
+        io.BytesIO(b"Date,Monthly_TR\n2026-01-01,0.01\n2026-02-01,\n")
+    )
 
     assert series.tolist() == [0.01]
-    with pytest.raises(ValueError, match="No numeric columns"):
+    with pytest.raises(ValueError, match="Monthly_TR"):
         stress_lab._read_index_csv(io.BytesIO(b"date,label\n2026-01-01,calm\n"))
+    with pytest.raises(ValueError, match="No valid numeric data"):
+        stress_lab._read_index_csv(io.BytesIO(b"Date,Monthly_TR\n2026-01-01,calm\n"))
 
 
 def test_stress_lab_preset_changes_displayed_metrics(monkeypatch) -> None:
@@ -500,7 +504,7 @@ def test_stress_lab_main_explains_missing_input(monkeypatch) -> None:
 def test_stress_lab_main_parses_uploaded_csv_and_shows_constraint_deltas(monkeypatch) -> None:
     """CSV upload path, non-empty constraint tables, and empty delta messaging."""
     stress_lab = load_stress_lab_module()
-    uploaded = io.BytesIO(b"date,return\n2026-01-01,0.01\n2026-02-01,0.02\n")
+    uploaded = io.BytesIO(b"Date,Monthly_TR\n2026-01-01,0.01\n2026-02-01,0.02\n")
     fake_st = _StressLabStreamlit(run=True, use_sample=False, uploaded_file=uploaded)
     summary = pd.DataFrame({"Agent": ["Base"], "Return": [0.01]})
     constraint_rows = pd.DataFrame({"metric": ["TE"], "breached": [True]})
