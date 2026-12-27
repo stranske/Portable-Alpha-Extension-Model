@@ -6,6 +6,12 @@ Inspects requirements.lock and uv.lock diffs between base and head commits,
 using uv.lock upload-time metadata and PyPI release timestamps to enforce
 the 3-day minimumReleaseAge policy from .github/renovate.json.
 
+When both lockfiles bump the same package version, ``get_changed_packages`` keeps
+the uv.lock entry (including upload-time) and skips the duplicate requirements.lock
+pin. ``check_minimum_release_age`` still prefers PyPI release timestamps over
+lockfile upload-time when PyPI responds, so forged uv.lock metadata cannot satisfy
+the Gate alone (issue #2673).
+
 Exits 0 if all newly bumped packages meet the minimum age.
 Exits 1 if any newly bumped package is under 3 days old.
 """
@@ -299,10 +305,10 @@ def check_minimum_release_age(
             )
             continue
 
-        # If we have upload_time from uv.lock, use it
-        if upload_time is None:
-            # Try to get from PyPI
-            upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
+        # Prefer PyPI so lockfile upload-time metadata cannot bypass the policy alone.
+        pypi_upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
+        if pypi_upload_time is not None:
+            upload_time = pypi_upload_time
 
         if upload_time is None:
             # Can't determine age: fail closed.

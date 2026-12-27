@@ -18,13 +18,23 @@ this PR fixes Gate enforcement rather than closing the issue as not planned.
 Acceptance is ``TestAcceptanceCriterion2662`` (regression nodes fail on merge-base
 main and pass on this branch).
 
+Issue #2673: when both lockfiles pin the same version, ``get_changed_packages`` keeps
+uv.lock upload metadata and skips the requirements.lock duplicate. Pre-fix
+``check_minimum_release_age`` only queried PyPI when ``upload_time`` was missing, so a
+forged old ``upload-time`` in uv.lock could satisfy the Gate while PyPI showed a release
+under 72h. Fixed by preferring PyPI whenever a release timestamp is available.
+Until that fix merges to ``main``, acceptance can use the closing-comment alternate:
+``agents/cursor-2673.md`` plus ``TestAcceptanceCriterion2673`` (``acceptance_2673``).
+
 Verification commands (record in PR comments)::
 
     pytest tests/test_lock_minimum_release_age.py -m "acceptance_2662 and not slow" -v
+    pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
     pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -55,6 +65,16 @@ REPO_ROOT = Path(__file__).parent.parent
 pytestmark = pytest.mark.xdist_group("lock_minimum_release_age")
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
+# ``main`` at 63745d0b (merge-base compare, #2674/#2676) before PyPI-preference fix on this branch.
+PRE_FIX_ISSUE_2673 = "63745d0b86993d7dc9e0a3c7473139302c1a897e"
+ISSUE_2673_REGRESSION_NODE = (
+    "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
+    "test_matching_pins_independently_verify_uv_upload_time_via_pypi"
+)
+# Cited markers in ``check_minimum_release_age`` (issue #2673 independent verification).
+_ISSUE_2673_UV_LOCK_TRUST_MARKER = "If we have upload_time from uv.lock, use it"
+_ISSUE_2673_PYPI_PREFERENCE_MARKER = "Prefer PyPI so lockfile upload-time metadata cannot bypass"
+ISSUE_2673_CLOSING_DISPOSITION = REPO_ROOT / "agents" / "cursor-2673.md"
 
 # Acceptance #2662: these nodes fail on merge-base main (no Gate job / checker) and pass on this branch.
 REGRESSION_PYTEST_NODES = [
@@ -109,6 +129,7 @@ def main_git_history():
     for revision, refspec in (
         ("refs/remotes/origin/main", "refs/heads/main:refs/remotes/origin/main"),
         (MAIN_AT_PR_OPEN, f"{MAIN_AT_PR_OPEN}:refs/lock-age-test/pre-fix-main"),
+        (PRE_FIX_ISSUE_2673, f"{PRE_FIX_ISSUE_2673}:refs/lock-age-test/pre-fix-2673"),
     ):
         try:
             _rev_parse(f"{revision}^{{commit}}")
@@ -116,12 +137,15 @@ def main_git_history():
             refspecs.append(refspec)
 
     if refspecs:
-        subprocess.run(
-            ["git", "fetch", "--no-tags", "--depth=1", "origin", *refspecs],
-            cwd=REPO_ROOT,
-            check=True,
-            timeout=120,
-        )
+        # One refspec per fetch: a failed bundled fetch (e.g. main) must not block
+        # depth-1 object fetches for pinned acceptance SHAs on shallow CI checkouts.
+        for refspec in refspecs:
+            subprocess.run(
+                ["git", "fetch", "--no-tags", "--depth=1", "origin", refspec],
+                cwd=REPO_ROOT,
+                check=True,
+                timeout=120,
+            )
 
 
 def _gate_enforces_minimum_release_age_at(rev: str) -> bool:
@@ -146,6 +170,13 @@ def _working_tree_enforces_minimum_release_age() -> bool:
     return "lock-minimum-release-age" in content and "check_lock_minimum_release_age.py" in content
 
 
+def _nested_pytest_env(cwd: Path) -> dict[str, str]:
+    """Run nested pytest against ``cwd`` only, not the CI runner PYTHONPATH."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(cwd)
+    return env
+
+
 def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run the #2662 regression node bundle in the selected checkout."""
     return subprocess.run(
@@ -154,6 +185,7 @@ def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=180,
+        env=_nested_pytest_env(cwd),
     )
 
 
@@ -394,13 +426,37 @@ sdist = { url = "https://example.com/test-2.0.0.tar.gz", hash = "sha256:def", si
         assert changed["test-package==2.0.0"]["change"] == "version_bump"
         assert changed["test-package==2.0.0"]["old_version"] == "1.0.0"
 
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    def test_changed_packages_dual_lockfiles_keep_uv_upload_metadata(self, mock_get_content):
+        """Issue #2673: matching pins must stay keyed from uv.lock (upload-time retained)."""
+        upload_time = "2026-12-24T12:00:00Z"
+        contents = {
+            ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
+            ("head", "uv.lock"): (
+                '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
+                f'upload-time = "{upload_time}"\n'
+            ),
+            ("base", "requirements.lock"): "fresh-package==0.9.0\n",
+            ("head", "requirements.lock"): "fresh-package==1.0.0\n",
+        }
+        mock_get_content.side_effect = lambda commit, path: contents[commit, path]
+
+        changed = get_changed_packages("base", "head", ["uv.lock", "requirements.lock"])
+
+        assert list(changed.keys()) == ["fresh-package==1.0.0"]
+        entry = changed["fresh-package==1.0.0"]
+        assert entry["source"] == "uv.lock"
+        assert entry["upload_time"] is not None
+        assert entry["upload_time"].isoformat().startswith("2026-12-24T12:00:00")
+
 
 class TestCheckMinimumReleaseAge(unittest.TestCase):
     """Tests for minimum release age checking."""
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_all_packages_meet_age(self, mock_datetime, mock_get_changed):
+    def test_all_packages_meet_age(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test when all packages meet the minimum age."""
         import datetime as dt
 
@@ -427,9 +483,10 @@ class TestCheckMinimumReleaseAge(unittest.TestCase):
         assert all_pass
         assert len(violations) == 0
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_package_under_3_days(self, mock_datetime, mock_get_changed):
+    def test_package_under_3_days(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test when a package is under 3 days old."""
         import datetime as dt
 
@@ -457,6 +514,43 @@ class TestCheckMinimumReleaseAge(unittest.TestCase):
         assert len(violations) == 1
         assert "new-package==1.0.0" in violations[0]
         assert "less than 3 days" in violations[0]
+
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp")
+    @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
+    @patch("scripts.check_lock_minimum_release_age.datetime")
+    def test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump(
+        self, mock_datetime, mock_get_changed, mock_pypi_time
+    ):
+        """Issue #2673: lockfile upload-time must not skip the PyPI lookup."""
+        import datetime as dt
+
+        now = dt.datetime(2026, 12, 25, 12, 0, 0, tzinfo=dt.timezone.utc)
+        forged_old = dt.datetime(2026, 11, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
+        pypi_young = now - dt.timedelta(hours=24)
+
+        mock_get_changed.return_value = {
+            "fresh-package==1.0.0": {
+                "name": "fresh-package",
+                "version": "1.0.0",
+                "upload_time": forged_old,
+                "source": "uv.lock",
+                "change": "version_bump",
+                "old_version": "0.9.0",
+            }
+        }
+        mock_pypi_time.return_value = pypi_young
+        mock_datetime.now.return_value = now
+        mock_datetime.datetime = dt.datetime
+        mock_datetime.timezone = dt.timezone
+
+        all_pass, violations = check_minimum_release_age(
+            "base", "head", ["uv.lock", "requirements.lock"]
+        )
+
+        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
+        assert not all_pass
+        assert len(violations) == 1
+        assert "fresh-package==1.0.0 from uv.lock" in violations[0]
 
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
     def test_editable_root_version_bump_without_upload_time_passes(self, mock_get_content):
@@ -545,9 +639,10 @@ class TestPR00GateWorkflowYaml(unittest.TestCase):
 class TestUnder72hRejection(unittest.TestCase):
     """Tests for rejection of under-72h lockfile bumps."""
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_uv_lock_under_72h_rejected(self, mock_datetime, mock_get_changed):
+    def test_uv_lock_under_72h_rejected(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test that uv.lock bumps under 72h are rejected."""
         import datetime as dt
 
@@ -613,10 +708,44 @@ class TestUnder72hRejection(unittest.TestCase):
             == "https://pypi.org/pypi/fresh-package/1.0.0/json"
         )
 
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
+    def test_matching_pins_independently_verify_uv_upload_time_via_pypi(
+        self, mock_datetime, mock_get_content
+    ):
+        """Both lockfiles present: age must follow PyPI, not PR-supplied uv.lock upload-time."""
+        now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+        mock_datetime.now.return_value = now
+        forged_old = "2026-11-01T12:00:00Z"
+        contents = {
+            ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
+            ("head", "uv.lock"): (
+                '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
+                f'upload-time = "{forged_old}"\n'
+            ),
+            ("base", "requirements.lock"): "fresh-package==0.9.0\n",
+            ("head", "requirements.lock"): "fresh-package==1.0.0\n",
+        }
+        mock_get_content.side_effect = lambda commit, path: contents[commit, path]
+        pypi_young = now - timedelta(hours=24)
+        pypi_release = {"urls": [{"upload_time_iso_8601": pypi_young.isoformat()}]}
+
+        with patch(
+            "urllib.request.urlopen", return_value=BytesIO(json.dumps(pypi_release).encode())
+        ):
+            all_pass, violations = check_minimum_release_age(
+                "base", "head", ["uv.lock", "requirements.lock"]
+            )
+
+        assert not all_pass
+        assert len(violations) == 1
+        assert "fresh-package==1.0.0 from uv.lock" in violations[0]
+        assert "less than 3 days" in violations[0]
+
     @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
     @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
-    def test_matching_pins_keep_uv_upload_time(
+    def test_matching_pins_use_uv_upload_time_when_pypi_unavailable(
         self, mock_datetime, mock_get_content, mock_pypi_time
     ):
         mock_datetime.now.return_value = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
@@ -624,7 +753,7 @@ class TestUnder72hRejection(unittest.TestCase):
             ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
             ("head", "uv.lock"): (
                 '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
-                'sdist = { upload-time = "2026-12-24T12:00:00Z" }\n'
+                'upload-time = "2026-12-24T12:00:00Z"\n'
             ),
             ("base", "requirements.lock"): "fresh-package==0.9.0\n",
             ("head", "requirements.lock"): "fresh-package==1.0.0\n",
@@ -638,7 +767,7 @@ class TestUnder72hRejection(unittest.TestCase):
         assert not all_pass
         assert len(violations) == 1
         assert "fresh-package==1.0.0 from uv.lock" in violations[0]
-        mock_pypi_time.assert_not_called()
+        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
 
 
 class TestMainCLIRegression:
@@ -846,6 +975,79 @@ class TestGitFailures:
             with pytest.raises(GitError):
                 get_file_content("HEAD", "uv.lock")
 
+    def test_resolve_merge_base_returns_common_ancestor(self, repo):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "v1")
+        branch_point = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "v2 on main")
+        main_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        subprocess.run(
+            [*GIT_IDENTITY, "reset", "--hard", branch_point], cwd=repo, check=True, timeout=10
+        )
+        _commit_files(repo, {"README.md": "pr-only"}, "pr change")
+        pr_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+
+        from scripts.check_lock_minimum_release_age import resolve_merge_base
+
+        assert resolve_merge_base(main_tip, pr_tip) == branch_point
+
+    def test_main_uses_merge_base_ignores_base_tip_lock_churn(self, repo, monkeypatch):
+        """Gate base is branch tip; compare from merge-base so foreign lock bumps are ignored."""
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "v1")
+        branch_point = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "v2 on main")
+        main_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        subprocess.run(
+            [*GIT_IDENTITY, "reset", "--hard", branch_point], cwd=repo, check=True, timeout=10
+        )
+        _commit_files(repo, {"README.md": "pr-only"}, "pr change")
+        pr_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+
+        code = _run_main(monkeypatch, "--base-commit", main_tip, "--head-commit", pr_tip)
+
+        assert code == 0
+
     def test_main_exits_nonzero_for_invalid_commits(self, repo, monkeypatch, capsys):
         _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-12-01T12:00:00Z")}, "one")
 
@@ -879,7 +1081,11 @@ class TestNewLockfiles:
         _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "add lock")
 
         changed = get_changed_packages("HEAD^", "HEAD", ["uv.lock"])
-        code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+        with patch(
+            "scripts.check_lock_minimum_release_age.get_pypi_release_timestamp",
+            return_value=None,
+        ):
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
         assert changed["pkg==2.0.0"]["change"] == "added"
         assert code == 1
@@ -912,9 +1118,13 @@ class TestMainCLIPaths:
         _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "one")
         _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-20T12:00:00Z")}, "two")
 
-        code = _run_main(
-            monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose"
-        )
+        with patch(
+            "scripts.check_lock_minimum_release_age.get_pypi_release_timestamp",
+            return_value=None,
+        ):
+            code = _run_main(
+                monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose"
+            )
 
         assert code == 0
         assert "meet minimum release age" in capsys.readouterr().out
@@ -1044,6 +1254,306 @@ def test_pr_2659_lockfile_is_rejected_at_merge_time(lockfile, monkeypatch):
     assert not passed
     rejected = {violation.split(": ", 1)[0] for violation in violations}
     assert {f"{name}=={version} from {lockfile}" for name, version in uploads} <= rejected
+
+
+@pytest.mark.acceptance_2673
+@pytest.mark.usefixtures("main_git_history")
+class TestAcceptanceCriterion2673(unittest.TestCase):
+    """Acceptance #2673: independent timestamp verification with both lockfiles present."""
+
+    def test_issue_2673_finding_reproduces_on_pre_fix_checker(self):
+        """Pre-fix checker (before ``2fc029a3``) trusted uv.lock upload-time without PyPI first."""
+        script = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(script.returncode, 0, script.stderr)
+        self.assertIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, script.stdout)
+        self.assertNotIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, script.stdout)
+
+    def test_issue_2673_verify_origin_main_dual_lockfile_timestamp_policy(self):
+        """Task verify: document whether ``origin/main`` independently verifies both lockfiles.
+
+        ``get_changed_packages`` dedupes matching pins to the uv.lock entry (see
+        ``scripts/check_lock_minimum_release_age.py``). Independent verification requires
+        ``check_minimum_release_age`` to prefer PyPI over uv.lock upload-time metadata.
+        """
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
+        )
+
+        origin_prefers_pypi = _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout
+        branch_prefers_pypi = _ISSUE_2673_PYPI_PREFERENCE_MARKER in branch_script
+
+        if origin_prefers_pypi:
+            self.assertTrue(
+                branch_prefers_pypi,
+                "origin/main enforces PyPI-first verification; branch should match",
+            )
+            self.assertNotIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, origin_script.stdout)
+        else:
+            self.assertIn(
+                _ISSUE_2673_UV_LOCK_TRUST_MARKER,
+                origin_script.stdout,
+                "finding reproduces on origin/main: uv.lock upload-time can satisfy Gate alone",
+            )
+            self.assertTrue(
+                branch_prefers_pypi,
+                "fix path: prefer PyPI in check_minimum_release_age on this branch",
+            )
+            self.assertIn(
+                "Keep uv.lock upload metadata when both lockfiles pin this version",
+                branch_script,
+            )
+
+    def test_issue_2673_regression_fails_on_origin_main_checker(self):
+        """Replay the failure on unfixed main, using its pinned pre-fix revision after merge."""
+        script_path = "scripts/check_lock_minimum_release_age.py"
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, script_path)
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        if _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout:
+            origin_script = _git_show(PRE_FIX_ISSUE_2673, script_path)
+            self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-origin-main-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                origin_script.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(
+            result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+        )
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, result.stdout)
+
+    def test_issue_2673_regression_passes_on_origin_main_checker_when_fixed(self):
+        """After merge: dual-lockfile regression passes when ``origin/main`` prefers PyPI."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        if _ISSUE_2673_PYPI_PREFERENCE_MARKER not in origin_script.stdout:
+            self.skipTest(
+                "origin/main still trusts uv.lock upload-time alone; merge PyPI-preference fix"
+            )
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-origin-main-fixed-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                origin_script.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
+
+    def test_issue_2673_regression_fails_on_pre_fix_script(self):
+        """Deliberate break: both-lockfiles regression fails before the PyPI-preference fix."""
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-pre-fix-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            pre_fix = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+            self.assertEqual(pre_fix.returncode, 0, pre_fix.stderr)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                pre_fix.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(
+            result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+        )
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, result.stdout)
+
+    def test_issue_2673_regression_passes_on_fixed_branch(self):
+        """Fixed branch: forged uv.lock upload-time is rejected when PyPI reports a young release."""
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
+
+    def test_issue_2673_acceptance_criterion_evidence_on_branch(self):
+        """Acceptance #2673: cite fix path and regression tests (PR closing comment / task verify)."""
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, branch_script)
+        self.assertIn(
+            "Keep uv.lock upload metadata when both lockfiles pin this version", branch_script
+        )
+        module_path = Path(__file__).resolve()
+        module_source = module_path.read_text(encoding="utf-8")
+        for needle in (
+            "test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump",
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+            "test_issue_2673_regression_fails_on_pre_fix_script",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_origin_main_checker_when_fixed",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+            "test_issue_2673_acceptance_criterion_met",
+            "test_main_uses_merge_base_ignores_base_tip_lock_churn",
+        ):
+            self.assertIn(needle, module_source, f"missing cited regression evidence: {needle}")
+        self.assertIn("resolve_merge_base", branch_script)
+        self.assertEqual(
+            ISSUE_2673_REGRESSION_NODE,
+            "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+        )
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
+        self.assertIn("test_issue_2673_regression_fails_on_pre_fix_script", disposition)
+
+    def test_issue_2673_acceptance_via_closing_comment_before_merge(self):
+        """Verify the closing disposition cites the pre-merge reproduction and fix."""
+        self.assertTrue(
+            ISSUE_2673_CLOSING_DISPOSITION.is_file(),
+            "closing comment disposition for issue #2673",
+        )
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
+        for needle in (
+            "disposition for issue #2673",
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+            "Closing-comment alternate",
+        ):
+            self.assertIn(needle, disposition, f"missing closing-comment evidence: {needle}")
+
+        module_path = Path(__file__).resolve()
+        module_source = module_path.read_text(encoding="utf-8")
+        for needle in (
+            "test_issue_2673_regression_fails_on_pre_fix_script",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+        ):
+            self.assertIn(needle, module_source)
+
+    def test_issue_2673_acceptance_criterion_met(self):
+        """Single gate for issue #2673 acceptance (merge path or closing-comment alternate)."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        fix_on_main = _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout
+
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, branch_script)
+
+        fixed = subprocess.run(
+            [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(fixed.returncode, pytest.ExitCode.OK, fixed.stdout + fixed.stderr)
+
+        if fix_on_main:
+            self.assertNotIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, origin_script.stdout)
+            with tempfile.TemporaryDirectory(prefix="lock-age-2673-accept-merge-") as directory:
+                root = Path(directory)
+                for path in (
+                    "tests/test_lock_minimum_release_age.py",
+                    "scripts/check_lock_minimum_release_age.py",
+                ):
+                    dest = root / path
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(REPO_ROOT / path, dest)
+                (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                    origin_script.stdout, encoding="utf-8"
+                )
+                on_main = subprocess.run(
+                    [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    env=_nested_pytest_env(root),
+                )
+            self.assertEqual(
+                on_main.returncode, pytest.ExitCode.OK, on_main.stdout + on_main.stderr
+            )
+            return
+
+        self.assertIn(
+            _ISSUE_2673_UV_LOCK_TRUST_MARKER,
+            origin_script.stdout,
+            "pre-merge path requires finding on origin/main",
+        )
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-accept-pre-merge-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            pre_fix = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+            self.assertEqual(pre_fix.returncode, 0, pre_fix.stderr)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                pre_fix.stdout, encoding="utf-8"
+            )
+            broken = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(
+            broken.returncode, pytest.ExitCode.TESTS_FAILED, broken.stdout + broken.stderr
+        )
 
 
 @pytest.mark.acceptance_2662
