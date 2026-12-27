@@ -1228,6 +1228,11 @@ def test_render_compare_with_selector_shows_unique_labels_for_same_minute_runs(
 
 
 def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None:
+    """Same-minute priors stay individually selectable via disambiguated Compare with labels.
+
+    Deliberate-break check (#2678): skipping ``_earlier_run_options_with_unique_labels`` makes
+    this test fail on ``len(set(minute_labels.values())) == 2`` until disambiguation is restored.
+    """
     module = _load_results_module()
     uniquify = module["_earlier_run_options_with_unique_labels"]
     discover = module["_discover_earlier_run_options"]

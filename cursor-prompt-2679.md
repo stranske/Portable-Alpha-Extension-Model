@@ -98,8 +98,6 @@ Avoid repeating these unless a task needs explicit follow-up:
 
 - In `dashboard/pages/4_Results.py`, make the names unique after the list is built (lines 344-347): when two entries share a name, add the seconds, and if they are still equal add the run folder's name.
 - In `_earlier_run_label` and the list built at line 344, leave names that are already unique as they are.
-
-### Suggested Next Task
 - Named test: `tests/test_dashboard_results_previous_run.py::test_earlier_runs_in_the_same_minute_stay_selectable` offers two runs of one file 35 seconds apart, chooses each in turn, and gets the matching manifest path both times. A second case has two runs in the same second.
 
 ### Source Context
@@ -245,15 +243,15 @@ This file is the agent-generic contract. Keep it materially aligned with `CLAUDE
 - **Location:** `.reference/trend_streamlit_llm/`
 
 ### Contents
-- `streamlit_app/components/analysis_runner.py`
-- `streamlit_app/components/comparison_llm.py`
-- `streamlit_app/components/explain_results.py`
-- `streamlit_app/components/llm_settings.py`
-- `streamlit_app/components/nl_operation_viewer.py`
-- `streamlit_app/pages/2_Model.py`
 - `src/trend_analysis/llm/chain.py`
 - `src/trend_analysis/llm/nl_logging.py`
 - `src/trend_analysis/llm/replay.py`
 - `src/trend_analysis/llm/tracing.py`
 - `src/trend_analysis/llm/validation.py`
 - `docs/natural-language-config.md`
+- `streamlit_app/pages/2_Model.py`
+- `streamlit_app/components/analysis_runner.py`
+- `streamlit_app/components/comparison_llm.py`
+- `streamlit_app/components/explain_results.py`
+- `streamlit_app/components/llm_settings.py`
+- `streamlit_app/components/nl_operation_viewer.py`
