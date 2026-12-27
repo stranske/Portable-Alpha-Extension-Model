@@ -18,9 +18,16 @@ this PR fixes Gate enforcement rather than closing the issue as not planned.
 Acceptance is ``TestAcceptanceCriterion2662`` (regression nodes fail on merge-base
 main and pass on this branch).
 
+Issue #2673: when both lockfiles pin the same version, ``get_changed_packages`` keeps
+uv.lock upload metadata and skips the requirements.lock duplicate. Pre-fix
+``check_minimum_release_age`` only queried PyPI when ``upload_time`` was missing, so a
+forged old ``upload-time`` in uv.lock could satisfy the Gate while PyPI showed a release
+under 72h. Fixed by preferring PyPI whenever a release timestamp is available.
+
 Verification commands (record in PR comments)::
 
     pytest tests/test_lock_minimum_release_age.py -m "acceptance_2662 and not slow" -v
+    pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
     pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
 """
 
@@ -55,6 +62,12 @@ REPO_ROOT = Path(__file__).parent.parent
 pytestmark = pytest.mark.xdist_group("lock_minimum_release_age")
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
+# ``origin/main`` before the #2673 PyPI-preference fix on this branch (``2fc029a3``).
+PRE_FIX_ISSUE_2673 = "origin/main"
+ISSUE_2673_REGRESSION_NODE = (
+    "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
+    "test_matching_pins_independently_verify_uv_upload_time_via_pypi"
+)
 
 # Acceptance #2662: these nodes fail on merge-base main (no Gate job / checker) and pass on this branch.
 REGRESSION_PYTEST_NODES = [
@@ -1078,6 +1091,60 @@ def test_pr_2659_lockfile_is_rejected_at_merge_time(lockfile, monkeypatch):
     assert not passed
     rejected = {violation.split(": ", 1)[0] for violation in violations}
     assert {f"{name}=={version} from {lockfile}" for name, version in uploads} <= rejected
+
+
+@pytest.mark.acceptance_2673
+@pytest.mark.usefixtures("main_git_history")
+class TestAcceptanceCriterion2673(unittest.TestCase):
+    """Acceptance #2673: independent timestamp verification with both lockfiles present."""
+
+    def test_issue_2673_finding_reproduces_on_pre_fix_checker(self):
+        """Pre-fix checker trusted uv.lock upload-time without consulting PyPI first."""
+        script = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(script.returncode, 0, script.stderr)
+        self.assertIn("If we have upload_time from uv.lock, use it", script.stdout)
+        self.assertNotIn(
+            "Prefer PyPI so lockfile upload-time metadata cannot bypass", script.stdout
+        )
+
+    def test_issue_2673_regression_fails_on_pre_fix_script(self):
+        """Deliberate break: both-lockfiles regression fails before the PyPI-preference fix."""
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-pre-fix-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            pre_fix = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+            self.assertEqual(pre_fix.returncode, 0, pre_fix.stderr)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                pre_fix.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        self.assertEqual(
+            result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+        )
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, result.stdout)
+
+    def test_issue_2673_regression_passes_on_fixed_branch(self):
+        """Fixed branch: forged uv.lock upload-time is rejected when PyPI reports a young release."""
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
 
 
 @pytest.mark.acceptance_2662
