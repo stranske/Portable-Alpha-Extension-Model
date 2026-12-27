@@ -359,7 +359,8 @@ def _discover_earlier_run_options(
                     sort_instant=_manifest_instant(manifest, prev_resolved),
                 )
 
-    return sorted(options_by_path.values(), key=lambda option: option.sort_instant, reverse=True)
+    options = sorted(options_by_path.values(), key=lambda option: option.sort_instant, reverse=True)
+    return _earlier_run_options_with_unique_labels(options)
 
 
 def _compare_with_session_key(xlsx: str) -> str:
@@ -393,15 +394,14 @@ def _render_compare_with_selector(
     else:
         earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
         st.session_state[cache_session_key] = (cache_key, earlier_options)
-    display_options = _earlier_run_options_with_unique_labels(earlier_options)
-    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in display_options]
-    label_to_path = {option.label: option.manifest_path for option in display_options}
+    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in earlier_options]
+    label_to_path = {option.label: option.manifest_path for option in earlier_options}
 
     default_index = 0
     prev_ref = manifest_data.get("previous_run")
     if isinstance(prev_ref, str) and prev_ref.strip():
         prev_resolved = Path(prev_ref).expanduser().resolve()
-        for index, option in enumerate(display_options, start=1):
+        for index, option in enumerate(earlier_options, start=1):
             if option.manifest_path.resolve() == prev_resolved:
                 default_index = index
                 break
