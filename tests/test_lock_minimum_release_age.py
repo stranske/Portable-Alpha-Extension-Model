@@ -412,6 +412,29 @@ sdist = { url = "https://example.com/test-2.0.0.tar.gz", hash = "sha256:def", si
         assert changed["test-package==2.0.0"]["change"] == "version_bump"
         assert changed["test-package==2.0.0"]["old_version"] == "1.0.0"
 
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    def test_changed_packages_dual_lockfiles_keep_uv_upload_metadata(self, mock_get_content):
+        """Issue #2673: matching pins must stay keyed from uv.lock (upload-time retained)."""
+        upload_time = "2026-12-24T12:00:00Z"
+        contents = {
+            ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
+            ("head", "uv.lock"): (
+                '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
+                f'upload-time = "{upload_time}"\n'
+            ),
+            ("base", "requirements.lock"): "fresh-package==0.9.0\n",
+            ("head", "requirements.lock"): "fresh-package==1.0.0\n",
+        }
+        mock_get_content.side_effect = lambda commit, path: contents[commit, path]
+
+        changed = get_changed_packages("base", "head", ["uv.lock", "requirements.lock"])
+
+        assert list(changed.keys()) == ["fresh-package==1.0.0"]
+        entry = changed["fresh-package==1.0.0"]
+        assert entry["source"] == "uv.lock"
+        assert entry["upload_time"] is not None
+        assert entry["upload_time"].isoformat().startswith("2026-12-24T12:00:00")
+
 
 class TestCheckMinimumReleaseAge(unittest.TestCase):
     """Tests for minimum release age checking."""

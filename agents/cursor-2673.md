@@ -1,1 +1,26 @@
-<!-- bootstrap for cursor on issue #2673 run:52028834610-1 -->
+<!-- disposition for issue #2673 (post to GitHub when token available) -->
+
+## Issue #2673 — lock minimum release age with both lockfiles
+
+**Disposition:** The advisory finding **reproduces** on pre-fix `check_lock_minimum_release_age.py` (parent of `2fc029a3`). It is **fixed** on this branch; behavior is not “intended” on main before the fix.
+
+### What was wrong
+
+When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_packages` records the change from `uv.lock` first and skips the duplicate `requirements.lock` entry (see `scripts/check_lock_minimum_release_age.py`, “Keep uv.lock upload metadata when both lockfiles pin this version”). Pre-fix `check_minimum_release_age` only called PyPI when `upload_time` was missing, so a forged old `upload-time` in `uv.lock` could pass Gate while PyPI showed a release under 72 hours.
+
+### Fix and verification
+
+- **Fix:** Prefer PyPI release timestamps whenever available (`get_pypi_release_timestamp` overrides lockfile `upload-time`).
+- **Regression:** `TestUnder72hRejection::test_matching_pins_independently_verify_uv_upload_time_via_pypi` — forged uv upload-time with a young PyPI release fails closed.
+- **Deliberate-break pair** (`pytest -m "acceptance_2673 and not slow"`):
+  - `test_issue_2673_finding_reproduces_on_pre_fix_checker`
+  - `test_issue_2673_regression_fails_on_pre_fix_script`
+  - `test_issue_2673_regression_passes_on_fixed_branch`
+- **Dual-lockfile change detection:** `TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata`
+
+### Commands run (this branch)
+
+```bash
+pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
+pytest tests/test_lock_minimum_release_age.py::TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata -q
+```
