@@ -25,4 +25,10 @@ When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_
 ```bash
 pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
 pytest tests/test_lock_minimum_release_age.py::TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata -q
+pytest tests/test_lock_minimum_release_age.py::TestCheckMinimumReleaseAge::test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump -q
+pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
+black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests/test_lock_minimum_release_age.py scripts/check_lock_minimum_release_age.py
 ```
+
+`origin/main` at reconcile time still lacks the PyPI-preference marker (fix lands via this PR).
+Deliberate-break acceptance: `TestAcceptanceCriterion2673` (`acceptance_2673`).

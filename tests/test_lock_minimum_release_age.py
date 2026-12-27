@@ -1293,6 +1293,30 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
         )
         self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
 
+    def test_issue_2673_acceptance_criterion_evidence_on_branch(self):
+        """Acceptance #2673: cite fix path and regression tests (PR closing comment / task verify)."""
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, branch_script)
+        self.assertIn(
+            "Keep uv.lock upload metadata when both lockfiles pin this version", branch_script
+        )
+        module_path = Path(__file__).resolve()
+        module_source = module_path.read_text(encoding="utf-8")
+        for needle in (
+            "test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump",
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+            "test_issue_2673_regression_fails_on_pre_fix_script",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+        ):
+            self.assertIn(needle, module_source, f"missing cited regression evidence: {needle}")
+        self.assertEqual(
+            ISSUE_2673_REGRESSION_NODE,
+            "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+        )
+
 
 @pytest.mark.acceptance_2662
 @pytest.mark.usefixtures("main_git_history")

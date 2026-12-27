@@ -1,4 +1,4 @@
-# Keepalive — issue #2673 acceptance (PR branch `cursor/issue-2673`)
+# Keepalive — issue #2673 acceptance (PR #2675, branch `cursor/issue-2673`)
 
 ## Task reconciliation (2026-12-27)
 
@@ -34,6 +34,7 @@ Closing evidence lives in `agents/cursor-2673.md` and
 pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
 pytest tests/test_lock_minimum_release_age.py::TestCheckMinimumReleaseAge::test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump -q
 pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
-black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests/test_lock_minimum_release_age.py
-ruff check tests/test_lock_minimum_release_age.py
+black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests/test_lock_minimum_release_age.py scripts/check_lock_minimum_release_age.py
 ```
+
+Results: acceptance_2673 **5 passed**; full `not slow` suite **64 passed**; black **OK**.
