@@ -21,12 +21,14 @@ When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_
   - `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` (post-merge: passes on `origin/main` checker)
   - `test_issue_2673_acceptance_criterion_evidence_on_branch` (cites fix path + regression names for closing comment)
   - `test_issue_2673_acceptance_via_closing_comment_before_merge` (pre-merge acceptance via disposition + deliberate-break)
+  - `test_issue_2673_acceptance_criterion_met` (single gate: merge path or closing-comment + deliberate-break)
 - **Merge-base compare:** `TestGitFailures::test_main_uses_merge_base_ignores_base_tip_lock_churn` (Gate base tip vs PR-only changes)
 - **Dual-lockfile change detection:** `TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata`
 
 ### Commands run (this branch)
 
 ```bash
+pytest tests/test_lock_minimum_release_age.py::TestAcceptanceCriterion2673::test_issue_2673_acceptance_criterion_met -q
 pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
 pytest tests/test_lock_minimum_release_age.py::TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata -q
 pytest tests/test_lock_minimum_release_age.py::TestCheckMinimumReleaseAge::test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump -q

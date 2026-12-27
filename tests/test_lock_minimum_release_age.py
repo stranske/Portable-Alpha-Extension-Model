@@ -1429,6 +1429,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "test_issue_2673_regression_fails_on_origin_main_checker",
             "test_issue_2673_regression_passes_on_origin_main_checker_when_fixed",
             "test_issue_2673_regression_passes_on_fixed_branch",
+            "test_issue_2673_acceptance_criterion_met",
             "test_main_uses_merge_base_ignores_base_tip_lock_churn",
         ):
             self.assertIn(needle, module_source, f"missing cited regression evidence: {needle}")
@@ -1480,6 +1481,89 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "test_issue_2673_regression_passes_on_fixed_branch",
         ):
             self.assertIn(needle, module_source)
+
+    def test_issue_2673_acceptance_criterion_met(self):
+        """Single gate for issue #2673 acceptance (merge path or closing-comment alternate)."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        fix_on_main = _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout
+
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, branch_script)
+
+        fixed = subprocess.run(
+            [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        self.assertEqual(fixed.returncode, pytest.ExitCode.OK, fixed.stdout + fixed.stderr)
+
+        if fix_on_main:
+            self.assertNotIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, origin_script.stdout)
+            with tempfile.TemporaryDirectory(prefix="lock-age-2673-accept-merge-") as directory:
+                root = Path(directory)
+                for path in (
+                    "tests/test_lock_minimum_release_age.py",
+                    "scripts/check_lock_minimum_release_age.py",
+                ):
+                    dest = root / path
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(REPO_ROOT / path, dest)
+                (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                    origin_script.stdout, encoding="utf-8"
+                )
+                on_main = subprocess.run(
+                    [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    env=_nested_pytest_env(root),
+                )
+            self.assertEqual(
+                on_main.returncode, pytest.ExitCode.OK, on_main.stdout + on_main.stderr
+            )
+            return
+
+        self.assertIn(
+            _ISSUE_2673_UV_LOCK_TRUST_MARKER,
+            origin_script.stdout,
+            "pre-merge path requires finding on origin/main",
+        )
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-accept-pre-merge-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            pre_fix = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
+            self.assertEqual(pre_fix.returncode, 0, pre_fix.stderr)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                pre_fix.stdout, encoding="utf-8"
+            )
+            broken = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(
+            broken.returncode, pytest.ExitCode.TESTS_FAILED, broken.stdout + broken.stderr
+        )
 
 
 @pytest.mark.acceptance_2662
