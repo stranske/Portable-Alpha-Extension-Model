@@ -140,6 +140,56 @@ def _earlier_run_label(manifest: dict, manifest_path: Path) -> str:
     return f"{run_date} — {file_name}"
 
 
+def _earlier_run_label_with_seconds(instant: datetime, base_label: str) -> str:
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    run_date = instant.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    separator = " — "
+    file_name = base_label.split(separator, 1)[1] if separator in base_label else base_label
+    return f"{run_date}{separator}{file_name}"
+
+
+def _earlier_run_options_with_unique_labels(
+    options: list[_EarlierRunOption],
+) -> list[_EarlierRunOption]:
+    """Return options whose labels are unique for the Compare with selectbox."""
+    label_counts: dict[str, int] = {}
+    for option in options:
+        label_counts[option.label] = label_counts.get(option.label, 0) + 1
+
+    with_seconds: list[_EarlierRunOption] = []
+    for option in options:
+        if label_counts.get(option.label, 0) > 1:
+            with_seconds.append(
+                _EarlierRunOption(
+                    manifest_path=option.manifest_path,
+                    label=_earlier_run_label_with_seconds(option.sort_instant, option.label),
+                    sort_instant=option.sort_instant,
+                )
+            )
+        else:
+            with_seconds.append(option)
+
+    label_counts = {}
+    for option in with_seconds:
+        label_counts[option.label] = label_counts.get(option.label, 0) + 1
+
+    unique_labels: list[_EarlierRunOption] = []
+    for option in with_seconds:
+        if label_counts.get(option.label, 0) > 1:
+            folder_name = option.manifest_path.parent.name
+            unique_labels.append(
+                _EarlierRunOption(
+                    manifest_path=option.manifest_path,
+                    label=f"{option.label} ({folder_name})",
+                    sort_instant=option.sort_instant,
+                )
+            )
+        else:
+            unique_labels.append(option)
+    return unique_labels
+
+
 def _broad_search_roots() -> set[Path]:
     """Return broad system/user roots that must never be scanned for manifests."""
     roots: set[Path] = set()
@@ -343,8 +393,9 @@ def _render_compare_with_selector(
     else:
         earlier_options = _discover_earlier_run_options(current_manifest_path, manifest_data)
         st.session_state[cache_session_key] = (cache_key, earlier_options)
-    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in earlier_options]
-    label_to_path = {option.label: option.manifest_path for option in earlier_options}
+    display_options = _earlier_run_options_with_unique_labels(earlier_options)
+    labels = [_COMPARE_WITH_NONE_LABEL] + [option.label for option in display_options]
+    label_to_path = {option.label: option.manifest_path for option in display_options}
 
     default_index = 0
     prev_ref = manifest_data.get("previous_run")
