@@ -1,29 +1,28 @@
-# Autofix attempt 2 — PR #2675 (gate run 52034809045)
+# Keepalive — issue #2673 acceptance (PR branch `cursor/issue-2673`)
 
-## Root cause (reproduced locally)
+## Disposition
 
-Python CI **Finalize check results** failed because `tests/test_mypy_covariance_returns.py::test_covariance_unit_helpers_pass_mypy_25_no_any_return` runs `mypy pa_core` and reported:
+The advisory finding **reproduces** on current `origin/main`: with both lockfiles present,
+`check_minimum_release_age` used uv.lock `upload-time` before consulting PyPI. This branch
+**fixes** it by preferring PyPI when available (`scripts/check_lock_minimum_release_age.py`).
 
-```
-pa_core/llm/config_patch_chain.py:287: error: Returning Any from function declared to return "str"  [no-any-return]
-```
+Closing evidence lives in `agents/cursor-2673.md` and
+`tests/test_lock_minimum_release_age.py` (`acceptance_2673`).
 
-`response.text` on LangChain `BaseMessage` is typed as `Any`; wrapping with `str()` satisfies mypy 2.5+ `no-any-return`.
+## Deliberate-break (record for PR comment)
 
-## Fix
+| Stage | Command | Expected |
+|-------|---------|----------|
+| Pre-fix / `origin/main` checker | `pytest` `ISSUE_2673_REGRESSION_NODE` with copied `origin/main` script | **FAIL** |
+| Fixed branch | same node on repo root | **PASS** |
 
-- `pa_core/llm/config_patch_chain.py`: `return str(response.text).strip()`
-
-## Verification
+## Verification commands (this run)
 
 ```bash
-uv run --python 3.14 python -m pytest tests/test_mypy_covariance_returns.py::test_covariance_unit_helpers_pass_mypy_25_no_any_return -q
-uv run --python 3.14 python -m mypy pa_core --config-file pyproject.toml
-uv run --python 3.14 python -m pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
+pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
+pytest tests/test_lock_minimum_release_age.py -m "not slow" -q
+black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests/test_lock_minimum_release_age.py
+ruff check tests/test_lock_minimum_release_age.py
 ```
 
-## Notes
-
-- GitHub Actions logs were not available in this runner (`GH_TOKEN` empty for `gh run view`).
-- Prior autofix (9fc94ea6) addressed shallow-checkout git fetches for lock-age acceptance tests; those tests pass in this workspace.
-- `tests/test_entrypoints.py::test_console_scripts_work_after_ensurepip_aborts` fails locally when the uv venv lacks `pip` (environment-specific; not changed here).
+All of the above passed in this workspace.

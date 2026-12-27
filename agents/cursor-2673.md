@@ -14,6 +14,8 @@ When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_
 - **Regression:** `TestUnder72hRejection::test_matching_pins_independently_verify_uv_upload_time_via_pypi` — forged uv upload-time with a young PyPI release fails closed.
 - **Deliberate-break pair** (`pytest -m "acceptance_2673 and not slow"`):
   - `test_issue_2673_finding_reproduces_on_pre_fix_checker`
+  - `test_issue_2673_verify_origin_main_dual_lockfile_timestamp_policy` (documents `origin/main` vs branch)
+  - `test_issue_2673_regression_fails_on_origin_main_checker` (behavioral break on current main)
   - `test_issue_2673_regression_fails_on_pre_fix_script`
   - `test_issue_2673_regression_passes_on_fixed_branch`
 - **Dual-lockfile change detection:** `TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata`

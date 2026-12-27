@@ -70,6 +70,9 @@ ISSUE_2673_REGRESSION_NODE = (
     "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
     "test_matching_pins_independently_verify_uv_upload_time_via_pypi"
 )
+# Cited markers in ``check_minimum_release_age`` (issue #2673 independent verification).
+_ISSUE_2673_UV_LOCK_TRUST_MARKER = "If we have upload_time from uv.lock, use it"
+_ISSUE_2673_PYPI_PREFERENCE_MARKER = "Prefer PyPI so lockfile upload-time metadata cannot bypass"
 
 # Acceptance #2662: these nodes fail on merge-base main (no Gate job / checker) and pass on this branch.
 REGRESSION_PYTEST_NODES = [
@@ -1139,10 +1142,79 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
         """Pre-fix checker (before ``2fc029a3``) trusted uv.lock upload-time without PyPI first."""
         script = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
         self.assertEqual(script.returncode, 0, script.stderr)
-        self.assertIn("If we have upload_time from uv.lock, use it", script.stdout)
-        self.assertNotIn(
-            "Prefer PyPI so lockfile upload-time metadata cannot bypass", script.stdout
+        self.assertIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, script.stdout)
+        self.assertNotIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, script.stdout)
+
+    def test_issue_2673_verify_origin_main_dual_lockfile_timestamp_policy(self):
+        """Task verify: document whether ``origin/main`` independently verifies both lockfiles.
+
+        ``get_changed_packages`` dedupes matching pins to the uv.lock entry (see
+        ``scripts/check_lock_minimum_release_age.py``). Independent verification requires
+        ``check_minimum_release_age`` to prefer PyPI over uv.lock upload-time metadata.
+        """
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        branch_script = (REPO_ROOT / "scripts/check_lock_minimum_release_age.py").read_text(
+            encoding="utf-8"
         )
+
+        origin_prefers_pypi = _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout
+        branch_prefers_pypi = _ISSUE_2673_PYPI_PREFERENCE_MARKER in branch_script
+
+        if origin_prefers_pypi:
+            self.assertTrue(
+                branch_prefers_pypi,
+                "origin/main enforces PyPI-first verification; branch should match",
+            )
+            self.assertNotIn(_ISSUE_2673_UV_LOCK_TRUST_MARKER, origin_script.stdout)
+        else:
+            self.assertIn(
+                _ISSUE_2673_UV_LOCK_TRUST_MARKER,
+                origin_script.stdout,
+                "finding reproduces on origin/main: uv.lock upload-time can satisfy Gate alone",
+            )
+            self.assertTrue(
+                branch_prefers_pypi,
+                "fix path: prefer PyPI in check_minimum_release_age on this branch",
+            )
+            self.assertIn(
+                "Keep uv.lock upload metadata when both lockfiles pin this version",
+                branch_script,
+            )
+
+    def test_issue_2673_regression_fails_on_origin_main_checker(self):
+        """Deliberate break: both-lockfiles regression fails against ``origin/main`` checker."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        if _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout:
+            self.skipTest("origin/main already prefers PyPI; use fixed-branch regression only")
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-origin-main-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                origin_script.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(
+            result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+        )
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, result.stdout)
 
     def test_issue_2673_regression_fails_on_pre_fix_script(self):
         """Deliberate break: both-lockfiles regression fails before the PyPI-preference fix."""
