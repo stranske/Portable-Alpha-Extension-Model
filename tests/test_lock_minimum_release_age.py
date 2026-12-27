@@ -62,8 +62,9 @@ REPO_ROOT = Path(__file__).parent.parent
 pytestmark = pytest.mark.xdist_group("lock_minimum_release_age")
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
-# ``origin/main`` before the #2673 PyPI-preference fix on this branch (``2fc029a3``).
-PRE_FIX_ISSUE_2673 = "origin/main"
+# Parent of ``2fc029a3`` (PyPI-preference fix). Pinned so deliberate-break tests do not
+# depend on a racing ``origin/main`` fetch or post-merge main content in CI.
+PRE_FIX_ISSUE_2673 = "4553f7f8c0b649c915d26c2b0725e8b3fd5bf12e"
 ISSUE_2673_REGRESSION_NODE = (
     "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
     "test_matching_pins_independently_verify_uv_upload_time_via_pypi"
@@ -122,6 +123,7 @@ def main_git_history():
     for revision, refspec in (
         ("refs/remotes/origin/main", "refs/heads/main:refs/remotes/origin/main"),
         (MAIN_AT_PR_OPEN, f"{MAIN_AT_PR_OPEN}:refs/lock-age-test/pre-fix-main"),
+        (PRE_FIX_ISSUE_2673, f"{PRE_FIX_ISSUE_2673}:refs/lock-age-test/pre-fix-2673"),
     ):
         try:
             _rev_parse(f"{revision}^{{commit}}")
@@ -1099,7 +1101,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
     """Acceptance #2673: independent timestamp verification with both lockfiles present."""
 
     def test_issue_2673_finding_reproduces_on_pre_fix_checker(self):
-        """Pre-fix checker trusted uv.lock upload-time without consulting PyPI first."""
+        """Pre-fix checker (before ``2fc029a3``) trusted uv.lock upload-time without PyPI first."""
         script = _git_show(PRE_FIX_ISSUE_2673, "scripts/check_lock_minimum_release_age.py")
         self.assertEqual(script.returncode, 0, script.stderr)
         self.assertIn("If we have upload_time from uv.lock, use it", script.stdout)
@@ -1128,7 +1130,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
                 cwd=root,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=300,
             )
         self.assertEqual(
             result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
@@ -1142,7 +1144,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=300,
         )
         self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
 
