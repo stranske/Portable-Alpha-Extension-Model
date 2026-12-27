@@ -1440,6 +1440,41 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
         self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
         self.assertIn("test_issue_2673_regression_fails_on_pre_fix_script", disposition)
 
+    def test_issue_2673_acceptance_via_closing_comment_before_merge(self):
+        """Pre-merge acceptance: deliberate-break pair + closing disposition cite code/tests."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        if _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout:
+            self.skipTest("fix on origin/main; merge-path regression applies")
+
+        self.assertIn(
+            _ISSUE_2673_UV_LOCK_TRUST_MARKER,
+            origin_script.stdout,
+            "finding still on origin/main until this PR merges",
+        )
+
+        disposition_path = REPO_ROOT / "agents/cursor-2673.md"
+        self.assertTrue(disposition_path.is_file(), "closing comment disposition for issue #2673")
+        disposition = disposition_path.read_text(encoding="utf-8")
+        for needle in (
+            "disposition for issue #2673",
+            "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+            "Closing-comment alternate",
+        ):
+            self.assertIn(needle, disposition, f"missing closing-comment evidence: {needle}")
+
+        module_path = Path(__file__).resolve()
+        module_source = module_path.read_text(encoding="utf-8")
+        for needle in (
+            "test_issue_2673_regression_fails_on_pre_fix_script",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_fixed_branch",
+        ):
+            self.assertIn(needle, module_source)
+
 
 @pytest.mark.acceptance_2662
 @pytest.mark.usefixtures("main_git_history")

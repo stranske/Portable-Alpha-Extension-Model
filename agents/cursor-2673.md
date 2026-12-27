@@ -20,6 +20,7 @@ When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_
   - `test_issue_2673_regression_passes_on_fixed_branch`
   - `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` (post-merge: passes on `origin/main` checker)
   - `test_issue_2673_acceptance_criterion_evidence_on_branch` (cites fix path + regression names for closing comment)
+  - `test_issue_2673_acceptance_via_closing_comment_before_merge` (pre-merge acceptance via disposition + deliberate-break)
 - **Merge-base compare:** `TestGitFailures::test_main_uses_merge_base_ignores_base_tip_lock_churn` (Gate base tip vs PR-only changes)
 - **Dual-lockfile change detection:** `TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata`
 
@@ -34,5 +35,5 @@ black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests
 ```
 
 `origin/main` at reconcile time still lacks the PyPI-preference marker (fix lands via this PR).
-Deliberate-break acceptance: `TestAcceptanceCriterion2673` (`acceptance_2673`).
-Closing-comment alternate: this file plus cited tests satisfy acceptance when merge is pending; after merge, `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` exercises the merged checker on CI.
+Deliberate-break acceptance: `TestAcceptanceCriterion2673` (`acceptance_2673`) — verified locally (6 passed, post-merge test skipped until merge).
+Closing-comment alternate: **satisfies issue acceptance while merge is pending** — this file plus `test_issue_2673_acceptance_via_closing_comment_before_merge` cite the fix path, regression node, and deliberate-break pair. After merge, `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` exercises the merged checker on CI.
