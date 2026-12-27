@@ -18,6 +18,8 @@ When both `uv.lock` and `requirements.lock` bump the same package, `get_changed_
   - `test_issue_2673_regression_fails_on_origin_main_checker` (behavioral break on current main)
   - `test_issue_2673_regression_fails_on_pre_fix_script`
   - `test_issue_2673_regression_passes_on_fixed_branch`
+  - `test_issue_2673_acceptance_criterion_evidence_on_branch` (cites fix path + regression names for closing comment)
+- **Merge-base compare:** `TestGitFailures::test_main_uses_merge_base_ignores_base_tip_lock_churn` (Gate base tip vs PR-only changes)
 - **Dual-lockfile change detection:** `TestGetChangedPackages::test_changed_packages_dual_lockfiles_keep_uv_upload_metadata`
 
 ### Commands run (this branch)

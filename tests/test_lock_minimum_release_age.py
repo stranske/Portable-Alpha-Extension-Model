@@ -1381,9 +1381,12 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump",
             "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
             "test_issue_2673_regression_fails_on_pre_fix_script",
+            "test_issue_2673_regression_fails_on_origin_main_checker",
             "test_issue_2673_regression_passes_on_fixed_branch",
+            "test_main_uses_merge_base_ignores_base_tip_lock_churn",
         ):
             self.assertIn(needle, module_source, f"missing cited regression evidence: {needle}")
+        self.assertIn("resolve_merge_base", branch_script)
         self.assertEqual(
             ISSUE_2673_REGRESSION_NODE,
             "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
