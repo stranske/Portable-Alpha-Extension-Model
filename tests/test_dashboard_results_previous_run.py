@@ -1193,6 +1193,40 @@ def test_earlier_run_labels_already_unique_stay_unchanged(tmp_path: Path) -> Non
     assert mixed_display[solo_resolved].label == earlier_label(solo_manifest, solo_resolved)
 
 
+def test_render_compare_with_selector_shows_unique_labels_for_same_minute_runs(
+    tmp_path: Path,
+) -> None:
+    """The selectbox must list disambiguated labels, not minute-collapsed duplicates."""
+    module = _load_results_module()
+    render_selector = module["_render_compare_with_selector"]
+    fixture = _same_minute_prior_fixture(
+        tmp_path,
+        prior_specs=(
+            ("prior_early", "2026-01-01T12:00:05+00:00"),
+            ("prior_late", "2026-01-01T12:00:40+00:00"),
+        ),
+        current_timestamp="2026-01-01T12:01:00+00:00",
+    )
+    current_output = fixture["current_output"]
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+
+    fake_st = _ResultsStreamlit()
+    render_selector.__globals__["st"] = fake_st
+    render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+
+    compare_boxes = [entry for entry in fake_st.selectboxes if entry[0] == "Compare with"]
+    assert len(compare_boxes) == 1
+    labels = compare_boxes[0][1]
+    assert labels[0] == "None"
+    assert len(labels) == 3
+    assert len(set(labels)) == len(labels)
+
+
 def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None:
     module = _load_results_module()
     uniquify = module["_earlier_run_options_with_unique_labels"]
