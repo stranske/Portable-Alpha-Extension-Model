@@ -135,7 +135,7 @@ def test_parameter_dictionary_byte_identical_across_313_and_314(tmp_path: Path) 
 
     interpreters = {
         minor: exe
-        for minor in ("3.13", "3.14")
+        for minor in ("3.13", "3.14", "3.15")
         if (exe := _discover_interpreter(minor)) is not None
     }
     assert interpreters, "Expected at least the active Python interpreter to be discoverable"
