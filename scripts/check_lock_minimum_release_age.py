@@ -147,6 +147,23 @@ def get_file_content(commit: str, file_path: str) -> str:
     return result.stdout
 
 
+def resolve_merge_base(base_commit: str, head_commit: str) -> str:
+    """Return the merge base of base and head, so only the PR's own changes are checked.
+
+    Gate passes the base branch tip, which may have advanced past the PR's branch
+    point. Comparing against the tip would attribute lockfile changes made on the
+    base branch to the PR. Raises GitError when no merge base can be resolved.
+    """
+    result = _run_git(["merge-base", base_commit, head_commit])
+    merge_base = result.stdout.strip()
+    if result.returncode != 0 or not merge_base:
+        raise GitError(
+            f"could not resolve merge base of {base_commit!r} and {head_commit!r}: "
+            f"{result.stderr.strip() or 'no common ancestor'}"
+        )
+    return merge_base
+
+
 def get_changed_packages(
     base_commit: str, head_commit: str, lock_files: List[str]
 ) -> Dict[str, Dict[str, Any]]:
@@ -347,12 +364,20 @@ def main():
             print("No lock files found to check")
         sys.exit(0)
 
+    # Compare from the merge base so base-branch lockfile changes the PR has not
+    # merged in are not attributed to the PR (three-dot semantics).
+    try:
+        base_commit = resolve_merge_base(args.base_commit, args.head_commit)
+    except GitError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        sys.exit(1)
+
     # Check if lock files are actually changed
     lock_files_changed = False
     for lock_file in lock_files_to_check:
         try:
             result = _run_git(
-                ["diff", "--name-only", args.base_commit, args.head_commit, "--", lock_file]
+                ["diff", "--name-only", base_commit, args.head_commit, "--", lock_file]
             )
         except GitError as exc:
             print(f"::error::{exc}", file=sys.stderr)
@@ -375,7 +400,7 @@ def main():
     # Perform the check
     try:
         all_pass, violations = check_minimum_release_age(
-            args.base_commit, args.head_commit, lock_files_to_check
+            base_commit, args.head_commit, lock_files_to_check
         )
     except GitError as exc:
         print(f"::error::{exc}", file=sys.stderr)
