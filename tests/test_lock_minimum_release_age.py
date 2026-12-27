@@ -1307,12 +1307,14 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             )
 
     def test_issue_2673_regression_fails_on_origin_main_checker(self):
-        """Deliberate break: both-lockfiles regression fails against ``origin/main`` checker."""
+        """Replay the failure on unfixed main, using its pinned pre-fix revision after merge."""
+        script_path = "scripts/check_lock_minimum_release_age.py"
         origin_rev = _rev_parse("origin/main")
-        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        origin_script = _git_show(origin_rev, script_path)
         self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
         if _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout:
-            self.skipTest("origin/main already prefers PyPI; use fixed-branch regression only")
+            origin_script = _git_show(PRE_FIX_ISSUE_2673, script_path)
+            self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
 
         with tempfile.TemporaryDirectory(prefix="lock-age-2673-origin-main-") as directory:
             root = Path(directory)
@@ -1445,19 +1447,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
         self.assertIn("test_issue_2673_regression_fails_on_pre_fix_script", disposition)
 
     def test_issue_2673_acceptance_via_closing_comment_before_merge(self):
-        """Pre-merge acceptance: deliberate-break pair + closing disposition cite code/tests."""
-        origin_rev = _rev_parse("origin/main")
-        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
-        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
-        if _ISSUE_2673_PYPI_PREFERENCE_MARKER in origin_script.stdout:
-            self.skipTest("fix on origin/main; merge-path regression applies")
-
-        self.assertIn(
-            _ISSUE_2673_UV_LOCK_TRUST_MARKER,
-            origin_script.stdout,
-            "finding still on origin/main until this PR merges",
-        )
-
+        """Verify the closing disposition cites the pre-merge reproduction and fix."""
         self.assertTrue(
             ISSUE_2673_CLOSING_DISPOSITION.is_file(),
             "closing comment disposition for issue #2673",
