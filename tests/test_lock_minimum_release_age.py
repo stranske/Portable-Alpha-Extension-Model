@@ -511,6 +511,43 @@ class TestCheckMinimumReleaseAge(unittest.TestCase):
         assert "new-package==1.0.0" in violations[0]
         assert "less than 3 days" in violations[0]
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp")
+    @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
+    @patch("scripts.check_lock_minimum_release_age.datetime")
+    def test_pypi_overrides_uv_lock_upload_time_for_dual_lockfile_bump(
+        self, mock_datetime, mock_get_changed, mock_pypi_time
+    ):
+        """Issue #2673: lockfile upload-time must not skip the PyPI lookup."""
+        import datetime as dt
+
+        now = dt.datetime(2026, 12, 25, 12, 0, 0, tzinfo=dt.timezone.utc)
+        forged_old = dt.datetime(2026, 11, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
+        pypi_young = now - dt.timedelta(hours=24)
+
+        mock_get_changed.return_value = {
+            "fresh-package==1.0.0": {
+                "name": "fresh-package",
+                "version": "1.0.0",
+                "upload_time": forged_old,
+                "source": "uv.lock",
+                "change": "version_bump",
+                "old_version": "0.9.0",
+            }
+        }
+        mock_pypi_time.return_value = pypi_young
+        mock_datetime.now.return_value = now
+        mock_datetime.datetime = dt.datetime
+        mock_datetime.timezone = dt.timezone
+
+        all_pass, violations = check_minimum_release_age(
+            "base", "head", ["uv.lock", "requirements.lock"]
+        )
+
+        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
+        assert not all_pass
+        assert len(violations) == 1
+        assert "fresh-package==1.0.0 from uv.lock" in violations[0]
+
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
     def test_editable_root_version_bump_without_upload_time_passes(self, mock_get_content):
         """Changed local editable root packages must not fail-closed on missing upload-time."""
