@@ -1477,3 +1477,92 @@ class TestScriptCLI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        [*GIT_IDENTITY, *args], cwd=repo, check=True, timeout=10, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class TestPRBehindBaseBranch:
+    """Issue #2674: a PR one lockfile merge behind main must not inherit main's lockfile changes.
+
+    Gate passes ``github.event.pull_request.base.sha`` (the base branch tip). With
+    ``strict=false`` branch protection, an unrelated PR can stay behind a lockfile merge
+    on main. The checker must compare the PR head with the merge base, not the tip.
+    """
+
+    @staticmethod
+    def _branch_behind_lockfile_merge(repo: Path) -> tuple[str, str]:
+        _commit_files(
+            repo,
+            {
+                "uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z"),
+                "requirements.lock": "pip-package==1.0.0\n",
+            },
+            "root",
+        )
+        root = _git(repo, "rev-parse", "HEAD")
+        # main advances with a lockfile merge.
+        _commit_files(
+            repo,
+            {
+                "uv.lock": _uv_lock("2.0.0", "2026-11-02T12:00:00Z"),
+                "requirements.lock": "pip-package==2.0.0\n",
+            },
+            "main: bump lockfiles",
+        )
+        main_tip = _git(repo, "rev-parse", "HEAD")
+        # Unrelated PR branched before that merge.
+        _git(repo, "checkout", "--quiet", "-b", "feature", root)
+        _commit_files(repo, {"README.md": "docs only\n"}, "feature: unrelated change")
+        return main_tip, _git(repo, "rev-parse", "HEAD")
+
+    def test_unrelated_pr_behind_lockfile_merge_passes_without_lookups(
+        self, repo, monkeypatch, capsys
+    ):
+        import urllib.error
+
+        base_sha, head_sha = self._branch_behind_lockfile_merge(repo)
+        # Two-dot diff still reports both lockfiles; the merge-base diff reports none.
+        assert set(_git(repo, "diff", "--name-only", base_sha, head_sha).splitlines()) == {
+            "README.md",
+            "requirements.lock",
+            "uv.lock",
+        }
+
+        with patch(
+            "urllib.request.urlopen", side_effect=urllib.error.URLError("network down")
+        ) as urlopen:
+            code = _run_main(
+                monkeypatch, "--base-commit", base_sha, "--head-commit", head_sha, "--verbose"
+            )
+
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        assert "Lock files not changed" in captured.out
+        urlopen.assert_not_called()
+
+    def test_pr_own_fresh_bump_is_still_rejected_when_behind_main(self, repo, monkeypatch, capsys):
+        base_sha, _ = self._branch_behind_lockfile_merge(repo)
+        _commit_files(repo, {"uv.lock": _uv_lock("3.0.0", "2026-12-24T12:00:00Z")}, "pr bump")
+        head_sha = _git(repo, "rev-parse", "HEAD")
+
+        code = _run_main(monkeypatch, "--base-commit", base_sha, "--head-commit", head_sha)
+
+        err = capsys.readouterr().err
+        assert code == 1
+        assert "pkg==3.0.0 from uv.lock" in err
+        assert "pip-package" not in err
+
+    def test_missing_merge_base_fails_closed(self, repo, monkeypatch, capsys):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "one")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "checkout", "--quiet", "--orphan", "unrelated")
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-11-01T12:00:00Z")}, "orphan")
+
+        code = _run_main(monkeypatch, "--base-commit", base_sha, "--head-commit", "HEAD")
+
+        assert code == 1
+        assert "merge base" in capsys.readouterr().err
