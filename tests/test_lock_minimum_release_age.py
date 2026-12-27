@@ -970,6 +970,79 @@ class TestGitFailures:
             with pytest.raises(GitError):
                 get_file_content("HEAD", "uv.lock")
 
+    def test_resolve_merge_base_returns_common_ancestor(self, repo):
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "v1")
+        branch_point = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "v2 on main")
+        main_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        subprocess.run(
+            [*GIT_IDENTITY, "reset", "--hard", branch_point], cwd=repo, check=True, timeout=10
+        )
+        _commit_files(repo, {"README.md": "pr-only"}, "pr change")
+        pr_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+
+        from scripts.check_lock_minimum_release_age import resolve_merge_base
+
+        assert resolve_merge_base(main_tip, pr_tip) == branch_point
+
+    def test_main_uses_merge_base_ignores_base_tip_lock_churn(self, repo, monkeypatch):
+        """Gate base is branch tip; compare from merge-base so foreign lock bumps are ignored."""
+        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "v1")
+        branch_point = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "v2 on main")
+        main_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+        subprocess.run(
+            [*GIT_IDENTITY, "reset", "--hard", branch_point], cwd=repo, check=True, timeout=10
+        )
+        _commit_files(repo, {"README.md": "pr-only"}, "pr change")
+        pr_tip = subprocess.run(
+            [*GIT_IDENTITY, "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout.strip()
+
+        code = _run_main(monkeypatch, "--base-commit", main_tip, "--head-commit", pr_tip)
+
+        assert code == 0
+
     def test_main_exits_nonzero_for_invalid_commits(self, repo, monkeypatch, capsys):
         _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-12-01T12:00:00Z")}, "one")
 
