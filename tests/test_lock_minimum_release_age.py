@@ -63,9 +63,8 @@ REPO_ROOT = Path(__file__).parent.parent
 pytestmark = pytest.mark.xdist_group("lock_minimum_release_age")
 # ``main`` at PR branch point (52974639): Renovate-only enforcement, no Gate lock-age job.
 MAIN_AT_PR_OPEN = "529746399730e4c52bbdc1c1cb7b57c843c7ab79"
-# Parent of ``2fc029a3`` (PyPI-preference fix). Pinned so deliberate-break tests do not
-# depend on a racing ``origin/main`` fetch or post-merge main content in CI.
-PRE_FIX_ISSUE_2673 = "4553f7f8c0b649c915d26c2b0725e8b3fd5bf12e"
+# ``main`` at 63745d0b (merge-base compare, #2674/#2676) before PyPI-preference fix on this branch.
+PRE_FIX_ISSUE_2673 = "63745d0b86993d7dc9e0a3c7473139302c1a897e"
 ISSUE_2673_REGRESSION_NODE = (
     "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
     "test_matching_pins_independently_verify_uv_upload_time_via_pypi"
@@ -451,9 +450,10 @@ sdist = { url = "https://example.com/test-2.0.0.tar.gz", hash = "sha256:def", si
 class TestCheckMinimumReleaseAge(unittest.TestCase):
     """Tests for minimum release age checking."""
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_all_packages_meet_age(self, mock_datetime, mock_get_changed):
+    def test_all_packages_meet_age(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test when all packages meet the minimum age."""
         import datetime as dt
 
@@ -480,9 +480,10 @@ class TestCheckMinimumReleaseAge(unittest.TestCase):
         assert all_pass
         assert len(violations) == 0
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_package_under_3_days(self, mock_datetime, mock_get_changed):
+    def test_package_under_3_days(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test when a package is under 3 days old."""
         import datetime as dt
 
@@ -635,9 +636,10 @@ class TestPR00GateWorkflowYaml(unittest.TestCase):
 class TestUnder72hRejection(unittest.TestCase):
     """Tests for rejection of under-72h lockfile bumps."""
 
+    @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_changed_packages")
     @patch("scripts.check_lock_minimum_release_age.datetime")
-    def test_uv_lock_under_72h_rejected(self, mock_datetime, mock_get_changed):
+    def test_uv_lock_under_72h_rejected(self, mock_datetime, mock_get_changed, _mock_pypi):
         """Test that uv.lock bumps under 72h are rejected."""
         import datetime as dt
 
@@ -1076,7 +1078,11 @@ class TestNewLockfiles:
         _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-24T12:00:00Z")}, "add lock")
 
         changed = get_changed_packages("HEAD^", "HEAD", ["uv.lock"])
-        code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+        with patch(
+            "scripts.check_lock_minimum_release_age.get_pypi_release_timestamp",
+            return_value=None,
+        ):
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
         assert changed["pkg==2.0.0"]["change"] == "added"
         assert code == 1
@@ -1109,9 +1115,13 @@ class TestMainCLIPaths:
         _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", "2026-11-01T12:00:00Z")}, "one")
         _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", "2026-12-20T12:00:00Z")}, "two")
 
-        code = _run_main(
-            monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose"
-        )
+        with patch(
+            "scripts.check_lock_minimum_release_age.get_pypi_release_timestamp",
+            return_value=None,
+        ):
+            code = _run_main(
+                monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose"
+            )
 
         assert code == 0
         assert "meet minimum release age" in capsys.readouterr().out

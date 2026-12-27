@@ -284,7 +284,7 @@ def invoke_config_patch_llm(prompt: str, *, provider_config: LLMProviderConfig) 
     llm = create_llm(provider_config)
     chain = ChatPromptTemplate.from_messages(list(CONFIG_PATCH_LLM_MESSAGE_SPEC)) | llm
     response: BaseMessage = chain.invoke({"prompt": prompt})
-    return str(response.text).strip()
+    return response.text.strip()
 
 
 def build_config_patch_invoke_llm(
