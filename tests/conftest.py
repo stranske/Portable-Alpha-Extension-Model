@@ -37,6 +37,27 @@ def venv_python(venv_dir: Path) -> Path:
     return bin_dir / exe
 
 
+def _launcher_has_pip() -> bool:
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "--version"],
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def _seed_nested_venv_pip(python: Path) -> list[str]:
+    subprocess.run(
+        [str(python), "-m", "ensurepip", "--upgrade"],
+        check=True,
+        capture_output=True,
+    )
+    return [str(python), "-m", "pip"]
+
+
 def create_venv_with_pip(venv_dir: Path) -> tuple[Path, list[str]]:
     """Create a fresh virtualenv and return its interpreter plus a pip argv prefix.
 
@@ -55,7 +76,9 @@ def create_venv_with_pip(venv_dir: Path) -> tuple[Path, list[str]]:
             check=True,
         )
         python = venv_python(venv_dir)
-        return python, [sys.executable, "-m", "pip", "--python", str(python)]
+        if _launcher_has_pip():
+            return python, [sys.executable, "-m", "pip", "--python", str(python)]
+        return python, _seed_nested_venv_pip(python)
 
 
 @pytest.fixture
