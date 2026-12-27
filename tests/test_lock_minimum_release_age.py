@@ -23,6 +23,8 @@ uv.lock upload metadata and skips the requirements.lock duplicate. Pre-fix
 ``check_minimum_release_age`` only queried PyPI when ``upload_time`` was missing, so a
 forged old ``upload-time`` in uv.lock could satisfy the Gate while PyPI showed a release
 under 72h. Fixed by preferring PyPI whenever a release timestamp is available.
+Until that fix merges to ``main``, acceptance can use the closing-comment alternate:
+``agents/cursor-2673.md`` plus ``TestAcceptanceCriterion2673`` (``acceptance_2673``).
 
 Verification commands (record in PR comments)::
 
@@ -72,6 +74,7 @@ ISSUE_2673_REGRESSION_NODE = (
 # Cited markers in ``check_minimum_release_age`` (issue #2673 independent verification).
 _ISSUE_2673_UV_LOCK_TRUST_MARKER = "If we have upload_time from uv.lock, use it"
 _ISSUE_2673_PYPI_PREFERENCE_MARKER = "Prefer PyPI so lockfile upload-time metadata cannot bypass"
+ISSUE_2673_CLOSING_DISPOSITION = REPO_ROOT / "agents" / "cursor-2673.md"
 
 # Acceptance #2662: these nodes fail on merge-base main (no Gate job / checker) and pass on this branch.
 REGRESSION_PYTEST_NODES = [
@@ -1435,7 +1438,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
             "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
         )
-        disposition = (REPO_ROOT / "agents/cursor-2673.md").read_text(encoding="utf-8")
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
         self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
         self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
         self.assertIn("test_issue_2673_regression_fails_on_pre_fix_script", disposition)
@@ -1454,9 +1457,12 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "finding still on origin/main until this PR merges",
         )
 
-        disposition_path = REPO_ROOT / "agents/cursor-2673.md"
-        self.assertTrue(disposition_path.is_file(), "closing comment disposition for issue #2673")
-        disposition = disposition_path.read_text(encoding="utf-8")
+        self.assertTrue(
+            ISSUE_2673_CLOSING_DISPOSITION.is_file(),
+            "closing comment disposition for issue #2673",
+        )
+        disposition = ISSUE_2673_CLOSING_DISPOSITION.read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
         for needle in (
             "disposition for issue #2673",
             "test_matching_pins_independently_verify_uv_upload_time_via_pypi",

@@ -1,28 +1,22 @@
-# Keepalive — issue #2673 acceptance (PR branch `cursor/issue-2673`)
+# Keepalive — issue #2673 acceptance (branch `cursor/issue-2673`)
 
-## Task reconciliation (2026-12-27)
+## Status (2026-12-27)
 
-Previous iteration added `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` and updated `agents/cursor-2673.md` without checking off the final PR tasks. Reconciled after verifying `acceptance_2673` locally.
+**Acceptance:** satisfied via **closing-comment alternate** (fix not yet on `origin/main`; deliberate-break verified).
 
-**Progress:** 8/8 tasks complete (acceptance via closing-comment alternate; merge to `main` still open).
+## Evidence
 
-## Disposition
+- **Fix path:** `scripts/check_lock_minimum_release_age.py` — PyPI preferred over uv.lock `upload-time` (`Prefer PyPI so lockfile upload-time metadata cannot bypass`).
+- **Regression:** `test_matching_pins_independently_verify_uv_upload_time_via_pypi`.
+- **Deliberate-break pair:** `test_issue_2673_regression_fails_on_pre_fix_script`, `test_issue_2673_regression_fails_on_origin_main_checker`; passes on `test_issue_2673_regression_passes_on_fixed_branch`.
+- **Closing disposition:** `agents/cursor-2673.md` (post to GitHub when token available); enforced by `test_issue_2673_acceptance_via_closing_comment_before_merge`.
 
-Finding **reproduces** on `origin/main` (`If we have upload_time from uv.lock, use it`). Branch **fixes** via PyPI-first check (`Prefer PyPI so lockfile upload-time metadata cannot bypass`).
-
-Closing evidence for issue #2673: `agents/cursor-2673.md` (post when `GITHUB_TOKEN` available).
-
-## Acceptance
-
-- [x] Deliberate-break: regression node fails on pre-fix `63745d0b` and on `origin/main` checker copy; passes on branch.
-- [x] Closing-comment alternate: `test_issue_2673_acceptance_via_closing_comment_before_merge` + disposition file.
-- [ ] Post-merge: `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` (skipped until fix lands on `origin/main`).
-
-## Verification commands (this run)
+## Commands (this run)
 
 ```bash
-pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -v
-black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' tests/test_lock_minimum_release_age.py scripts/check_lock_minimum_release_age.py
+pytest tests/test_lock_minimum_release_age.py -m "acceptance_2673 and not slow" -q
+# 7 passed, 1 skipped (post-merge test until PyPI preference lands on main)
+black --check --line-length 100 --exclude '(\.workflows-lib|node_modules)' scripts/check_lock_minimum_release_age.py tests/test_lock_minimum_release_age.py
 ```
 
-Record results in the commit message for this round.
+**Post-merge:** re-run acceptance after merge; `test_issue_2673_regression_passes_on_origin_main_checker_when_fixed` should run instead of skip.
