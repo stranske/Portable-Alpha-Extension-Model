@@ -32,6 +32,7 @@ Verification commands (record in PR comments)::
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -164,6 +165,13 @@ def _working_tree_enforces_minimum_release_age() -> bool:
     return "lock-minimum-release-age" in content and "check_lock_minimum_release_age.py" in content
 
 
+def _nested_pytest_env(cwd: Path) -> dict[str, str]:
+    """Run nested pytest against ``cwd`` only, not the CI runner PYTHONPATH."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(cwd)
+    return env
+
+
 def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run the #2662 regression node bundle in the selected checkout."""
     return subprocess.run(
@@ -172,6 +180,7 @@ def run_regression_pytest_nodes(cwd: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=180,
+        env=_nested_pytest_env(cwd),
     )
 
 
@@ -1157,6 +1166,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=300,
+                env=_nested_pytest_env(root),
             )
         self.assertEqual(
             result.returncode, pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
