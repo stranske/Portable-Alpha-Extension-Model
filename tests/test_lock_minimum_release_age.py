@@ -131,12 +131,15 @@ def main_git_history():
             refspecs.append(refspec)
 
     if refspecs:
-        subprocess.run(
-            ["git", "fetch", "--no-tags", "--depth=1", "origin", *refspecs],
-            cwd=REPO_ROOT,
-            check=True,
-            timeout=120,
-        )
+        # One refspec per fetch: a failed bundled fetch (e.g. main) must not block
+        # depth-1 object fetches for pinned acceptance SHAs on shallow CI checkouts.
+        for refspec in refspecs:
+            subprocess.run(
+                ["git", "fetch", "--no-tags", "--depth=1", "origin", refspec],
+                cwd=REPO_ROOT,
+                check=True,
+                timeout=120,
+            )
 
 
 def _gate_enforces_minimum_release_age_at(rev: str) -> bool:
