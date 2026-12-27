@@ -1156,6 +1156,43 @@ def _assert_compare_with_label_resolves_manifest(
     assert chosen == manifest_path.resolve()
 
 
+def test_earlier_run_labels_already_unique_stay_unchanged(tmp_path: Path) -> None:
+    """Minute-precision labels are kept when no other option shares the same name."""
+    module = _load_results_module()
+    earlier_label = module["_earlier_run_label"]
+    uniquify = module["_earlier_run_options_with_unique_labels"]
+    discover = module["_discover_earlier_run_options"]
+
+    fixture = _comparison_fixture(tmp_path)
+    current_manifest_path = fixture["current_manifest"]
+    payload = json.loads(current_manifest_path.read_text())
+    options = discover(current_manifest_path, payload)
+    display = uniquify(options)
+
+    for option in display:
+        manifest = json.loads(option.manifest_path.read_text())
+        assert option.label == earlier_label(manifest, option.manifest_path)
+
+    mixed_fixture = _same_minute_prior_fixture(
+        tmp_path / "mixed",
+        prior_specs=(
+            ("dup_a", "2026-01-01T12:00:05+00:00"),
+            ("dup_b", "2026-01-01T12:00:40+00:00"),
+            ("solo", "2026-01-02T00:00:00+00:00"),
+        ),
+        current_timestamp="2026-01-03T00:00:00+00:00",
+    )
+    solo_manifest_path = mixed_fixture["prior_manifests"][2]
+    mixed_current = mixed_fixture["current_manifest"]
+    mixed_payload = json.loads(mixed_current.read_text())
+    mixed_display = {
+        opt.manifest_path.resolve(): opt for opt in uniquify(discover(mixed_current, mixed_payload))
+    }
+    solo_manifest = json.loads(solo_manifest_path.read_text())
+    solo_resolved = solo_manifest_path.resolve()
+    assert mixed_display[solo_resolved].label == earlier_label(solo_manifest, solo_resolved)
+
+
 def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None:
     module = _load_results_module()
     uniquify = module["_earlier_run_options_with_unique_labels"]

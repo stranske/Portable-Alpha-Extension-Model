@@ -401,7 +401,7 @@ def _render_compare_with_selector(
     prev_ref = manifest_data.get("previous_run")
     if isinstance(prev_ref, str) and prev_ref.strip():
         prev_resolved = Path(prev_ref).expanduser().resolve()
-        for index, option in enumerate(earlier_options, start=1):
+        for index, option in enumerate(display_options, start=1):
             if option.manifest_path.resolve() == prev_resolved:
                 default_index = index
                 break
