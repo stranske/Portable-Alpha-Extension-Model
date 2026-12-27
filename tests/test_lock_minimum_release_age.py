@@ -1336,6 +1336,38 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
         )
         self.assertIn(ISSUE_2673_REGRESSION_NODE, result.stdout)
 
+    def test_issue_2673_regression_passes_on_origin_main_checker_when_fixed(self):
+        """After merge: dual-lockfile regression passes when ``origin/main`` prefers PyPI."""
+        origin_rev = _rev_parse("origin/main")
+        origin_script = _git_show(origin_rev, "scripts/check_lock_minimum_release_age.py")
+        self.assertEqual(origin_script.returncode, 0, origin_script.stderr)
+        if _ISSUE_2673_PYPI_PREFERENCE_MARKER not in origin_script.stdout:
+            self.skipTest(
+                "origin/main still trusts uv.lock upload-time alone; merge PyPI-preference fix"
+            )
+
+        with tempfile.TemporaryDirectory(prefix="lock-age-2673-origin-main-fixed-") as directory:
+            root = Path(directory)
+            for path in (
+                "tests/test_lock_minimum_release_age.py",
+                "scripts/check_lock_minimum_release_age.py",
+            ):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / path, dest)
+            (root / "scripts/check_lock_minimum_release_age.py").write_text(
+                origin_script.stdout, encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", ISSUE_2673_REGRESSION_NODE, "-q"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=_nested_pytest_env(root),
+            )
+        self.assertEqual(result.returncode, pytest.ExitCode.OK, result.stdout + result.stderr)
+
     def test_issue_2673_regression_fails_on_pre_fix_script(self):
         """Deliberate break: both-lockfiles regression fails before the PyPI-preference fix."""
         with tempfile.TemporaryDirectory(prefix="lock-age-2673-pre-fix-") as directory:
@@ -1392,6 +1424,7 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
             "test_issue_2673_regression_fails_on_pre_fix_script",
             "test_issue_2673_regression_fails_on_origin_main_checker",
+            "test_issue_2673_regression_passes_on_origin_main_checker_when_fixed",
             "test_issue_2673_regression_passes_on_fixed_branch",
             "test_main_uses_merge_base_ignores_base_tip_lock_churn",
         ):
@@ -1402,6 +1435,10 @@ class TestAcceptanceCriterion2673(unittest.TestCase):
             "tests/test_lock_minimum_release_age.py::TestUnder72hRejection::"
             "test_matching_pins_independently_verify_uv_upload_time_via_pypi",
         )
+        disposition = (REPO_ROOT / "agents/cursor-2673.md").read_text(encoding="utf-8")
+        self.assertIn(_ISSUE_2673_PYPI_PREFERENCE_MARKER, disposition)
+        self.assertIn(ISSUE_2673_REGRESSION_NODE, disposition)
+        self.assertIn("test_issue_2673_regression_fails_on_pre_fix_script", disposition)
 
 
 @pytest.mark.acceptance_2662
