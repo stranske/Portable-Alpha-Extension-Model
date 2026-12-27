@@ -96,9 +96,12 @@ The PR is complete when ALL of these are satisfied:
 ### Recently Attempted Tasks
 Avoid repeating these unless a task needs explicit follow-up:
 
-- In `dashboard/pages/4_Results.py`, make the names unique after the list is built (lines 344-347): when two entries share a name, add the seconds, and if they are still equal add the run folder's name.
-- In `_earlier_run_label` and the list built at line 344, leave names that are already unique as they are.
 - Named test: `tests/test_dashboard_results_previous_run.py::test_earlier_runs_in_the_same_minute_stay_selectable` offers two runs of one file 35 seconds apart, chooses each in turn, and gets the matching manifest path both times. A second case has two runs in the same second.
+- Deliberate break, then revert: build the names without the added part again, confirm that the named test fails, and restore it.
+- In `dashboard/pages/4_Results.py`, make the names unique after the list is built (lines 344-347): when two entries share a name, add the seconds, and if they are still equal add the run folder's name.
+
+### Suggested Next Task
+- In `dashboard/pages/4_Results.py`, make the names unique after the list is built (lines 344-347): when two entries share a name, add the seconds, and if they are still equal add the run folder's name.
 
 ### Source Context
 _For additional background, check these linked issues/PRs:_
