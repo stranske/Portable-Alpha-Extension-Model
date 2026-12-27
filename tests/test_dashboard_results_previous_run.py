@@ -1156,6 +1156,56 @@ def _assert_compare_with_label_resolves_manifest(
     assert chosen == manifest_path.resolve()
 
 
+def test_earlier_run_options_with_unique_labels_disambiguates_collisions() -> None:
+    """Colliding Compare-with labels gain seconds, then run-folder names when needed."""
+    from datetime import datetime, timezone
+
+    module = _load_results_module()
+    uniquify = module["_earlier_run_options_with_unique_labels"]
+    earlier_option = module["_EarlierRunOption"]
+
+    shared_minute_label = "2026-01-01 12:00 UTC — shared_output.xlsx"
+    early_instant = datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc)
+    late_instant = datetime(2026, 1, 1, 12, 0, 40, tzinfo=timezone.utc)
+    solo_label = "2026-01-02 00:00 UTC — solo_output.xlsx"
+    solo_instant = datetime(2026, 1, 2, 0, 0, 0, tzinfo=timezone.utc)
+    same_second = datetime(2026, 1, 1, 12, 2, 5, tzinfo=timezone.utc)
+    same_second_label = "2026-01-01 12:02 UTC — shared_output.xlsx"
+
+    options = [
+        earlier_option(
+            Path("/tmp/runs/prior_early/manifest.json"),
+            shared_minute_label,
+            early_instant,
+        ),
+        earlier_option(
+            Path("/tmp/runs/prior_late/manifest.json"),
+            shared_minute_label,
+            late_instant,
+        ),
+        earlier_option(Path("/tmp/runs/solo/manifest.json"), solo_label, solo_instant),
+        earlier_option(
+            Path("/tmp/runs/same_second_a/manifest.json"),
+            same_second_label,
+            same_second,
+        ),
+        earlier_option(
+            Path("/tmp/runs/same_second_b/manifest.json"),
+            same_second_label,
+            same_second,
+        ),
+    ]
+    display = uniquify(options)
+    labels = [option.label for option in display]
+
+    assert len(labels) == len(set(labels))
+    assert labels[2] == solo_label
+    assert "12:00:05" in labels[0]
+    assert "12:00:40" in labels[1]
+    assert "same_second_a" in labels[3]
+    assert "same_second_b" in labels[4]
+
+
 def test_earlier_run_labels_already_unique_stay_unchanged(tmp_path: Path) -> None:
     """Minute-precision labels are kept when no other option shares the same name."""
     module = _load_results_module()
