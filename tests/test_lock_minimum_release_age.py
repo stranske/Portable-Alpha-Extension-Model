@@ -613,10 +613,44 @@ class TestUnder72hRejection(unittest.TestCase):
             == "https://pypi.org/pypi/fresh-package/1.0.0/json"
         )
 
+    @patch("scripts.check_lock_minimum_release_age.get_file_content")
+    @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
+    def test_matching_pins_independently_verify_uv_upload_time_via_pypi(
+        self, mock_datetime, mock_get_content
+    ):
+        """Both lockfiles present: age must follow PyPI, not PR-supplied uv.lock upload-time."""
+        now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+        mock_datetime.now.return_value = now
+        forged_old = "2026-11-01T12:00:00Z"
+        contents = {
+            ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
+            ("head", "uv.lock"): (
+                '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
+                f'upload-time = "{forged_old}"\n'
+            ),
+            ("base", "requirements.lock"): "fresh-package==0.9.0\n",
+            ("head", "requirements.lock"): "fresh-package==1.0.0\n",
+        }
+        mock_get_content.side_effect = lambda commit, path: contents[commit, path]
+        pypi_young = now - timedelta(hours=24)
+        pypi_release = {"urls": [{"upload_time_iso_8601": pypi_young.isoformat()}]}
+
+        with patch(
+            "urllib.request.urlopen", return_value=BytesIO(json.dumps(pypi_release).encode())
+        ):
+            all_pass, violations = check_minimum_release_age(
+                "base", "head", ["uv.lock", "requirements.lock"]
+            )
+
+        assert not all_pass
+        assert len(violations) == 1
+        assert "fresh-package==1.0.0 from uv.lock" in violations[0]
+        assert "less than 3 days" in violations[0]
+
     @patch("scripts.check_lock_minimum_release_age.get_pypi_release_timestamp", return_value=None)
     @patch("scripts.check_lock_minimum_release_age.get_file_content")
     @patch("scripts.check_lock_minimum_release_age.datetime", wraps=datetime)
-    def test_matching_pins_keep_uv_upload_time(
+    def test_matching_pins_use_uv_upload_time_when_pypi_unavailable(
         self, mock_datetime, mock_get_content, mock_pypi_time
     ):
         mock_datetime.now.return_value = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
@@ -624,7 +658,7 @@ class TestUnder72hRejection(unittest.TestCase):
             ("base", "uv.lock"): '[[package]]\nname = "fresh-package"\nversion = "0.9.0"\n',
             ("head", "uv.lock"): (
                 '[[package]]\nname = "fresh-package"\nversion = "1.0.0"\n'
-                'sdist = { upload-time = "2026-12-24T12:00:00Z" }\n'
+                'upload-time = "2026-12-24T12:00:00Z"\n'
             ),
             ("base", "requirements.lock"): "fresh-package==0.9.0\n",
             ("head", "requirements.lock"): "fresh-package==1.0.0\n",
@@ -638,7 +672,7 @@ class TestUnder72hRejection(unittest.TestCase):
         assert not all_pass
         assert len(violations) == 1
         assert "fresh-package==1.0.0 from uv.lock" in violations[0]
-        mock_pypi_time.assert_not_called()
+        mock_pypi_time.assert_called_once_with("fresh-package", "1.0.0")
 
 
 class TestMainCLIRegression:

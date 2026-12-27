@@ -282,10 +282,10 @@ def check_minimum_release_age(
             )
             continue
 
-        # If we have upload_time from uv.lock, use it
-        if upload_time is None:
-            # Try to get from PyPI
-            upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
+        # Prefer PyPI so lockfile upload-time metadata cannot bypass the policy alone.
+        pypi_upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
+        if pypi_upload_time is not None:
+            upload_time = pypi_upload_time
 
         if upload_time is None:
             # Can't determine age: fail closed.
