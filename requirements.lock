@@ -315,15 +315,15 @@ kaleido==1.5.2
     # via portable-alpha-extension-model (pyproject.toml)
 keyring==25.7.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via twine
-langchain==1.7.0
+langchain==1.7.1
     # via portable-alpha-extension-model (pyproject.toml)
-langchain-anthropic==1.9.1
+langchain-anthropic==1.9.3
     # via portable-alpha-extension-model (pyproject.toml)
 langchain-classic==1.1.0
     # via langchain-community
 langchain-community==0.4.2
     # via portable-alpha-extension-model (pyproject.toml)
-langchain-core==1.9.5
+langchain-core==1.9.6
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   langchain
@@ -354,7 +354,7 @@ langgraph-prebuilt==1.2.0
     # via langgraph
 langgraph-sdk==0.4.17
     # via langgraph
-langsmith==0.18.0
+langsmith==0.18.3
     # via
     #   portable-alpha-extension-model (pyproject.toml)
     #   langchain-classic
