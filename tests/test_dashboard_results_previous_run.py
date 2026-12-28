@@ -1085,3 +1085,248 @@ def test_render_compare_with_selector_caches_discovery_across_reruns(
 
     assert calls == 1
     assert first == second == fixture["prior_a_manifest"].resolve()
+
+
+def _same_minute_prior_fixture(
+    tmp_path: Path,
+    *,
+    prior_specs: tuple[tuple[str, str], ...],
+    current_timestamp: str,
+) -> dict[str, object]:
+    runs_root = tmp_path / "runs"
+    current_dir = runs_root / "current"
+    current_dir.mkdir(parents=True)
+
+    shared_name = "shared_output.xlsx"
+    prior_manifests: list[Path] = []
+    for directory_name, timestamp in prior_specs:
+        prior_dir = runs_root / directory_name
+        prior_dir.mkdir(parents=True)
+        prior_output = prior_dir / shared_name
+        _write_summary_workbook(prior_output, te=0.02)
+        prior_manifest = prior_dir / "manifest.json"
+        _write_valid_manifest(
+            prior_manifest,
+            timestamp=timestamp,
+            seed=42,
+            config={"N_SIMULATIONS": 1000},
+            output_path=prior_output,
+        )
+        prior_manifests.append(prior_manifest)
+
+    current_output = current_dir / "current.xlsx"
+    _write_summary_workbook(current_output, te=0.03)
+    current_manifest = current_dir / "manifest.json"
+    _write_valid_manifest(
+        current_manifest,
+        timestamp=current_timestamp,
+        seed=7,
+        config={"N_SIMULATIONS": 1000},
+        output_path=current_output,
+        previous_run=str(prior_manifests[0]),
+    )
+    return {
+        "current_output": current_output,
+        "current_manifest": current_manifest,
+        "prior_manifests": prior_manifests,
+    }
+
+
+def _assert_compare_with_label_resolves_manifest(
+    module: dict[str, object],
+    fixture: dict[str, object],
+    manifest_path: Path,
+    label: str,
+) -> None:
+    render_selector = module["_render_compare_with_selector"]
+    current_output = fixture["current_output"]
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    fake_st.session_state[session_key] = label
+    render_selector.__globals__["st"] = fake_st
+
+    chosen = render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+    assert chosen == manifest_path.resolve()
+
+
+def test_earlier_run_options_with_unique_labels_disambiguates_collisions() -> None:
+    """Colliding Compare-with labels gain seconds, then run-folder names when needed."""
+    from datetime import datetime, timezone
+
+    module = _load_results_module()
+    uniquify = module["_earlier_run_options_with_unique_labels"]
+    earlier_option = module["_EarlierRunOption"]
+
+    shared_minute_label = "2026-01-01 12:00 UTC — shared_output.xlsx"
+    early_instant = datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc)
+    late_instant = datetime(2026, 1, 1, 12, 0, 40, tzinfo=timezone.utc)
+    solo_label = "2026-01-02 00:00 UTC — solo_output.xlsx"
+    solo_instant = datetime(2026, 1, 2, 0, 0, 0, tzinfo=timezone.utc)
+    same_second = datetime(2026, 1, 1, 12, 2, 5, tzinfo=timezone.utc)
+    same_second_label = "2026-01-01 12:02 UTC — shared_output.xlsx"
+
+    options = [
+        earlier_option(
+            Path("/tmp/runs/prior_early/manifest.json"),
+            shared_minute_label,
+            early_instant,
+        ),
+        earlier_option(
+            Path("/tmp/runs/prior_late/manifest.json"),
+            shared_minute_label,
+            late_instant,
+        ),
+        earlier_option(Path("/tmp/runs/solo/manifest.json"), solo_label, solo_instant),
+        earlier_option(
+            Path("/tmp/runs/same_second_a/manifest.json"),
+            same_second_label,
+            same_second,
+        ),
+        earlier_option(
+            Path("/tmp/runs/same_second_b/manifest.json"),
+            same_second_label,
+            same_second,
+        ),
+    ]
+    display = uniquify(options)
+    labels = [option.label for option in display]
+
+    assert len(labels) == len(set(labels))
+    assert labels[2] == solo_label
+    assert "12:00:05" in labels[0]
+    assert "12:00:40" in labels[1]
+    assert "same_second_a" in labels[3]
+    assert "same_second_b" in labels[4]
+
+
+def test_earlier_run_labels_already_unique_stay_unchanged(tmp_path: Path) -> None:
+    """Minute-precision labels are kept when no other option shares the same name."""
+    module = _load_results_module()
+    earlier_label = module["_earlier_run_label"]
+    uniquify = module["_earlier_run_options_with_unique_labels"]
+    discover = module["_discover_earlier_run_options"]
+
+    fixture = _comparison_fixture(tmp_path)
+    current_manifest_path = fixture["current_manifest"]
+    payload = json.loads(current_manifest_path.read_text())
+    options = discover(current_manifest_path, payload)
+    display = uniquify(options)
+
+    for option in display:
+        manifest = json.loads(option.manifest_path.read_text())
+        assert option.label == earlier_label(manifest, option.manifest_path)
+
+    mixed_fixture = _same_minute_prior_fixture(
+        tmp_path / "mixed",
+        prior_specs=(
+            ("dup_a", "2026-01-01T12:00:05+00:00"),
+            ("dup_b", "2026-01-01T12:00:40+00:00"),
+            ("solo", "2026-01-02T00:00:00+00:00"),
+        ),
+        current_timestamp="2026-01-03T00:00:00+00:00",
+    )
+    solo_manifest_path = mixed_fixture["prior_manifests"][2]
+    mixed_current = mixed_fixture["current_manifest"]
+    mixed_payload = json.loads(mixed_current.read_text())
+    mixed_display = {
+        opt.manifest_path.resolve(): opt for opt in uniquify(discover(mixed_current, mixed_payload))
+    }
+    solo_manifest = json.loads(solo_manifest_path.read_text())
+    solo_resolved = solo_manifest_path.resolve()
+    assert mixed_display[solo_resolved].label == earlier_label(solo_manifest, solo_resolved)
+
+
+def test_render_compare_with_selector_shows_unique_labels_for_same_minute_runs(
+    tmp_path: Path,
+) -> None:
+    """The selectbox must list disambiguated labels, not minute-collapsed duplicates."""
+    module = _load_results_module()
+    render_selector = module["_render_compare_with_selector"]
+    fixture = _same_minute_prior_fixture(
+        tmp_path,
+        prior_specs=(
+            ("prior_early", "2026-01-01T12:00:05+00:00"),
+            ("prior_late", "2026-01-01T12:00:40+00:00"),
+        ),
+        current_timestamp="2026-01-01T12:01:00+00:00",
+    )
+    current_output = fixture["current_output"]
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+
+    fake_st = _ResultsStreamlit()
+    render_selector.__globals__["st"] = fake_st
+    render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+
+    compare_boxes = [entry for entry in fake_st.selectboxes if entry[0] == "Compare with"]
+    assert len(compare_boxes) == 1
+    labels = compare_boxes[0][1]
+    assert labels[0] == "None"
+    assert len(labels) == 3
+    assert len(set(labels)) == len(labels)
+
+
+def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None:
+    """Same-minute priors stay individually selectable via disambiguated Compare with labels.
+
+    Deliberate-break check (#2678): returning discovered options without
+    ``_earlier_run_options_with_unique_labels`` makes this test fail on
+    ``len(set(minute_labels.values())) == 2`` until disambiguation is restored.
+    """
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+
+    minute_apart_fixture = _same_minute_prior_fixture(
+        tmp_path / "minute_apart",
+        prior_specs=(
+            ("prior_early", "2026-01-01T12:00:05+00:00"),
+            ("prior_late", "2026-01-01T12:00:40+00:00"),
+        ),
+        current_timestamp="2026-01-01T12:01:00+00:00",
+    )
+    minute_current_manifest = minute_apart_fixture["current_manifest"]
+    minute_payload = json.loads(minute_current_manifest.read_text())
+    minute_options = discover(minute_current_manifest, minute_payload)
+    minute_labels = {option.manifest_path.resolve(): option.label for option in minute_options}
+    assert len(set(minute_labels.values())) == 2
+    for prior_manifest in minute_apart_fixture["prior_manifests"]:
+        _assert_compare_with_label_resolves_manifest(
+            module,
+            minute_apart_fixture,
+            prior_manifest,
+            minute_labels[prior_manifest.resolve()],
+        )
+
+    same_second_fixture = _same_minute_prior_fixture(
+        tmp_path / "same_second",
+        prior_specs=(
+            ("same_second_a", "2026-01-01T12:02:05+00:00"),
+            ("same_second_b", "2026-01-01T12:02:05+00:00"),
+        ),
+        current_timestamp="2026-01-01T12:03:00+00:00",
+    )
+    second_current_manifest = same_second_fixture["current_manifest"]
+    second_payload = json.loads(second_current_manifest.read_text())
+    second_options = discover(second_current_manifest, second_payload)
+    second_labels = {option.manifest_path.resolve(): option.label for option in second_options}
+    assert len(set(second_labels.values())) == 2
+    assert "same_second_a" in second_labels[same_second_fixture["prior_manifests"][0].resolve()]
+    assert "same_second_b" in second_labels[same_second_fixture["prior_manifests"][1].resolve()]
+    for prior_manifest in same_second_fixture["prior_manifests"]:
+        _assert_compare_with_label_resolves_manifest(
+            module,
+            same_second_fixture,
+            prior_manifest,
+            second_labels[prior_manifest.resolve()],
+        )
