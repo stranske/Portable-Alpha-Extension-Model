@@ -99,12 +99,12 @@ The PR is complete when ALL of these are satisfied:
 ### Recently Attempted Tasks
 Avoid repeating these unless a task needs explicit follow-up:
 
-- Tie every edit in `docs/contracts/interoperability-standards.md` to one listed finding and preserve unrelated wording.
-- Run `scripts/check_docs_drift.py` and the compile check exactly as the Acceptance Criteria give them.
 - Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
+- `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
+- `python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py` passes after the repair.
 
 ### Suggested Next Task
-- `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
+- All tasks complete; ready for PR merge when CI is green.
 
 ### Source Context
 _For additional background, check these linked issues/PRs:_

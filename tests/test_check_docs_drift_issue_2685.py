@@ -18,6 +18,8 @@ from scripts.check_docs_drift import check_dangling_references
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INTEROP_DOC = "docs/contracts/interoperability-standards.md"
+# Single-commit docs-drift batch repair for finding 032517dde428af88 (issue #2685).
+BATCH_REPAIR_COMMIT = "803ea343"
 
 
 def test_issue_2685_docs_drift_scripts_compile() -> None:
@@ -87,6 +89,21 @@ def test_issue_2685_f1_repair_avoids_backticked_missing_script() -> None:
     assert "`scripts/emit_reference_run.sh`" not in text
     assert "scripts/emit_reference_run.sh when present" in text
     assert "`.github/workflows/backplane-conformance.yml`" in text
+
+
+def test_issue_2685_batch_repair_changes_only_documentation() -> None:
+    """Batch docs-drift-01 repair must not change scripts, workflows, or templates."""
+    result = subprocess.run(
+        ["git", "show", "--name-only", "--pretty=format:", BATCH_REPAIR_COMMIT],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    assert paths == [INTEROP_DOC]
+    assert all(path.startswith("docs/") for path in paths)
 
 
 def test_issue_2685_fix_agent_reports_no_batch_findings() -> None:
