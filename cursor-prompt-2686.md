@@ -60,7 +60,7 @@ A coverage task is NOT complete just because you added tests. It is complete ONL
 ---
 ## PR Tasks and Acceptance Criteria
 
-**Progress:** 19/19 tasks complete, 0 remaining
+**Progress:** 10/10 tasks complete, 0 remaining
 
 ### Scope
 The docs-drift fix-agent found source-of-truth documentation claims that no longer match current repository state in `stranske/Portable-Alpha-Extension-Model`. Stale operational docs mislead agents and humans during workflow maintenance.

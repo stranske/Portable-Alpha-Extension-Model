@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 INTEROP_DOC = "docs/contracts/interoperability-standards.md"
 FINDING_MARKER = "docs-drift-finding:032517dde428af88"
 PR_BODY_PATH = REPO_ROOT / "pr-2686-body.md"
+CURSOR_PROMPT_PATH = REPO_ROOT / "cursor-prompt-2686.md"
 AGENT_MIRROR_PATH = REPO_ROOT / "agents" / "cursor-2685.md"
 # Single-commit docs-drift batch repair for finding 032517dde428af88 (issue #2685).
 BATCH_REPAIR_COMMIT = "803ea343"
@@ -190,7 +191,9 @@ _KEEPALIVE_SNAPSHOT_JS = r"""
 const fs = require('fs');
 const path = require('path');
 const { buildTaskProgressSnapshot } = require('./.github/scripts/keepalive_loop.js');
-const bodyPath = path.join(process.argv[1], 'pr-2686-body.md');
+const repoRoot = process.argv[1];
+const relPath = process.argv[2];
+const bodyPath = path.join(repoRoot, relPath);
 const snap = buildTaskProgressSnapshot(fs.readFileSync(bodyPath, 'utf8'));
 if (snap.completed !== snap.total) {
   console.error(JSON.stringify(snap));
@@ -198,6 +201,18 @@ if (snap.completed !== snap.total) {
 }
 process.stdout.write(JSON.stringify(snap));
 """
+
+
+def _keepalive_task_snapshot_complete(rel_path: str) -> dict:
+    result = subprocess.run(
+        ["node", "-e", _KEEPALIVE_SNAPSHOT_JS, str(REPO_ROOT), rel_path],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    return json.loads(result.stdout)
 
 
 def test_issue_2685_pr_body_has_no_unchecked_checkboxes_globally() -> None:
@@ -209,17 +224,19 @@ def test_issue_2685_pr_body_has_no_unchecked_checkboxes_globally() -> None:
 
 def test_issue_2685_pr_body_keepalive_task_snapshot_complete() -> None:
     """Keepalive progress uses the full PR body, not only the auto-status block."""
-    result = subprocess.run(
-        ["node", "-e", _KEEPALIVE_SNAPSHOT_JS, str(REPO_ROOT)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr + result.stdout
-    snap = json.loads(result.stdout)
+    snap = _keepalive_task_snapshot_complete("pr-2686-body.md")
     assert snap["total"] > 0
     assert snap["completed"] == snap["total"]
+
+
+def test_issue_2685_cursor_prompt_keepalive_task_snapshot_complete() -> None:
+    """Agent prompt must not leave duplicate Additional PR tasks unchecked (deduped 10/10)."""
+    snap = _keepalive_task_snapshot_complete("cursor-prompt-2686.md")
+    assert snap["total"] == 10
+    assert snap["completed"] == snap["total"]
+    text = CURSOR_PROMPT_PATH.read_text(encoding="utf-8")
+    unchecked = [line for line in text.splitlines() if "- [ ]" in line]
+    assert unchecked == [], "unchecked tasks in cursor-prompt-2686.md:\n" + "\n".join(unchecked)
 
 
 def test_issue_2685_pr_body_details_avoids_duplicate_task_checklists() -> None:
