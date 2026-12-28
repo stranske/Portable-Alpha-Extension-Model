@@ -22,6 +22,7 @@
 python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh
 python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py
 python3 scripts/docs_drift_fix_agent.py --repo-root . --json --docs docs/contracts/interoperability-standards.md
+pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q
 ```
 
-`docs_drift_fix_agent` reports `finding_count: 0` for this doc (no remaining batch findings).
+`docs_drift_fix_agent` reports `finding_count: 0` for this doc (no remaining batch findings). See `tests/test_check_docs_drift_issue_2685.py` for the bounded check and deliberate-break cases.

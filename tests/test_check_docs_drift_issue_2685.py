@@ -1,0 +1,61 @@
+"""Acceptance tests for issue #2685 interoperability-standards F1 repair.
+
+Finding ``docs-drift-finding:032517dde428af88``: inline code citing absent
+``scripts/emit_reference_run.sh`` is a dangling_reference. F1 now cites
+``.github/workflows/backplane-conformance.yml`` in backticks and names the script
+in plain prose only.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from scripts.check_docs_drift import check_dangling_references
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INTEROP_DOC = "docs/contracts/interoperability-standards.md"
+
+
+def test_issue_2685_bounded_drift_check_passes() -> None:
+    """Exact command from issue #2685 acceptance criteria."""
+    cmd = [
+        sys.executable,
+        "scripts/check_docs_drift.py",
+        "--json",
+        "--docs",
+        INTEROP_DOC,
+        "--only",
+        "scripts/emit_reference_run.sh",
+    ]
+    result = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr + result.stdout
+    report = json.loads(result.stdout)
+    assert report["summary"]["drift"] == 0
+
+
+def test_dangling_reference_when_script_path_is_backticked(tmp_path: Path) -> None:
+    """Deliberate break: backticking a missing repo path must report drift."""
+    doc = tmp_path / "docs" / "contracts" / "interop.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(
+        "The job looks for `scripts/emit_reference_run.sh` today.\n",
+        encoding="utf-8",
+    )
+    drift = check_dangling_references(tmp_path, [doc])
+    paths = {record["path"] for record in drift}
+    assert "scripts/emit_reference_run.sh" in paths
+
+
+def test_plain_prose_script_path_is_not_dangling(tmp_path: Path) -> None:
+    """Repair pattern: executable scripts/emit_reference_run.sh without backticks."""
+    doc = tmp_path / "docs" / "contracts" / "interop.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(
+        "invokes an executable scripts/emit_reference_run.sh when present;\n",
+        encoding="utf-8",
+    )
+    drift = check_dangling_references(tmp_path, [doc])
+    assert drift == []

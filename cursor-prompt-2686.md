@@ -60,7 +60,7 @@ A coverage task is NOT complete just because you added tests. It is complete ONL
 ---
 ## PR Tasks and Acceptance Criteria
 
-**Progress:** 10/19 tasks complete, 9 remaining
+**Progress:** 19/19 tasks complete, 0 remaining
 
 ### Scope
 The docs-drift fix-agent found source-of-truth documentation claims that no longer match current repository state in `stranske/Portable-Alpha-Extension-Model`. Stale operational docs mislead agents and humans during workflow maintenance.
@@ -99,10 +99,11 @@ The PR is complete when ALL of these are satisfied:
 ### Recently Attempted Tasks
 Avoid repeating these unless a task needs explicit follow-up:
 
-- (none)
+- Update `docs/contracts/interoperability-standards.md` so its cited claims match the current tree.
+- Include the relevant before/after claim in the pull request body.
 
 ### Suggested Next Task
-- Hand off PR #2686: apply `pr-2686-body.md` with `gh pr edit 2686 --body-file pr-2686-body.md` if automated PR meta did not sync yet.
+- Hand off PR #2686: apply `pr-2686-body.md` with `gh pr edit 2686 --body-file pr-2686-body.md` when `GH_TOKEN` is available.
 
 ### Source Context
 _For additional background, check these linked issues/PRs:_

@@ -24,6 +24,8 @@ Source: https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2685
 
 Commit `803ea343` ties this edit to the listed finding only (F1 paragraph).
 
+**Regression tests:** `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q` (bounded acceptance CLI; deliberate break restores drift when the script path is backticked).
+
 <!-- auto-status-summary:start -->
 ## Automated Status Summary
 #### Scope
