@@ -101,6 +101,7 @@ Avoid repeating these unless a task needs explicit follow-up:
 
 - Update `docs/contracts/interoperability-standards.md` so its cited claims match the current tree.
 - Include the relevant before/after claim in the pull request body.
+- Tie every edit in `docs/contracts/interoperability-standards.md` to one listed finding and preserve unrelated wording.
 
 ### Suggested Next Task
 - Hand off PR #2686: apply `pr-2686-body.md` with `gh pr edit 2686 --body-file pr-2686-body.md` when `GH_TOKEN` is available.

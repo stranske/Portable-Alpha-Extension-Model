@@ -59,3 +59,21 @@ def test_plain_prose_script_path_is_not_dangling(tmp_path: Path) -> None:
     )
     drift = check_dangling_references(tmp_path, [doc])
     assert drift == []
+
+
+def test_issue_2685_fix_agent_reports_no_batch_findings() -> None:
+    """Informational check: no remaining findings for interoperability-standards.md."""
+    cmd = [
+        sys.executable,
+        "scripts/docs_drift_fix_agent.py",
+        "--repo-root",
+        ".",
+        "--json",
+        "--docs",
+        INTEROP_DOC,
+    ]
+    result = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr + result.stdout
+    report = json.loads(result.stdout)
+    assert report["finding_count"] == 0
+    assert report["findings"] == []

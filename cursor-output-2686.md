@@ -16,7 +16,7 @@ pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q
 ```
 
 - `docs_drift_fix_agent` JSON: `finding_count: 0` (no remaining batch findings).
-- Regression test added: `tests/test_check_docs_drift_issue_2685.py` (acceptance CLI + deliberate-break unit cases).
+- Regression tests: `tests/test_check_docs_drift_issue_2685.py` (bounded acceptance CLI, fix-agent `finding_count: 0`, deliberate-break unit cases).
 
 ### PR body / before-after
 
