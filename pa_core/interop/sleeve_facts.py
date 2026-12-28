@@ -63,23 +63,18 @@ def _agent_entity_key_segments(agent_names: list[str]) -> dict[str, str]:
     names_by_base: dict[str, list[str]] = {}
     for name, base in base_by_name.items():
         names_by_base.setdefault(base, []).append(name)
+    seen: dict[str, str] = {}
     segments: dict[str, str] = {}
     for name in agent_names:
         base = base_by_name[name]
         if len(names_by_base[base]) > 1:
-            suffix = _sha256_hex(name.encode("utf-8"))[:8]
-            segment = f"{base}_{suffix}"
+            segment = f"{base}_{_sha256_hex(name.encode('utf-8'))[:8]}"
         else:
             segment = base
+        while segment in seen:
+            segment = f"{segment}_{_sha256_hex(name.encode('utf-8'))[:8]}"
+        seen[segment] = name
         segments[name] = segment
-    seen: dict[str, str] = {}
-    for name in agent_names:
-        segment = segments[name]
-        if segment in seen and seen[segment] != name:
-            suffix = _sha256_hex(name.encode("utf-8"))[:8]
-            segments[name] = f"{segments[name]}_{suffix}"
-        else:
-            seen[segment] = name
     return segments
 
 

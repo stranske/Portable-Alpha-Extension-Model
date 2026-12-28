@@ -12,7 +12,11 @@ import pytest
 from pa_core.config import load_config
 from pa_core.data import load_fact_set_index_returns
 from pa_core.facade import RunOptions, run_single
-from pa_core.interop.sleeve_facts import main as sleeve_facts_main
+from pa_core.interop.sleeve_facts import (
+    _agent_entity_key_segments,
+    _entity_key_segment,
+    main as sleeve_facts_main,
+)
 from scripts import validate_run_contract as vrc
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +69,32 @@ def _expected_summary() -> dict[str, dict[str, float]]:
             "monthly_MaxDD": float(row["monthly_MaxDD"]),
         }
     return out
+
+
+def test_entity_key_segment_replaces_punctuation_and_strips_edges() -> None:
+    assert _entity_key_segment("A-B") == "a_b"
+    assert _entity_key_segment("  foo.bar!!  ") == "foo_bar"
+
+
+def test_entity_key_segment_rejects_non_alphanumeric_leaders() -> None:
+    with pytest.raises(ValueError, match="does not encode"):
+        _entity_key_segment("---")
+    with pytest.raises(ValueError, match="does not encode"):
+        _entity_key_segment("___")
+
+
+def test_agent_entity_key_segments_distinct_for_colliding_normalized_names() -> None:
+    names = ["A-B", "A B", "a_b_77101aaa", "a_b_77101aaa_2e8df457"]
+    segments = _agent_entity_key_segments(names)
+    values = [segments[n] for n in names]
+    assert len(values) == len(set(values))
+
+
+def test_agent_entity_key_segments_distinct_for_accepted_builtin_style_names() -> None:
+    names = ["Bonds", "Equities", "Multi-Asset"]
+    segments = _agent_entity_key_segments(names)
+    assert len(segments) == len(names)
+    assert len(set(segments.values())) == len(names)
 
 
 def test_sleeve_facts_validate_against_the_synced_contract(tmp_path: Path) -> None:
