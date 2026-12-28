@@ -1,0 +1,17 @@
+{
+  "schema_version": "interop-expected-pages/v1",
+  "facts": [
+    {
+      "ontology_key": "sim.annual_return",
+      "computed_from": "inputs/index-facts.json"
+    },
+    {
+      "ontology_key": "sim.annual_volatility",
+      "computed_from": "inputs/index-facts.json"
+    },
+    {
+      "ontology_key": "sim.max_drawdown",
+      "computed_from": "inputs/index-facts.json"
+    }
+  ]
+}
