@@ -25,6 +25,7 @@ from dashboard.utils import (
     load_uploaded_index_returns,
     make_grid_cache_key,
 )
+from pa_core.config import ModelConfig
 from pa_core.contracts import (
     SUMMARY_AGENT_COLUMN,
     SUMMARY_ANN_RETURN_COLUMN,
@@ -35,7 +36,6 @@ from pa_core.contracts import (
     SUMMARY_TE_COLUMN,
     SUMMARY_TOTAL_AGENT_LABEL,
 )
-from pa_core.config import ModelConfig
 from pa_core.sweep import run_parameter_sweep_cached, sweep_results_to_dataframe
 from pa_core.viz import grid_heatmap
 

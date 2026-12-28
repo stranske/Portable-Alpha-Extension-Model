@@ -793,6 +793,7 @@ def test_render_llm_settings_expander_preserves_azure_fields_across_provider_swi
 ) -> None:
     """Azure endpoint and API version survive widget cleanup across Azure -> OpenAI -> Azure."""
     from contextlib import nullcontext
+
     from dashboard.components import llm_settings
 
     secrets = {

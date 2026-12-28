@@ -39,7 +39,6 @@ from dashboard.utils import (
 from pa_core import cli as pa_cli
 from pa_core.backend import SUPPORTED_BACKENDS
 from pa_core.config import annual_mean_to_monthly, load_config, monthly_mean_to_annual
-from pa_core.units import convert_volatility
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
@@ -47,12 +46,14 @@ from pa_core.llm.config_chat import apply_config_chat_preview as apply_config_ch
 from pa_core.llm.config_chat import snapshot_wizard_session_state
 from pa_core.llm.config_patch import (
     ALLOWED_WIZARD_FIELDS,
+    empty_patch,
+    round_trip_validate_config,
+    validate_patch_dict,
 )
 from pa_core.llm.config_patch import apply_patch as apply_config_patch
 from pa_core.llm.config_patch import diff_config as diff_wizard_config
-from pa_core.llm.config_patch import empty_patch, round_trip_validate_config
 from pa_core.llm.config_patch import side_by_side_diff_config as side_by_side_diff_wizard_config
-from pa_core.llm.config_patch import validate_patch_dict
+from pa_core.units import convert_volatility
 from pa_core.validators import calculate_margin_requirement, load_margin_schedule
 from pa_core.viz import frontier as frontier_viz
 from pa_core.wizard.session_state import restore_wizard_session_snapshot

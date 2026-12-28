@@ -118,7 +118,7 @@ def test_create_llm_preserves_azure_deployment_selection(
 
 
 def test_create_llm_anthropic_claude5_defaults(monkeypatch):
-    """Default is Sonnet 5.5, and the always-thinking family gets an explicit max_tokens."""
+    """Default is Sonnet 5.6, and the always-thinking family gets an explicit max_tokens."""
     import sys
     import types
 
@@ -134,7 +134,7 @@ def test_create_llm_anthropic_claude5_defaults(monkeypatch):
         sys.modules, "langchain_anthropic", types.SimpleNamespace(ChatAnthropic=FakeChatAnthropic)
     )
     create_llm(LLMProviderConfig(provider_name="anthropic", credentials={"api_key": "k"}))
-    assert captured["model_name"] == "claude-sonnet-5-5"
+    assert captured["model_name"] == "claude-sonnet-5-6"
     assert captured["max_tokens"] == provider.ANTHROPIC_THINKING_MAX_TOKENS
     assert "temperature" not in captured
 
@@ -143,7 +143,7 @@ def test_create_llm_anthropic_claude5_defaults(monkeypatch):
         LLMProviderConfig(
             provider_name="anthropic",
             credentials={"api_key": "k"},
-            model_name="claude-sonnet-5-5",
+            model_name="claude-sonnet-5-6",
             client_kwargs={"max_tokens": 2048},
         )
     )
@@ -206,6 +206,7 @@ def test_real_provider_option_matrix_skips_when_optional_sdk_is_unavailable(monk
     ("model", "expected"),
     [
         ("claude-sonnet-5-5", True),
+        ("claude-sonnet-5-6", True),
         ("claude-sonnet-5", True),
         ("claude-opus-5-5", True),
         ("claude-haiku-5", True),

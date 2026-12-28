@@ -2,14 +2,14 @@
 
 import argparse
 import hashlib
-import json
-from pathlib import Path
 import io
-import tarfile
+import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 NODE = "test_sweep_packet_prev_summary_empty_when_prev_output_missing"
 EXPECTED = {

@@ -1,7 +1,7 @@
+import hashlib
+import json
 import subprocess
 import sys
-import json
-import hashlib
 import xml.etree.ElementTree as E
 from pathlib import Path
 

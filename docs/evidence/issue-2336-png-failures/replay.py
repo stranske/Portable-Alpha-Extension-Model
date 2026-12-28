@@ -6,12 +6,12 @@ import io
 import json
 import os
 import re
-from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 REVISION = "f9853be5b782d0ddc63d5bd1505cd3e686f87d80"
 SOURCE_SHA256 = "95f0e38b1e2491ff23fe4f278c2d5c5d29a6293bfbf5ef14b64795a4c954906e"

@@ -1,6 +1,7 @@
 import socket
-import pytest
 from pathlib import Path
+
+import pytest
 
 out = Path(__file__).parent
 attempts = []

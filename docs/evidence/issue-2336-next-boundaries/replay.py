@@ -3,10 +3,10 @@
 import argparse
 import hashlib
 import json
-import subprocess
 import shutil
-import tempfile
+import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path

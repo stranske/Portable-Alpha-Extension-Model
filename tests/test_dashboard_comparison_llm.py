@@ -698,8 +698,9 @@ def test_comparison_identity_treats_blank_prior_combination_like_omitted(
 
 
 def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
-    import pa_core.llm.compare_runs as backend
     from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as backend
     from dashboard.components import llm_settings
 
     results_module = runpy.run_path(str(Path("dashboard/pages/4_Results.py")))
@@ -975,9 +976,9 @@ def test_same_path_rerun_invalidates_comparison(monkeypatch, tmp_path) -> None:
 def test_comparison_panel_passes_config_snapshot_diff_to_provider_and_exports(
     monkeypatch, tmp_path
 ):
-    import pa_core.llm.compare_runs as backend
     from contextlib import nullcontext
 
+    import pa_core.llm.compare_runs as backend
     from pa_core.llm.provider import LLMProviderConfig
 
     prior_output = tmp_path / "prior.xlsx"
