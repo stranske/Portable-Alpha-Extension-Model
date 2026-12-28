@@ -9,6 +9,7 @@ in plain prose only.
 from __future__ import annotations
 
 import json
+import py_compile
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,12 @@ from scripts.check_docs_drift import check_dangling_references
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INTEROP_DOC = "docs/contracts/interoperability-standards.md"
+
+
+def test_issue_2685_docs_drift_scripts_compile() -> None:
+    """Acceptance criteria: docs-drift helper scripts must compile."""
+    for rel in ("scripts/check_docs_drift.py", "scripts/docs_drift_fix_agent.py"):
+        py_compile.compile(REPO_ROOT / rel, doraise=True)
 
 
 def test_issue_2685_bounded_drift_check_passes() -> None:

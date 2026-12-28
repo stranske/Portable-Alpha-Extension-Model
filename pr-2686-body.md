@@ -24,7 +24,9 @@ Source: https://github.com/stranske/Portable-Alpha-Extension-Model/issues/2685
 
 Commit `803ea343` ties this edit to the listed finding only (F1 paragraph).
 
-**Regression tests:** `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q` (bounded acceptance CLI; deliberate break restores drift when the script path is backticked).
+**Regression tests:** `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q` (bounded acceptance CLI, `py_compile` on docs-drift scripts, fix-agent `finding_count: 0`; deliberate break restores drift when the script path is backticked).
+
+**Informational fix-agent plan (this round):** `finding_count: 0`, `findings: []`, `batches: []` for `docs/contracts/interoperability-standards.md` only.
 
 <!-- auto-status-summary:start -->
 ## Automated Status Summary
