@@ -8,3 +8,5 @@
 - `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q` → 6 passed (includes F1 committed-doc regression)
 
 **Reconciliation:** Marked duplicate “Additional PR tasks” complete in `cursor-prompt-2686.md` and expanded `pr-2686-body.md` auto-status task list to match issue #2685 (all tasks checked).
+
+**This round:** Restored keepalive-regenerated `cursor-prompt-2686.md`; locked acceptance `python3 -m py_compile …` via subprocess regression test in `tests/test_check_docs_drift_issue_2685.py`.

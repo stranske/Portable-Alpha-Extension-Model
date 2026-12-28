@@ -26,6 +26,19 @@ def test_issue_2685_docs_drift_scripts_compile() -> None:
         py_compile.compile(REPO_ROOT / rel, doraise=True)
 
 
+def test_issue_2685_py_compile_cli_matches_acceptance_criteria() -> None:
+    """Exact ``python3 -m py_compile`` invocation from issue #2685 acceptance criteria."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "py_compile",
+        "scripts/check_docs_drift.py",
+        "scripts/docs_drift_fix_agent.py",
+    ]
+    result = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr + result.stdout
+
+
 def test_issue_2685_bounded_drift_check_passes() -> None:
     """Exact command from issue #2685 acceptance criteria."""
     cmd = [
