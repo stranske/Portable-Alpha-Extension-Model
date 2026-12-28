@@ -18,6 +18,9 @@ from scripts.check_docs_drift import check_dangling_references
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INTEROP_DOC = "docs/contracts/interoperability-standards.md"
+FINDING_MARKER = "docs-drift-finding:032517dde428af88"
+PR_BODY_PATH = REPO_ROOT / "pr-2686-body.md"
+AGENT_MIRROR_PATH = REPO_ROOT / "agents" / "cursor-2685.md"
 # Single-commit docs-drift batch repair for finding 032517dde428af88 (issue #2685).
 BATCH_REPAIR_COMMIT = "803ea343"
 # Recorded via ``git show --name-only --pretty=format: 803ea343`` on a full checkout.
@@ -120,6 +123,32 @@ def test_issue_2685_batch_repair_changes_only_documentation() -> None:
     assert result.returncode == 0, result.stderr + result.stdout
     observed = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     assert observed == paths
+
+
+def test_issue_2685_pr_body_lists_repaired_finding() -> None:
+    """PR body must list the repaired finding, before/after claims, and verification source."""
+    text = PR_BODY_PATH.read_text(encoding="utf-8")
+    assert FINDING_MARKER in text
+    assert "dangling_reference" in text
+    assert "scripts/emit_reference_run.sh" in text
+    assert "Source used to verify" in text
+    assert "backplane-conformance.yml" in text
+    assert "**Before:**" in text
+    assert "**After:**" in text
+
+
+def test_issue_2685_agent_mirror_documents_same_finding() -> None:
+    """Mirror file supports PR body sync when the GitHub API token is unavailable locally."""
+    pr_text = PR_BODY_PATH.read_text(encoding="utf-8")
+    agent_text = AGENT_MIRROR_PATH.read_text(encoding="utf-8")
+    needles = (
+        FINDING_MARKER,
+        "backplane-conformance.yml",
+        "`scripts/emit_reference_run.sh` when present",
+    )
+    for needle in needles:
+        assert needle in pr_text
+        assert needle in agent_text
 
 
 def test_issue_2685_fix_agent_reports_no_batch_findings() -> None:
