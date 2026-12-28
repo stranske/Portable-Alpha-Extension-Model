@@ -39,6 +39,11 @@ The docs-drift fix-agent found source-of-truth documentation claims that no long
 - [x] Include the relevant before/after claim in the pull request body.
 - [x] Run `scripts/check_docs_drift.py` and the compile check exactly as the Acceptance Criteria give them.
 - [x] Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
+- [x] `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
+- [x] `python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py` passes after the repair.
+- [x] The pull request changes only documentation files for this batch.
+- [x] The PR body lists each repaired finding and the source used to verify it.
+- [x] `python3 scripts/docs_drift_fix_agent.py --repo-root . --json --docs docs/contracts/interoperability-standards.md` was reviewed for remaining non-batch findings.
 
 #### Acceptance criteria
 - [x] `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.

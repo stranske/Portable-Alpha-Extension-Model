@@ -68,6 +68,14 @@ def test_plain_prose_script_path_is_not_dangling(tmp_path: Path) -> None:
     assert drift == []
 
 
+def test_issue_2685_f1_repair_avoids_backticked_missing_script() -> None:
+    """Committed F1 text must not backtick absent scripts/emit_reference_run.sh."""
+    text = (REPO_ROOT / INTEROP_DOC).read_text(encoding="utf-8")
+    assert "`scripts/emit_reference_run.sh`" not in text
+    assert "scripts/emit_reference_run.sh when present" in text
+    assert "`.github/workflows/backplane-conformance.yml`" in text
+
+
 def test_issue_2685_fix_agent_reports_no_batch_findings() -> None:
     """Informational check: no remaining findings for interoperability-standards.md."""
     cmd = [

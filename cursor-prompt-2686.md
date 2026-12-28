@@ -99,12 +99,12 @@ The PR is complete when ALL of these are satisfied:
 ### Recently Attempted Tasks
 Avoid repeating these unless a task needs explicit follow-up:
 
-- Include the relevant before/after claim in the pull request body.
 - Tie every edit in `docs/contracts/interoperability-standards.md` to one listed finding and preserve unrelated wording.
 - Run `scripts/check_docs_drift.py` and the compile check exactly as the Acceptance Criteria give them.
+- Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
 
 ### Suggested Next Task
-- Hand off PR #2686: apply `pr-2686-body.md` with `gh pr edit 2686 --body-file pr-2686-body.md` when `GH_TOKEN` is available.
+- `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
 
 ### Source Context
 _For additional background, check these linked issues/PRs:_
@@ -249,15 +249,15 @@ This file is the agent-generic contract. Keep it materially aligned with `CLAUDE
 - **Location:** `.reference/trend_streamlit_llm/`
 
 ### Contents
+- `streamlit_app/components/analysis_runner.py`
+- `streamlit_app/components/comparison_llm.py`
+- `streamlit_app/components/explain_results.py`
+- `streamlit_app/components/llm_settings.py`
+- `streamlit_app/components/nl_operation_viewer.py`
+- `streamlit_app/pages/2_Model.py`
 - `src/trend_analysis/llm/chain.py`
 - `src/trend_analysis/llm/nl_logging.py`
 - `src/trend_analysis/llm/replay.py`
 - `src/trend_analysis/llm/tracing.py`
 - `src/trend_analysis/llm/validation.py`
 - `docs/natural-language-config.md`
-- `streamlit_app/pages/2_Model.py`
-- `streamlit_app/components/analysis_runner.py`
-- `streamlit_app/components/comparison_llm.py`
-- `streamlit_app/components/explain_results.py`
-- `streamlit_app/components/llm_settings.py`
-- `streamlit_app/components/nl_operation_viewer.py`

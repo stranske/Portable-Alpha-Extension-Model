@@ -1,10 +1,10 @@
-## Issue #2685 / PR #2686 — keepalive reconciliation
+## Keepalive round — task reconciliation (#2685)
 
-- Reconciled duplicate task checkboxes in `cursor-prompt-2686.md` and `pr-2686-body.md` after commits `98f47300` and `297cfb34`.
-- Ran acceptance CLI: `check_docs_drift.py --only scripts/emit_reference_run.sh` → `drift: 0`.
-- Ran informational `docs_drift_fix_agent.py` (no `--apply`) → `finding_count: 0` for interoperability-standards only.
-- Added `test_issue_2685_docs_drift_scripts_compile` to lock `py_compile` acceptance in pytest.
+**Verified (2026-12-28):**
 
-**Tests:** `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q`
+- `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` → `drift: 0`
+- `python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py` → exit 0
+- `python3 scripts/docs_drift_fix_agent.py --repo-root . --json --docs docs/contracts/interoperability-standards.md` → `finding_count: 0`
+- `pytest tests/test_check_docs_drift_issue_2685.py -m "not slow" -q` → 6 passed (includes F1 committed-doc regression)
 
-**Note:** `gh pr edit` unavailable in this runner (no `GH_TOKEN`); use `pr-2686-body.md` as the PR body mirror.
+**Reconciliation:** Marked duplicate “Additional PR tasks” complete in `cursor-prompt-2686.md` and expanded `pr-2686-body.md` auto-status task list to match issue #2685 (all tasks checked).
