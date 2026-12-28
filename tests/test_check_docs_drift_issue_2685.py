@@ -184,3 +184,39 @@ def test_issue_2685_pr_body_auto_status_tasks_complete() -> None:
     section = text[start:end]
     unchecked = [line for line in section.splitlines() if line.strip().startswith("- [ ]")]
     assert unchecked == [], "unchecked tasks in pr-2686-body.md:\n" + "\n".join(unchecked)
+
+
+_KEEPALIVE_SNAPSHOT_JS = r"""
+const fs = require('fs');
+const path = require('path');
+const { buildTaskProgressSnapshot } = require('./.github/scripts/keepalive_loop.js');
+const bodyPath = path.join(process.argv[1], 'pr-2686-body.md');
+const snap = buildTaskProgressSnapshot(fs.readFileSync(bodyPath, 'utf8'));
+if (snap.completed !== snap.total) {
+  console.error(JSON.stringify(snap));
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify(snap));
+"""
+
+
+def test_issue_2685_pr_body_has_no_unchecked_checkboxes_globally() -> None:
+    """Outside auto-status, issue appendix tasks must also be checked (keepalive dedupes)."""
+    text = PR_BODY_PATH.read_text(encoding="utf-8")
+    unchecked = [line for line in text.splitlines() if "- [ ]" in line]
+    assert unchecked == [], "unchecked tasks anywhere in pr-2686-body.md:\n" + "\n".join(unchecked)
+
+
+def test_issue_2685_pr_body_keepalive_task_snapshot_complete() -> None:
+    """Keepalive progress uses the full PR body, not only the auto-status block."""
+    result = subprocess.run(
+        ["node", "-e", _KEEPALIVE_SNAPSHOT_JS, str(REPO_ROOT)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    snap = json.loads(result.stdout)
+    assert snap["total"] > 0
+    assert snap["completed"] == snap["total"]
