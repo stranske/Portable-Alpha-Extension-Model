@@ -434,9 +434,10 @@ def test_main_ambiguous_multi_total_without_combination_never_averages_or_picks_
 
 
 def test_explain_panel_updates_cache_and_exports_when_combination_changes(monkeypatch) -> None:
+    from test_dashboard_explain_results import FakeStreamlit
+
     import dashboard.components.explain_results as explain_module
     import pa_core.llm.result_explain as core_explain
-    from test_dashboard_explain_results import FakeStreamlit
 
     fake_st = FakeStreamlit(button_value=True)
     monkeypatch.setattr(explain_module, "st", fake_st)

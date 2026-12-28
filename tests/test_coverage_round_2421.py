@@ -17,8 +17,8 @@ from pa_core.llm import result_explain
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.sim import internal_pa_financing
 from pa_core.sim.metrics import (
-    _EXTRA_METRICS,
     _EXTRA_METRIC_DEFINITIONS,
+    _EXTRA_METRICS,
     _cvar_tail_values,
     _load_metric_plugins,
     active_return_volatility,

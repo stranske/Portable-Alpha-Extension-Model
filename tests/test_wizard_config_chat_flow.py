@@ -649,6 +649,7 @@ def test_audit_reproduces_config_chat_unscoped_override_without_network(
     """Assert Config Chat isolates API keys per provider and discards legacy unscoped state."""
     import sys
     from types import SimpleNamespace
+
     from dashboard.components import llm_settings
 
     monkeypatch.setitem(

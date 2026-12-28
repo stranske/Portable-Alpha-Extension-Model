@@ -63,6 +63,7 @@ def test_named_context_yields_created_sdk_run(fake_langsmith_run):
 
 def test_reference_requires_created_run_identity():
     from types import SimpleNamespace
+
     from pa_core.llm.tracing import resolve_trace_reference
 
     assert resolve_trace_reference("local-request-uuid") == (None, None)
@@ -133,6 +134,7 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         unknown("installed SDK differs from the reviewed optional-extra pin")
 
     import pandas as pd
+
     from pa_core.llm import result_explain
     from pa_core.llm.provider import LLMProviderConfig
 
