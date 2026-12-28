@@ -121,6 +121,24 @@ def test_same_seed_gives_identical_facts(tmp_path: Path) -> None:
     assert (out1 / "facts.json").read_bytes() == (out2 / "facts.json").read_bytes()
 
 
+def test_sleeve_facts_default_seed_matches_explicit_seed_42(tmp_path: Path) -> None:
+    explicit = tmp_path / "explicit"
+    default = tmp_path / "default"
+    _emit(explicit)
+    rc = sleeve_facts_main(
+        [
+            "--config",
+            str(_CONFIG),
+            "--index-facts",
+            str(_INDEX_FACTS),
+            "--out",
+            str(default),
+        ]
+    )
+    assert rc == 0
+    assert (default / "facts.json").read_bytes() == (explicit / "facts.json").read_bytes()
+
+
 def test_reference_run_grades_level_2() -> None:
     proc = subprocess.run(
         [

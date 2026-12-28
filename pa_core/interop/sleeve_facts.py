@@ -8,6 +8,7 @@ import json
 import platform
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
@@ -159,7 +160,9 @@ def emit_sleeve_facts(
     shutil.copy2(index_facts_path, index_dest)
     index_sha256 = _sha256_hex(index_dest.read_bytes())
 
+    sim_started = time.perf_counter()
     artifacts = run_single(cfg, index_series, RunOptions(seed=seed))
+    wall_ms = (time.perf_counter() - sim_started) * 1000.0
     summary = artifacts.summary
     n_index_facts = len(fact_refs)
 
@@ -225,6 +228,12 @@ def emit_sleeve_facts(
             "platform": sys.platform,
         },
         "warnings": [],
+        "cost": {
+            "usd": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+        },
+        "latency": {"wall_ms": wall_ms},
         "evidence_refs": [],
         "identity_refs": [],
         "recorded_at": recorded_at,
