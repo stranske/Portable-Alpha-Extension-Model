@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import platform
+import re
 import shutil
 import sys
 import time
@@ -34,6 +35,8 @@ _METRICS: tuple[tuple[str, str, str], ...] = (
     ("monthly_MaxDD", "sim.max_drawdown", "ratio"),
 )
 
+_ENTITY_KEY_SEGMENT_RE = re.compile(r"[^a-z0-9]+")
+
 
 def _tool_version() -> str:
     try:
@@ -44,6 +47,40 @@ def _tool_version() -> str:
 
 def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _entity_key_segment(display_name: str) -> str:
+    segment = _ENTITY_KEY_SEGMENT_RE.sub("_", display_name.lower()).strip("_")
+    if not segment or not segment[0].isalnum():
+        raise ValueError(
+            f"agent display name {display_name!r} does not encode to a valid entity key segment"
+        )
+    return segment
+
+
+def _agent_entity_key_segments(agent_names: list[str]) -> dict[str, str]:
+    base_by_name = {name: _entity_key_segment(name) for name in agent_names}
+    names_by_base: dict[str, list[str]] = {}
+    for name, base in base_by_name.items():
+        names_by_base.setdefault(base, []).append(name)
+    segments: dict[str, str] = {}
+    for name in agent_names:
+        base = base_by_name[name]
+        if len(names_by_base[base]) > 1:
+            suffix = _sha256_hex(name.encode("utf-8"))[:8]
+            segment = f"{base}_{suffix}"
+        else:
+            segment = base
+        segments[name] = segment
+    seen: dict[str, str] = {}
+    for name in agent_names:
+        segment = segments[name]
+        if segment in seen and seen[segment] != name:
+            suffix = _sha256_hex(name.encode("utf-8"))[:8]
+            segments[name] = f"{segments[name]}_{suffix}"
+        else:
+            seen[segment] = name
+    return segments
 
 
 def _variable_id(
@@ -166,10 +203,14 @@ def emit_sleeve_facts(
     summary = artifacts.summary
     n_index_facts = len(fact_refs)
 
+    agent_names = [str(row["Agent"]) for _, row in summary.iterrows()]
+    entity_key_by_agent = _agent_entity_key_segments(agent_names)
+
     facts: list[dict[str, Any]] = []
     for _, row in summary.iterrows():
         agent_name = str(row["Agent"])
-        entity_ref = f"portfolio:reference_sleeve_study.{agent_name.lower()}"
+        entity_key = entity_key_by_agent[agent_name]
+        entity_ref = f"portfolio:reference_sleeve_study.{entity_key}"
         for column, ontology_key, unit in _METRICS:
             value = _metric_value(column, float(row[column]))
             facts.append(
