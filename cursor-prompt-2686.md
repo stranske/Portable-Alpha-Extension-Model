@@ -99,9 +99,9 @@ The PR is complete when ALL of these are satisfied:
 ### Recently Attempted Tasks
 Avoid repeating these unless a task needs explicit follow-up:
 
-- Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
-- `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
 - `python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py` passes after the repair.
+- The pull request changes only documentation files for this batch.
+- The PR body lists each repaired finding and the source used to verify it.
 
 ### Suggested Next Task
 - All tasks complete; ready for PR merge when CI is green.

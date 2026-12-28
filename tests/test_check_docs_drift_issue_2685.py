@@ -167,3 +167,20 @@ def test_issue_2685_fix_agent_reports_no_batch_findings() -> None:
     report = json.loads(result.stdout)
     assert report["finding_count"] == 0
     assert report["findings"] == []
+    assert report["batch_count"] == 0
+    assert report["batches"] == []
+    assert INTEROP_DOC in report["docs"]
+    assert report["checks"] == [
+        f"python3 scripts/check_docs_drift.py --json --docs {INTEROP_DOC}",
+        "python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py",
+    ]
+
+
+def test_issue_2685_pr_body_auto_status_tasks_complete() -> None:
+    """PR body template task list must stay reconciled (all boxes checked)."""
+    text = PR_BODY_PATH.read_text(encoding="utf-8")
+    start = text.index("<!-- auto-status-summary:start -->")
+    end = text.index("<!-- auto-status-summary:end -->")
+    section = text[start:end]
+    unchecked = [line for line in section.splitlines() if line.strip().startswith("- [ ]")]
+    assert unchecked == [], "unchecked tasks in pr-2686-body.md:\n" + "\n".join(unchecked)
