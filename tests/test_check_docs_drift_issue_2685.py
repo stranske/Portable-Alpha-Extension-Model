@@ -220,3 +220,17 @@ def test_issue_2685_pr_body_keepalive_task_snapshot_complete() -> None:
     snap = json.loads(result.stdout)
     assert snap["total"] > 0
     assert snap["completed"] == snap["total"]
+
+
+def test_issue_2685_pr_body_details_avoids_duplicate_task_checklists() -> None:
+    """Collapsed issue text must not repeat actionable task checkboxes (keepalive Additional PR tasks)."""
+    text = PR_BODY_PATH.read_text(encoding="utf-8")
+    start = text.index("<details>")
+    end = text.index("</details>")
+    details = text[start:end]
+    checklist_lines = [
+        line for line in details.splitlines() if line.strip().startswith(("- [ ]", "- [x]"))
+    ]
+    assert checklist_lines == [], "duplicate task lists in <details>:\n" + "\n".join(
+        checklist_lines
+    )

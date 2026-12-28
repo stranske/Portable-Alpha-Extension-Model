@@ -74,23 +74,13 @@ Repair only the docs named in this issue for batch `docs-drift-01`:
 - Do not resolve findings outside this batch.
 
 ## Tasks
-- [x] Update `docs/contracts/interoperability-standards.md` so its cited claims match the current tree.
-- [x] Tie every edit in `docs/contracts/interoperability-standards.md` to one listed finding and preserve unrelated wording.
-- [x] Include the relevant before/after claim in the pull request body.
-- [x] Run `scripts/check_docs_drift.py` and the compile check exactly as the Acceptance Criteria give them.
-- [x] Rerun `scripts/docs_drift_fix_agent.py` without `--apply` and read its plan as informational context.
+Completed for batch `docs-drift-01`; authoritative checkboxes live in **Automated Status Summary** above (keepalive dedupes duplicate markdown task lists).
 
 ## Acceptance Criteria
-- [x] `python3 scripts/check_docs_drift.py --json --docs docs/contracts/interoperability-standards.md --only scripts/emit_reference_run.sh` passes after the repair.
-- [x] `python3 -m py_compile scripts/check_docs_drift.py scripts/docs_drift_fix_agent.py` passes after the repair.
-
-- [x] The pull request changes only documentation files for this batch.
-- [x] The PR body lists each repaired finding and the source used to verify it.
+Verified via the acceptance checks in **Automated Status Summary** above and `tests/test_check_docs_drift_issue_2685.py`.
 
 ## Informational Checks
-These commands may still report findings for other batches and should not block this batch once the required checks pass:
-
-- [x] `python3 scripts/docs_drift_fix_agent.py --repo-root . --json --docs docs/contracts/interoperability-standards.md` was reviewed for remaining non-batch findings.
+`python3 scripts/docs_drift_fix_agent.py --repo-root . --json --docs docs/contracts/interoperability-standards.md` was reviewed for remaining non-batch findings (`finding_count: 0`).
 
 ## Implementation Notes
 Use `scripts/docs_drift_fix_agent.py` output for the repair prompt and plan. Evidence trace:
