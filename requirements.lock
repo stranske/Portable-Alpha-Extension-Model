@@ -160,7 +160,7 @@ httpx2==2.18.2
     #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-hypothesis==6.177.3
+hypothesis==6.179.0
     # via portable-alpha-extension-model (pyproject.toml)
 id==1.6.1
     # via twine
@@ -599,7 +599,7 @@ python-dateutil==4.0.0
     #   pandas
 python-discovery==1.9.16
     # via virtualenv
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via pydantic-settings
 python-json-logger==4.2.0
     # via jupyter-events
@@ -642,7 +642,7 @@ referencing==0.37.0
     #   jsonschema
     #   jsonschema-specifications
     #   jupyter-events
-regex==2026.12.23
+regex==2026.12.25
     # via tiktoken
 requests==2.34.2
     # via
@@ -679,7 +679,7 @@ rich==15.0.0
     #   twine
 roman-numerals==4.1.0
     # via sphinx
-rpds-py==2026.9.1
+rpds-py==2026.12.2
     # via
     #   jsonschema
     #   referencing
@@ -786,17 +786,15 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
     #   anthropic
     #   httpcore2
     #   httpx2
-turbohtml==1.17.5
+turbohtml==1.18.1
     # via nbconvert
 twine==7.0.0
     # via portable-alpha-extension-model (pyproject.toml)
-types-pyyaml==6.0.12.20261223
+types-pyyaml==6.0.12.20261226
     # via portable-alpha-extension-model (pyproject.toml)
 typing-extensions==4.16.0
     # via
-    #   altair
     #   anthropic
-    #   anyio
     #   beautifulsoup4
     #   jupyter-client
     #   langchain-core
