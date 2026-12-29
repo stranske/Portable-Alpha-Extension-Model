@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 import types
@@ -150,6 +151,7 @@ class _ResultsStreamlit:
         self.warnings: list[str] = []
         self.infos: list[str] = []
         self.selectboxes: list[tuple[str, list[str], str]] = []
+        self.selectbox_value_keys: list[tuple[str, list[str], str]] = []
         self.subheaders: list[str] = []
         self.markdowns: list[str] = []
         self.dataframes: list[pd.DataFrame] = []
@@ -173,6 +175,7 @@ class _ResultsStreamlit:
         options: list[str],
         index: int = 0,
         key: str | None = None,
+        format_func: object | None = None,
         **_kwargs: object,
     ) -> str:
         chosen = (
@@ -182,7 +185,12 @@ class _ResultsStreamlit:
         )
         if key is not None:
             self.session_state[key] = chosen
-        self.selectboxes.append((label, list(options), chosen))
+        if format_func is not None:
+            display_options = [str(format_func(option)) for option in options]
+        else:
+            display_options = list(options)
+        self.selectboxes.append((label, display_options, chosen))
+        self.selectbox_value_keys.append((label, list(options), chosen))
         return chosen
 
     def slider(self, *_args: object, **kwargs: object) -> object:
@@ -594,13 +602,13 @@ def _write_summary_workbook(path: Path, *, te: float) -> None:
     )
 
 
-def _comparison_fixture(tmp_path: Path) -> dict[str, object]:
+def _comparison_fixture(tmp_path: Path, *, current_at_root: bool = False) -> dict[str, object]:
     runs_root = tmp_path / "runs"
     prior_dir = runs_root / "prior_a"
     alt_dir = runs_root / "prior_b"
-    current_dir = runs_root / "current"
+    current_dir = tmp_path if current_at_root else runs_root / "current"
     for directory in (prior_dir, alt_dir, current_dir):
-        directory.mkdir(parents=True)
+        directory.mkdir(parents=True, exist_ok=True)
 
     prior_a_output = prior_dir / "prior_a.xlsx"
     prior_b_output = alt_dir / "prior_b.xlsx"
@@ -645,6 +653,39 @@ def _comparison_fixture(tmp_path: Path) -> dict[str, object]:
     }
 
 
+def _session_prior_path(
+    module: dict[str, object], current_output: Path, manifest_path: Path
+) -> tuple[str, str]:
+    session_key = module["_compare_with_session_key"](str(current_output))
+    return session_key, str(manifest_path.resolve())
+
+
+def _bind_main_globals(
+    main: object,
+    *,
+    fake_st: _ResultsStreamlit,
+    current_output: Path,
+    current_manifest: Path,
+    summary: pd.DataFrame,
+    render_comparison_panel: object,
+) -> None:
+    main.__globals__.update(
+        {
+            "st": fake_st,
+            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
+            "apply_theme": lambda _theme: None,
+            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
+            "manifest_path_for_output": lambda _xlsx: current_manifest,
+            "_render_explain_results": lambda **_kwargs: None,
+            "_render_comparison_panel": render_comparison_panel,
+            "PLOTS": {"Headline": "headline"},
+            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
+            "render_png_download": lambda *_args, **_kwargs: None,
+            "render_async_export_button": lambda *_args, **_kwargs: None,
+        }
+    )
+
+
 def test_chosen_run_drives_tables_panel_and_packet(tmp_path, monkeypatch) -> None:
     import asyncio
 
@@ -660,11 +701,8 @@ def test_chosen_run_drives_tables_panel_and_packet(tmp_path, monkeypatch) -> Non
     current_output.write_bytes(b"placeholder")
 
     fake_st = _ResultsStreamlit()
-    session_key = module["_compare_with_session_key"](str(current_output))
-    prior_label = module["_earlier_run_label"](
-        json.loads(prior_b_manifest.read_text()), prior_b_manifest
-    )
-    fake_st.session_state[session_key] = prior_label
+    session_key, prior_path = _session_prior_path(module, current_output, prior_b_manifest)
+    fake_st.session_state[session_key] = prior_path
 
     packet_kwargs: dict[str, object] = {}
 
@@ -679,35 +717,41 @@ def test_chosen_run_drives_tables_panel_and_packet(tmp_path, monkeypatch) -> Non
 
     render_comparison = module["_render_comparison_panel"]
     captured_panel: dict[str, object] = {}
+    panel_render_kwargs: dict[str, object] = {}
+
+    def _capture_render_panel(**panel_kwargs: object) -> None:
+        panel_render_kwargs.update(panel_kwargs)
 
     def _render_compare_wrapper(**kwargs: object) -> object:
         captured_panel.update(kwargs)
         return render_comparison(
-            **{**kwargs, "render_panel": lambda **_panel_kwargs: None},
+            **{**kwargs, "render_panel": _capture_render_panel},
         )
 
-    main.__globals__.update(
-        {
-            "st": fake_st,
-            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
-            "apply_theme": lambda _theme: None,
-            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
-            "manifest_path_for_output": lambda _xlsx: current_manifest,
-            "_render_explain_results": lambda **_kwargs: None,
-            "_render_comparison_panel": _render_compare_wrapper,
-            "PLOTS": {"Headline": "headline"},
-            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
-            "render_png_download": lambda *_args, **_kwargs: None,
-            "render_async_export_button": _run_export_button,
-        }
+    _bind_main_globals(
+        main,
+        fake_st=fake_st,
+        current_output=current_output,
+        current_manifest=current_manifest,
+        summary=summary,
+        render_comparison_panel=_render_compare_wrapper,
     )
+    main.__globals__["render_async_export_button"] = _run_export_button
 
     main()
 
     metric_tables = [frame for frame in fake_st.dataframes if "Metric" in frame.columns]
     assert metric_tables
     assert metric_tables[0].loc[0, "Previous"] == pytest.approx(0.05)
+    config_tables = [frame for frame in fake_st.dataframes if "Parameter" in frame.columns]
+    assert config_tables
+    n_sims = config_tables[0].loc[config_tables[0]["Parameter"] == "N_SIMULATIONS"].iloc[0]
+    assert n_sims["Previous"] == 2000
+    assert n_sims["Current"] == 1000
     assert captured_panel["chosen_prior"].manifest_path == prior_b_manifest.resolve()
+    assert panel_render_kwargs["prior_manifest_data"] == json.loads(prior_b_manifest.read_text())
+    assert panel_render_kwargs["prior_summary_df"] is not None
+    assert panel_render_kwargs["prior_summary_df"]["monthly_TE"].iloc[0] == pytest.approx(0.05)
     assert packet_kwargs["prev_manifest"] == json.loads(prior_b_manifest.read_text())
     assert packet_kwargs["prev_summary_df"] is not None
     assert packet_kwargs["prev_summary_df"]["monthly_TE"].iloc[0] == pytest.approx(0.05)
@@ -719,38 +763,31 @@ def test_choosing_another_run_changes_the_table(tmp_path) -> None:
     fixture = _comparison_fixture(tmp_path)
     current_output = fixture["current_output"]
     current_manifest = fixture["current_manifest"]
+    prior_a_manifest = fixture["prior_a_manifest"]
     prior_b_manifest = fixture["prior_b_manifest"]
     summary = fixture["summary"]
-
-    fake_st = _ResultsStreamlit()
-    session_key = module["_compare_with_session_key"](str(current_output))
-    prior_label = module["_earlier_run_label"](
-        json.loads(prior_b_manifest.read_text()), prior_b_manifest
-    )
-    fake_st.session_state[session_key] = prior_label
-
     current_output.write_bytes(b"placeholder")
 
-    main.__globals__.update(
-        {
-            "st": fake_st,
-            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
-            "apply_theme": lambda _theme: None,
-            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
-            "manifest_path_for_output": lambda _xlsx: current_manifest,
-            "_render_explain_results": lambda **_kwargs: None,
-            "_render_comparison_panel": lambda **_kwargs: None,
-            "PLOTS": {"Headline": "headline"},
-            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
-            "render_png_download": lambda *_args, **_kwargs: None,
-            "render_async_export_button": lambda *_args, **_kwargs: None,
-        }
-    )
+    def _metric_previous_for(manifest_path: Path) -> float:
+        fake_st = _ResultsStreamlit()
+        session_key, prior_path = _session_prior_path(module, current_output, manifest_path)
+        fake_st.session_state[session_key] = prior_path
+        _bind_main_globals(
+            main,
+            fake_st=fake_st,
+            current_output=current_output,
+            current_manifest=current_manifest,
+            summary=summary,
+            render_comparison_panel=lambda **_kwargs: None,
+        )
+        main()
+        metric_tables = [frame for frame in fake_st.dataframes if "Metric" in frame.columns]
+        assert metric_tables
+        return float(metric_tables[0].loc[0, "Previous"])
 
-    main()
-
-    metric_tables = [frame for frame in fake_st.dataframes if "Metric" in frame.columns]
-    assert metric_tables[0].loc[0, "Previous"] == pytest.approx(0.05)
+    assert _metric_previous_for(prior_a_manifest) == pytest.approx(0.02)
+    assert _metric_previous_for(prior_b_manifest) == pytest.approx(0.05)
+    assert _metric_previous_for(prior_a_manifest) != _metric_previous_for(prior_b_manifest)
 
 
 def test_different_seed_is_named(tmp_path) -> None:
@@ -763,27 +800,17 @@ def test_different_seed_is_named(tmp_path) -> None:
     summary = fixture["summary"]
 
     fake_st = _ResultsStreamlit()
-    session_key = module["_compare_with_session_key"](str(current_output))
-    prior_label = module["_earlier_run_label"](
-        json.loads(prior_b_manifest.read_text()), prior_b_manifest
-    )
-    fake_st.session_state[session_key] = prior_label
+    session_key, prior_path = _session_prior_path(module, current_output, prior_b_manifest)
+    fake_st.session_state[session_key] = prior_path
     current_output.write_bytes(b"placeholder")
 
-    main.__globals__.update(
-        {
-            "st": fake_st,
-            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
-            "apply_theme": lambda _theme: None,
-            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
-            "manifest_path_for_output": lambda _xlsx: current_manifest,
-            "_render_explain_results": lambda **_kwargs: None,
-            "_render_comparison_panel": lambda **_kwargs: None,
-            "PLOTS": {"Headline": "headline"},
-            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
-            "render_png_download": lambda *_args, **_kwargs: None,
-            "render_async_export_button": lambda *_args, **_kwargs: None,
-        }
+    _bind_main_globals(
+        main,
+        fake_st=fake_st,
+        current_output=current_output,
+        current_manifest=current_manifest,
+        summary=summary,
+        render_comparison_panel=lambda **_kwargs: None,
     )
 
     main()
@@ -804,27 +831,17 @@ def test_manifests_are_not_changed(tmp_path) -> None:
     before_prior = prior_a_manifest.read_text()
 
     fake_st = _ResultsStreamlit()
-    session_key = module["_compare_with_session_key"](str(current_output))
-    prior_label = module["_earlier_run_label"](
-        json.loads(prior_a_manifest.read_text()), prior_a_manifest
-    )
-    fake_st.session_state[session_key] = prior_label
+    session_key, prior_path = _session_prior_path(module, current_output, prior_a_manifest)
+    fake_st.session_state[session_key] = prior_path
     current_output.write_bytes(b"placeholder")
 
-    main.__globals__.update(
-        {
-            "st": fake_st,
-            "render_settings_sidebar": lambda _default: (str(current_output), "theme.toml"),
-            "apply_theme": lambda _theme: None,
-            "load_results_workbook": lambda *_args, **_kwargs: (summary, None),
-            "manifest_path_for_output": lambda _xlsx: current_manifest,
-            "_render_explain_results": lambda **_kwargs: None,
-            "_render_comparison_panel": lambda **_kwargs: None,
-            "PLOTS": {"Headline": "headline"},
-            "_get_plot_fn": lambda _name: lambda frame: {"rows": len(frame)},
-            "render_png_download": lambda *_args, **_kwargs: None,
-            "render_async_export_button": lambda *_args, **_kwargs: None,
-        }
+    _bind_main_globals(
+        main,
+        fake_st=fake_st,
+        current_output=current_output,
+        current_manifest=current_manifest,
+        summary=summary,
+        render_comparison_panel=lambda **_kwargs: None,
     )
 
     main()
@@ -1088,6 +1105,298 @@ def test_render_compare_with_selector_caches_discovery_across_reruns(
     assert first == second == fixture["prior_a_manifest"].resolve()
 
 
+def _compare_with_app(render_selector, xlsx, manifest_data, manifest_path) -> None:
+    import streamlit as st
+
+    chosen = render_selector(
+        xlsx=xlsx, manifest_data=manifest_data, current_manifest_path=manifest_path
+    )
+    st.text(str(chosen))
+
+
+def test_compare_with_restores_saved_label_from_before_main_merge(tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    fixture = _comparison_fixture(tmp_path)
+    current_output = str(fixture["current_output"])
+    current_manifest_path = fixture["current_manifest"]
+    module = _load_results_module()
+    session_key = module["_compare_with_session_key"](current_output)
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            module["_render_compare_with_selector"],
+            current_output,
+            json.loads(current_manifest_path.read_text()),
+            current_manifest_path,
+        ),
+    )
+    saved_label = "2026-01-02 00:00 UTC — prior_b.xlsx"
+    app.session_state[session_key] = saved_label
+    app.run()
+
+    selected_path = str(fixture["prior_b_manifest"].resolve())
+    assert not app.exception
+    assert saved_label in app.selectbox[0].options
+    assert app.session_state[session_key] == selected_path
+    assert app.text[0].value == selected_path
+
+
+def test_compare_with_reports_capital_change_between_seeded_cli_runs(tmp_path: Path) -> None:
+    import yaml
+    from streamlit.testing.v1 import AppTest
+
+    from pa_core.pa import main as run_cli
+    from pa_core.reporting.run_diff import build_run_diff
+
+    index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
+    for capital in (200, 300):
+        run_dir = tmp_path / f"run{capital}"
+        run_dir.mkdir()
+        config_path = run_dir / "scenario.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "N_SIMULATIONS": 8,
+                    "N_MONTHS": 3,
+                    "financing_mode": "broadcast",
+                    "analysis_mode": "single_with_sensitivity",
+                    "external_pa_capital": capital,
+                }
+            )
+        )
+        run_cli(
+            [
+                "run",
+                "--seed",
+                "42",
+                "--config",
+                str(config_path),
+                "--index",
+                str(index_path),
+                "--output",
+                str(run_dir / "results.xlsx"),
+            ]
+        )
+
+    module = _load_results_module()
+    current_output = tmp_path / "run300" / "results.xlsx"
+    current_manifest_path = current_output.with_name("manifest.json")
+    current_manifest = json.loads(current_manifest_path.read_text())
+    prior_manifest_path = (tmp_path / "run200" / "manifest.json").resolve()
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            module["_render_compare_with_selector"],
+            str(current_output),
+            current_manifest,
+            current_manifest_path,
+        ),
+    ).run()
+    assert not app.exception
+    assert app.selectbox[0].value == "None"
+    assert len(app.selectbox[0].options) == 2
+    app.selectbox[0].set_value(str(prior_manifest_path)).run()
+    assert not app.exception
+    assert app.text[0].value == str(prior_manifest_path)
+
+    prior = module["_resolve_chosen_prior_run"](Path(app.text[0].value))
+    assert prior.manifest["seed"] == current_manifest["seed"] == 42
+    assert prior.summary is not None and not prior.summary.empty
+    config_diff, _ = build_run_diff(
+        current_manifest,
+        prior.manifest,
+        pd.read_excel(current_output, sheet_name="Summary"),
+        prior.summary,
+    )
+    capital_diff = config_diff.set_index("Parameter").loc["external_pa_capital"]
+    assert tuple(capital_diff[["Current", "Previous", "Delta"]]) == (300, 200, 100)
+
+
+def test_compare_with_refreshes_cached_label_when_explicit_manifest_changes(tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    fixture = _comparison_fixture(tmp_path)
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+    explicit_manifest = fixture["prior_a_manifest"].resolve()
+
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            _load_results_module()["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current_manifest,
+            current_manifest_path,
+        ),
+    ).run()
+    assert not app.exception
+    original_label = "2026-01-01 00:00 UTC — prior_a.xlsx"
+    assert original_label in app.selectbox[0].options
+
+    prior_stat = explicit_manifest.stat()
+    prior_payload = json.loads(explicit_manifest.read_text())
+    prior_payload["timestamp"] = "2026-01-01T01:00:00+00:00"
+    explicit_manifest.write_text(json.dumps(prior_payload))
+    os.utime(explicit_manifest, ns=(prior_stat.st_atime_ns, prior_stat.st_mtime_ns + 1_000_000_000))
+    app.run()
+
+    assert not app.exception
+    assert original_label not in app.selectbox[0].options
+    assert "2026-01-01 01:00 UTC — prior_a.xlsx" in app.selectbox[0].options
+    assert app.selectbox[0].value == str(explicit_manifest)
+    assert app.text[0].value == str(explicit_manifest)
+
+
+@pytest.mark.parametrize("selected_discovered", [False, True], ids=["default", "manual-selection"])
+def test_compare_with_refreshes_cache_when_explicit_manifest_link_is_retargeted(
+    tmp_path: Path, selected_discovered: bool
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    fixture = _comparison_fixture(tmp_path)
+    current_path = fixture["current_manifest"]
+    current = json.loads(current_path.read_text())
+    external_dir = tmp_path / "external"
+    first = external_dir / "manifest-a.json"
+    second = external_dir / "manifest-b.json"
+    for manifest, output in ((first, "external-a.xlsx"), (second, "external-b.xlsx")):
+        _write_valid_manifest(
+            manifest,
+            timestamp="2026-01-01T00:00:00+00:00",
+            seed=42,
+            config={"N_SIMULATIONS": 1000},
+            output_path=external_dir / output,
+        )
+    stat = first.stat()
+    os.utime(second, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    previous_link = external_dir / "previous.json"
+    previous_link.symlink_to(first)
+    current["previous_run"] = str(previous_link)
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            _load_results_module()["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current,
+            current_path,
+        ),
+    ).run()
+    assert not app.exception
+    assert app.text[0].value == str(first)
+
+    discovered = str(fixture["prior_b_manifest"].resolve())
+    if selected_discovered:
+        app.selectbox[0].set_value(discovered).run()
+        assert not app.exception
+        assert app.text[0].value == discovered
+
+    previous_link.unlink()
+    previous_link.symlink_to(second)
+    app.run()
+
+    assert not app.exception
+    expected_selection = discovered if selected_discovered else str(second)
+    assert app.selectbox[0].value == expected_selection
+    assert app.text[0].value == expected_selection
+    assert "2026-01-01 00:00 UTC — external-a.xlsx" not in app.selectbox[0].options
+    assert "2026-01-01 00:00 UTC — external-b.xlsx" in app.selectbox[0].options
+    next_selection = str(second) if selected_discovered else discovered
+    app.selectbox[0].set_value(next_selection).run()
+    assert not app.exception
+    assert app.text[0].value == next_selection
+
+
+@pytest.mark.parametrize("current_at_root", [False, True], ids=["sibling", "nested"])
+def test_compare_with_keeps_selected_run_when_discovery_changes_its_label(
+    tmp_path: Path, current_at_root: bool
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    module = _load_results_module()
+    fixture = _comparison_fixture(tmp_path, current_at_root=current_at_root)
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+    selected_manifest = fixture["prior_b_manifest"].resolve()
+
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            module["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current_manifest,
+            current_manifest_path,
+        ),
+    ).run()
+    assert not app.exception
+    assert app.text[0].value == str(fixture["prior_a_manifest"].resolve())
+    original_label = "2026-01-02 00:00 UTC — prior_b.xlsx"
+    assert original_label in app.selectbox[0].options
+    app.selectbox[0].set_value(str(selected_manifest)).run()
+    assert not app.exception
+    assert app.text[0].value == str(selected_manifest)
+
+    new_run_dir = selected_manifest.parent.with_name("prior_c")
+    runs_dir = new_run_dir.parent
+    runs_stat = runs_dir.stat()
+    new_output = new_run_dir / "prior_b.xlsx"
+    _write_valid_manifest(
+        new_run_dir / "manifest.json",
+        timestamp="2026-01-02T00:00:30+00:00",
+        seed=42,
+        config={"N_SIMULATIONS": 1000},
+        output_path=new_output,
+    )
+    _write_summary_workbook(new_output, te=0.01)
+    os.utime(runs_dir, ns=(runs_stat.st_atime_ns, runs_stat.st_mtime_ns + 1_000_000_000))
+
+    app.run()
+    assert not app.exception
+    assert original_label not in app.selectbox[0].options
+    assert "2026-01-02 00:00:00 UTC — prior_b.xlsx" in app.selectbox[0].options
+    assert "2026-01-02 00:00:30 UTC — prior_b.xlsx" in app.selectbox[0].options
+    assert app.text[0].value == str(selected_manifest)
+    app.selectbox[0].set_value(str(new_run_dir / "manifest.json")).run()
+    assert not app.exception
+    assert app.text[0].value == str(new_run_dir / "manifest.json")
+
+
+def test_compare_with_falls_back_to_explicit_previous_run_when_selection_disappears(
+    tmp_path: Path,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    fixture = _comparison_fixture(tmp_path)
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+    selected_manifest = fixture["prior_b_manifest"].resolve()
+    explicit_manifest = fixture["prior_a_manifest"].resolve()
+
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            _load_results_module()["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current_manifest,
+            current_manifest_path,
+        ),
+    ).run()
+    assert not app.exception
+    assert app.text[0].value == str(explicit_manifest)
+    app.selectbox[0].set_value(str(selected_manifest)).run()
+    assert not app.exception
+    assert app.text[0].value == str(selected_manifest)
+
+    selected_manifest.parent.rename(selected_manifest.parent.with_name(".archived_prior_b"))
+    app.run()
+
+    assert not app.exception
+    assert app.selectbox[0].options == ["None", "2026-01-01 00:00 UTC — prior_a.xlsx"]
+    assert app.selectbox[0].value == str(explicit_manifest)
+    assert app.text[0].value == str(explicit_manifest)
+
+
 def _same_minute_prior_fixture(
     tmp_path: Path,
     *,
@@ -1155,6 +1464,155 @@ def _assert_compare_with_label_resolves_manifest(
         current_manifest_path=current_manifest_path,
     )
     assert chosen == manifest_path.resolve()
+
+
+def test_compare_with_display_labels_disambiguate_same_parent_name_under_different_ancestors(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    uniquify = module["_earlier_run_options_with_unique_labels"]
+    display_labels = module["_compare_with_display_labels"]
+    shared_label = "2026-01-01 12:00 UTC — results.xlsx"
+    instant = module["_manifest_instant"](
+        {"timestamp": "2026-01-01T12:00:05+00:00"}, tmp_path / "manifest.json"
+    )
+    options = uniquify(
+        [
+            module["_EarlierRunOption"](
+                manifest_path=tmp_path / batch / "run" / "manifest.json",
+                label=shared_label,
+                sort_instant=instant,
+            )
+            for batch in ("batch_a", "batch_b")
+        ]
+    )
+    labels = display_labels(options)
+    assert len(set(labels.values())) == 2
+    assert "batch_a" in labels[str(options[0].manifest_path)]
+    assert "batch_b" in labels[str(options[1].manifest_path)]
+
+
+def test_discover_earlier_run_options_keeps_two_levels_below_current_directory(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+    project_dir = tmp_path / "workspace" / "project"
+    nested_dir = project_dir / "runs" / "older"
+    nested_dir.mkdir(parents=True)
+    nested_out = nested_dir / "older.xlsx"
+    _write_summary_workbook(nested_out, te=0.01)
+    _write_valid_manifest(
+        nested_dir / "manifest.json",
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=1,
+        config={"N_SIMULATIONS": 100},
+        output_path=nested_out,
+    )
+    current_out = project_dir / "current.xlsx"
+    _write_summary_workbook(current_out, te=0.02)
+    current_manifest = project_dir / "manifest.json"
+    _write_valid_manifest(
+        current_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=2,
+        config={"N_SIMULATIONS": 200},
+        output_path=current_out,
+    )
+    options = discover(current_manifest, json.loads(current_manifest.read_text()))
+    assert [opt.manifest_path for opt in options] == [(nested_dir / "manifest.json").resolve()]
+
+
+def test_load_readable_manifest_skips_invalid_utf8(tmp_path: Path) -> None:
+    module = _load_results_module()
+    load_manifest = module["_load_readable_manifest"]
+    bad = tmp_path / "manifest.json"
+    bad.write_bytes(b"\xff\xfe not utf-8")
+    assert load_manifest(bad) is None
+
+
+def test_discover_earlier_run_options_sorts_mixed_naive_and_aware_timestamps(
+    tmp_path: Path,
+) -> None:
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+    current_dir = tmp_path / "current"
+    prior_a_dir = tmp_path / "prior_naive"
+    prior_b_dir = tmp_path / "prior_aware"
+    for directory in (current_dir, prior_a_dir, prior_b_dir):
+        directory.mkdir(parents=True)
+
+    shared_output_name = "run.xlsx"
+    for directory, timestamp in (
+        (prior_a_dir, "2026-01-01T10:00:00"),
+        (prior_b_dir, "2026-01-01T11:00:00+00:00"),
+    ):
+        out = directory / shared_output_name
+        _write_summary_workbook(out, te=0.01)
+        _write_valid_manifest(
+            directory / "manifest.json",
+            timestamp=timestamp,
+            seed=1,
+            config={"N_SIMULATIONS": 100},
+            output_path=out,
+        )
+
+    current_out = current_dir / "current.xlsx"
+    _write_summary_workbook(current_out, te=0.02)
+    current_manifest = current_dir / "manifest.json"
+    _write_valid_manifest(
+        current_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=2,
+        config={"N_SIMULATIONS": 200},
+        output_path=current_out,
+    )
+    current_payload = json.loads(current_manifest.read_text())
+
+    options = discover(current_manifest, current_payload)
+    assert len(options) == 2
+    assert options[0].sort_instant.tzinfo is not None
+    assert options[1].sort_instant.tzinfo is not None
+    assert options[0].sort_instant > options[1].sort_instant
+
+
+def test_render_compare_with_selector_resolves_duplicate_labels_by_path(tmp_path: Path) -> None:
+    module = _load_results_module()
+    render_selector = module["_render_compare_with_selector"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+    prior_a_manifest = fixture["prior_a_manifest"]
+    prior_b_manifest = fixture["prior_b_manifest"]
+
+    dup_instant = "2026-01-01T12:00:00+00:00"
+    for manifest_path in (prior_a_manifest, prior_b_manifest):
+        payload = json.loads(manifest_path.read_text())
+        payload["timestamp"] = dup_instant
+        prior_a_output = prior_a_manifest.parent / "shared_name.xlsx"
+        prior_b_output = prior_b_manifest.parent / "shared_name.xlsx"
+        if manifest_path == prior_a_manifest:
+            _write_summary_workbook(prior_a_output, te=0.02)
+            payload["cli_args"]["output"] = str(prior_a_output)
+            payload["artifact_paths"] = {"output": prior_a_output.name}
+        else:
+            _write_summary_workbook(prior_b_output, te=0.05)
+            payload["cli_args"]["output"] = str(prior_b_output)
+            payload["artifact_paths"] = {"output": prior_b_output.name}
+        manifest_path.write_text(json.dumps(payload))
+
+    fake_st = _ResultsStreamlit()
+    session_key = module["_compare_with_session_key"](str(current_output))
+    fake_st.session_state[session_key] = str(prior_b_manifest.resolve())
+    render_selector.__globals__["st"] = fake_st
+
+    chosen = render_selector(
+        xlsx=str(current_output),
+        manifest_data=current_manifest,
+        current_manifest_path=current_manifest_path,
+    )
+    assert chosen == prior_b_manifest.resolve()
 
 
 def test_earlier_run_options_with_unique_labels_disambiguates_collisions() -> None:
@@ -1276,6 +1734,12 @@ def test_render_compare_with_selector_shows_unique_labels_for_same_minute_runs(
     assert labels[0] == "None"
     assert len(labels) == 3
     assert len(set(labels)) == len(labels)
+    value_entry = next(
+        entry for entry in fake_st.selectbox_value_keys if entry[0] == "Compare with"
+    )
+    assert value_entry[1][0] == "None"
+    assert all(Path(value).name == "manifest.json" for value in value_entry[1][1:])
+    assert len(value_entry[1]) == 3
 
 
 def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None:
@@ -1331,3 +1795,215 @@ def test_earlier_runs_in_the_same_minute_stay_selectable(tmp_path: Path) -> None
             prior_manifest,
             second_labels[prior_manifest.resolve()],
         )
+
+
+def test_discovered_and_explicit_previous_run_manifest_both_selectable(tmp_path: Path) -> None:
+    """A discovered ``manifest.json`` and a same-area ``previous_run`` file stay distinct."""
+    module = _load_results_module()
+    discover = module["_discover_earlier_run_options"]
+    render_selector = module["_render_compare_with_selector"]
+    display_labels = module["_compare_with_display_labels"]
+
+    project_dir = tmp_path / "project"
+    discovered_dir = project_dir / "older_run"
+    discovered_dir.mkdir(parents=True)
+    discovered_out = discovered_dir / "older.xlsx"
+    _write_summary_workbook(discovered_out, te=0.01)
+    discovered_manifest = discovered_dir / "manifest.json"
+    _write_valid_manifest(
+        discovered_manifest,
+        timestamp="2026-01-01T00:00:00+00:00",
+        seed=1,
+        config={"N_SIMULATIONS": 100},
+        output_path=discovered_out,
+    )
+
+    explicit_manifest = project_dir / "previous_run_manifest.json"
+    explicit_out = project_dir / "explicit.xlsx"
+    _write_summary_workbook(explicit_out, te=0.02)
+    _write_valid_manifest(
+        explicit_manifest,
+        timestamp="2026-01-01T12:00:00+00:00",
+        seed=2,
+        config={"N_SIMULATIONS": 150},
+        output_path=explicit_out,
+    )
+
+    current_out = project_dir / "current.xlsx"
+    _write_summary_workbook(current_out, te=0.03)
+    current_manifest = project_dir / "manifest.json"
+    _write_valid_manifest(
+        current_manifest,
+        timestamp="2026-01-02T00:00:00+00:00",
+        seed=3,
+        config={"N_SIMULATIONS": 200},
+        output_path=current_out,
+        previous_run=str(explicit_manifest),
+    )
+    payload = json.loads(current_manifest.read_text())
+
+    options = discover(current_manifest, payload)
+    assert {opt.manifest_path.resolve() for opt in options} == {
+        discovered_manifest.resolve(),
+        explicit_manifest.resolve(),
+    }
+
+    fake_st = _ResultsStreamlit()
+    render_selector.__globals__["st"] = fake_st
+    render_selector(
+        xlsx=str(current_out),
+        manifest_data=payload,
+        current_manifest_path=current_manifest,
+    )
+    value_entry = next(
+        entry for entry in fake_st.selectbox_value_keys if entry[0] == "Compare with"
+    )
+    path_values = value_entry[1]
+    assert path_values[0] == "None"
+    assert {Path(value).resolve() for value in path_values[1:]} == {
+        discovered_manifest.resolve(),
+        explicit_manifest.resolve(),
+    }
+
+    for manifest_path in (discovered_manifest, explicit_manifest):
+        session_key = module["_compare_with_session_key"](str(current_out))
+        fake_st = _ResultsStreamlit()
+        fake_st.session_state[session_key] = str(manifest_path.resolve())
+        render_selector.__globals__["st"] = fake_st
+        chosen = render_selector(
+            xlsx=str(current_out),
+            manifest_data=payload,
+            current_manifest_path=current_manifest,
+        )
+        assert chosen == manifest_path.resolve()
+
+    label_map = display_labels(options)
+    for manifest_path in (discovered_manifest, explicit_manifest):
+        resolved = manifest_path.resolve()
+        _assert_compare_with_label_resolves_manifest(
+            module,
+            {
+                "current_output": current_out,
+                "current_manifest": current_manifest,
+            },
+            resolved,
+            label_map[str(resolved)],
+        )
+
+
+def test_compare_with_preserves_explicit_previous_run_with_matching_timestamp(
+    tmp_path: Path,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    fixture = _comparison_fixture(tmp_path)
+    current_path = fixture["current_manifest"]
+    current = json.loads(current_path.read_text())
+    explicit_path = fixture["prior_a_manifest"]
+    explicit = json.loads(explicit_path.read_text())
+    explicit["timestamp"] = current["timestamp"]
+    explicit_path.write_text(json.dumps(explicit))
+
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            _load_results_module()["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current,
+            current_path,
+        ),
+    ).run()
+
+    assert not app.exception
+    assert app.text[0].value == str(explicit_path.resolve())
+    assert len(app.selectbox[0].options) == 3
+    discovered_path = str(fixture["prior_b_manifest"].resolve())
+    app.selectbox[0].set_value(discovered_path).run()
+    assert not app.exception
+    assert app.text[0].value == discovered_path
+
+
+def test_compare_with_lists_an_explicit_alias_to_a_discovered_run_once(tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    timestamp = "2026-01-01T12:00:05+00:00"
+    fixture = _same_minute_prior_fixture(
+        tmp_path,
+        prior_specs=(("explicit", timestamp), ("discovered", timestamp)),
+        current_timestamp="2026-01-01T12:01:00+00:00",
+    )
+    explicit_manifest, discovered_manifest = fixture["prior_manifests"]
+    previous_alias = tmp_path / "previous.json"
+    previous_alias.symlink_to(explicit_manifest)
+    current_path = fixture["current_manifest"]
+    current = json.loads(current_path.read_text())
+    current["previous_run"] = str(previous_alias)
+
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            _load_results_module()["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current,
+            current_path,
+        ),
+    ).run()
+
+    assert not app.exception
+    assert set(app.selectbox[0].options) == {
+        "None",
+        "2026-01-01 12:00:05 UTC — shared_output.xlsx (explicit)",
+        "2026-01-01 12:00:05 UTC — shared_output.xlsx (discovered)",
+    }
+    assert len(app.selectbox[0].options) == 3
+    assert app.text[0].value == str(explicit_manifest.resolve())
+    app.selectbox[0].set_value(str(discovered_manifest.resolve())).run()
+    assert not app.exception
+    assert app.text[0].value == str(discovered_manifest.resolve())
+
+
+def test_compare_with_selects_explicit_and_discovered_manifests_with_colliding_labels(
+    tmp_path: Path,
+) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    timestamp = "2026-01-01T12:00:05+00:00"
+    fixture = _same_minute_prior_fixture(
+        tmp_path,
+        prior_specs=(("explicit", timestamp), ("discovered", timestamp)),
+        current_timestamp="2026-01-01T12:01:00+00:00",
+    )
+    explicit_manifest, discovered_manifest = fixture["prior_manifests"]
+    explicit_manifest = explicit_manifest.rename(
+        discovered_manifest.with_name("previous_run_manifest.json")
+    )
+    explicit_payload = json.loads(explicit_manifest.read_text())
+    explicit_payload["artifact_paths"]["output"] = explicit_payload["cli_args"]["output"]
+    explicit_manifest.write_text(json.dumps(explicit_payload))
+    _write_summary_workbook(Path(explicit_payload["cli_args"]["output"]), te=0.01)
+    current_manifest_path = fixture["current_manifest"]
+    current_manifest = json.loads(current_manifest_path.read_text())
+    current_manifest["previous_run"] = str(explicit_manifest)
+
+    module = _load_results_module()
+    app = AppTest.from_function(
+        _compare_with_app,
+        args=(
+            module["_render_compare_with_selector"],
+            str(fixture["current_output"]),
+            current_manifest,
+            current_manifest_path,
+        ),
+    ).run()
+
+    assert not app.exception
+    assert app.text[0].value == str(explicit_manifest)
+    labels = app.selectbox[0].options
+    assert len(labels) == len(set(labels)) == 3
+    for manifest, expected_te in ((discovered_manifest, 0.02), (explicit_manifest, 0.01)):
+        app.selectbox[0].set_value(str(manifest)).run()
+        assert not app.exception
+        assert app.text[0].value == str(manifest)
+        chosen = module["_resolve_chosen_prior_run"](Path(app.text[0].value))
+        assert chosen.summary is not None
+        assert chosen.summary["monthly_TE"].tolist() == [expected_te]
