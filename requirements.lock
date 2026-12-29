@@ -794,7 +794,9 @@ types-pyyaml==6.0.12.20261223
     # via portable-alpha-extension-model (pyproject.toml)
 typing-extensions==4.16.0
     # via
+    #   altair
     #   anthropic
+    #   anyio
     #   beautifulsoup4
     #   jupyter-client
     #   langchain-core
