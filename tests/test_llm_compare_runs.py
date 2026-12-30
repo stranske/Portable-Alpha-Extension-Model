@@ -451,6 +451,588 @@ def test_compare_runs_reordered_two_combination_summaries_show_zero_delta(
 
 
 @pytest.mark.parametrize(
+    ("selected", "expected_prior"),
+    [("Run0", "Run1"), ("Run1", "Run0")],
+)
+def test_compare_runs_reversed_real_sweep_grid_matches_by_parameter_point(
+    monkeypatch, selected: str, expected_prior: str
+) -> None:
+    """Two identical real sweeps with reversed grid order must match by parameter point."""
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    import pa_core.llm.compare_runs as compare_runs_module
+    from pa_core.config import ModelConfig, SweepConfig, SweepParameter
+    from pa_core.data import load_index_returns
+    from pa_core.reporting.sweep_excel import consolidate_sweep_summary
+    from pa_core.sweep import SweepRunner
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_series = load_index_returns(str(repo_root / "data" / "sp500tr_fred_divyield.csv"))
+    base_kwargs: dict[str, object] = {
+        "N_SIMULATIONS": 100,
+        "N_MONTHS": 24,
+        "financing_mode": "broadcast",
+        "external_pa_capital": 400.0,
+        "internal_pa_capital": 600.0,
+        "active_ext_capital": 0.0,
+    }
+    cfg_forward = ModelConfig(
+        **base_kwargs,
+        sweep=SweepConfig(
+            method="grid",
+            parameters={"theta_extpa": SweepParameter(values=[0.0, 1.0])},
+        ),
+    )
+    cfg_reversed = ModelConfig(
+        **base_kwargs,
+        sweep=SweepConfig(
+            method="grid",
+            parameters={"theta_extpa": SweepParameter(values=[1.0, 0.0])},
+        ),
+    )
+
+    current_summary = consolidate_sweep_summary(SweepRunner(cfg_forward, idx_series, seed=42).run())
+    prior_summary = consolidate_sweep_summary(SweepRunner(cfg_reversed, idx_series, seed=42).run())
+    current_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.0, 1.0]}}}
+        },
+    }
+    prior_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [1.0, 0.0]}}}
+        },
+    }
+
+    # Sanity check: the two parameter points really have distinct Total metrics.
+    run0_metrics = build_metric_catalog(current_summary, combination="Run0")
+    run1_metrics = build_metric_catalog(current_summary, combination="Run1")
+    assert run0_metrics != run1_metrics
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Matched parameter comparison",
+    )
+
+    text, trace_url, payload = compare_runs_module.compare_runs(
+        current_summary=current_summary,
+        current_manifest=current_manifest,
+        prior_summary=prior_summary,
+        prior_manifest=prior_manifest,
+        combination=selected,
+        questions="Did risk change?",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+    )
+
+    assert text == "Matched parameter comparison"
+    assert trace_url is None
+    assert payload.status == "success"
+    assert payload.combination == selected
+    assert payload.prior_combination == expected_prior
+    assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+    assert len(recorded_prompts) == 1
+    assert len(fleet_events) == 1
+    assert fleet_events[0].metric_delta == pytest.approx(0.0)
+    assert fleet_events[0].extra["combination"] == selected
+    assert fleet_events[0].extra["prior_combination"] == expected_prior
+    assert '"theta_extpa":' in recorded_prompts[0]
+
+    # Also verify pure DataFrame column inference (no sweep metadata in manifests)
+    # and heuristic fallback text output.
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    fallback_text, _, fallback_payload = compare_runs_module.compare_runs(
+        current_summary=current_summary,
+        current_manifest={"seed": 42},
+        prior_summary=prior_summary,
+        prior_manifest={"seed": 42},
+        combination=selected,
+        questions="Did risk change?",
+    )
+    assert fallback_payload.status == "fallback"
+    assert fallback_payload.combination == selected
+    assert fallback_payload.prior_combination == expected_prior
+    assert f"Combination: current={selected}, prior={expected_prior}" in fallback_text
+    assert "delta=+0.0000%" in fallback_text
+    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+
+
+def _parameterized_sweep_summary(
+    points: list[tuple[str, dict[str, object], float, float]],
+    *,
+    use_combination_id: bool = False,
+) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for combo, params, te, cvar in points:
+        combo_key = "combination_id" if use_combination_id else "Combination"
+        combo_val: object = int(combo.removeprefix("Run")) if use_combination_id else combo
+        rows.append(
+            {
+                "Agent": "Base",
+                combo_key: combo_val,
+                **params,
+                "monthly_TE": 0.0,
+                "monthly_CVaR": -0.02,
+                "monthly_BreachProb": 0.0,
+            }
+        )
+        rows.append(
+            {
+                "Agent": "Total",
+                combo_key: combo_val,
+                **params,
+                "monthly_TE": te,
+                "monthly_CVaR": cvar,
+                "monthly_BreachProb": 0.05,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_compare_runs_sweep_parameter_point_missing_withholds_without_ordinal_fallback(
+    monkeypatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Explicit override comparison",
+    )
+
+    # Run0 exists on both sides by ordinal, but theta_extpa=0.5 is absent in prior.
+    text, trace_url, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination="Run0",
+        questions="Did risk change?",
+    )
+    assert recorded_prompts == []
+    assert trace_url is None
+    assert text.startswith("Comparison withheld:")
+    assert "theta_extpa=0.5" in text
+    guidance = text.split("Guidance:")[-1]
+    assert "Run1" in guidance
+    assert "Run0" not in guidance
+    assert payload.status == "withheld"
+    assert payload.error_category == "missing_prior_combination"
+    assert payload.metric_catalog_a == {}
+    assert payload.metric_catalog_b == {}
+    assert fleet_events[-1].metric_delta is None
+
+    # Explicit prior_combination override is still honored when requested directly.
+    override_text, _, override_payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination="Run0",
+        prior_combination="Run0",
+        questions="Compare different points explicitly?",
+    )
+    assert override_text == "Explicit override comparison"
+    assert override_payload.status == "success"
+    assert override_payload.combination == "Run0"
+    assert override_payload.prior_combination == "Run0"
+    assert override_payload.metric_catalog_a["monthly_TE"] == pytest.approx(0.012)
+    assert override_payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.010)
+
+
+def test_compare_runs_sweep_parameter_point_duplicate_in_prior_withholds_as_ambiguous(
+    monkeypatch,
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run2", {"theta_extpa": 0.5}, 0.013, -0.033),
+        ]
+    )
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination="Run0",
+        questions="Did risk change?",
+    )
+    assert recorded_prompts == []
+    assert text.startswith("Comparison withheld:")
+    assert "theta_extpa=0.5" in text
+    assert payload.status == "withheld"
+    assert payload.error_category == "ambiguous_prior_combination"
+    assert fleet_events[-1].metric_delta is None
+
+
+def test_compare_runs_sweep_mismatched_parameter_axes_withholds_without_ordinal_fallback(
+    monkeypatch,
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"active_share": 0.2}, 0.011, -0.031),
+            ("Run1", {"active_share": 0.8}, 0.016, -0.036),
+        ]
+    )
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination="Run0",
+        questions="Did risk change?",
+    )
+    assert recorded_prompts == []
+    assert text.startswith("Comparison withheld:")
+    assert "theta_extpa" in text and "active_share" in text
+    assert payload.status == "withheld"
+    assert payload.error_category == "missing_prior_combination"
+    assert fleet_events[-1].metric_delta is None
+
+
+def test_compare_runs_multi_parameter_reordered_sweep_with_combination_id_and_float_tolerance(
+    monkeypatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0, "active_share": 0.3}, 0.011, -0.031),
+            ("Run1", {"theta_extpa": 1.0, "active_share": 0.7}, 0.018, -0.041),
+        ],
+        use_combination_id=True,
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 1.0, "active_share": 0.7}, 0.018, -0.041),
+            ("Run1", {"theta_extpa": 0, "active_share": 0.30000000000000004}, 0.011, -0.031),
+        ],
+        use_combination_id=True,
+    )
+
+    req_cur, req_prior = compare_runs_module.resolve_comparison_combination_requests(
+        current_df,
+        combination=0,
+        prior_summary=prior_df,
+    )
+    assert req_cur == 0
+    assert req_prior == "Run1"
+
+    fleet_events: list[object] = []
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: "Multi-param match",
+    )
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination=0,
+        questions="Did risk change?",
+    )
+    assert text == "Multi-param match"
+    assert payload.status == "success"
+    assert payload.combination == "Run0"
+    assert payload.prior_combination == "Run1"
+    assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+
+
+def test_compare_runs_duplicate_index_rows_extract_selected_combination_parameters(
+    monkeypatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    run0_frame = _parameterized_sweep_summary([("Run0", {"theta_extpa": 0.0}, 0.011, -0.031)])
+    run1_frame = _parameterized_sweep_summary([("Run1", {"theta_extpa": 1.0}, 0.019, -0.044)])
+    # Concatenating without ignore_index=True gives Run0 and Run1 identical index labels.
+    current_df = pd.concat([run0_frame, run1_frame], ignore_index=False)
+    prior_df = pd.concat(
+        [
+            _parameterized_sweep_summary([("Run0", {"theta_extpa": 1.0}, 0.019, -0.044)]),
+            _parameterized_sweep_summary([("Run1", {"theta_extpa": 0.0}, 0.011, -0.031)]),
+        ],
+        ignore_index=False,
+    )
+
+    fleet_events: list[object] = []
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: "Duplicate-index match",
+    )
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest={"seed": 42},
+        prior_summary=prior_df,
+        prior_manifest={"seed": 42},
+        combination="Run1",
+        questions="Did risk change?",
+    )
+    assert text == "Duplicate-index match"
+    assert payload.status == "success"
+    assert payload.combination == "Run1"
+    assert payload.prior_combination == "Run0"
+    assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    ("current_cols", "expected_missing"),
+    [
+        ({"theta_extpa": 0.0}, ("active_share",)),
+        ({}, ("active_share", "theta_extpa")),
+    ],
+)
+def test_compare_runs_missing_declared_sweep_axis_withholds_comparison(
+    monkeypatch, current_cols: dict[str, float], expected_missing: tuple[str, ...]
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", current_cols, 0.010, -0.030),
+            (
+                "Run1",
+                {k: v + 1.0 for k, v in current_cols.items()},
+                0.015,
+                -0.035,
+            ),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    current_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {
+                    "theta_extpa": {"values": [0.0, 1.0]},
+                    "active_share": {"values": [0.2, 0.8]},
+                },
+            }
+        },
+    }
+    prior_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {
+                    "theta_extpa": {"values": [0.0, 1.0]},
+                },
+            }
+        },
+    }
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "SHOULD NOT RUN",
+    )
+
+    req_cur, req_prior = compare_runs_module.resolve_comparison_combination_requests(
+        current_df,
+        combination="Run0",
+        prior_summary=prior_df,
+        current_manifest=current_manifest,
+        prior_manifest=prior_manifest,
+    )
+    assert req_cur == "Run0"
+    assert req_prior is None
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest=current_manifest,
+        prior_summary=prior_df,
+        prior_manifest=prior_manifest,
+        combination="Run0",
+        questions="Did risk change?",
+    )
+    assert recorded_prompts == []
+    assert text.startswith("Comparison withheld:")
+    for axis in expected_missing:
+        assert axis in text
+        assert payload.withheld_reason is not None and axis in payload.withheld_reason
+    assert payload.status == "withheld"
+    assert payload.error_category == "missing_prior_combination"
+    assert fleet_events[-1].metric_delta is None
+
+
+@pytest.mark.parametrize("missing_value", [None, float("nan")])
+@pytest.mark.parametrize("missing_side", ["current", "prior", "both"])
+def test_compare_runs_missing_parameter_values_withhold_automatic_matching(
+    monkeypatch, missing_value: object, missing_side: str
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    cur_val = missing_value if missing_side in {"current", "both"} else 0.0
+    prior_val = missing_value if missing_side in {"prior", "both"} else 0.0
+
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": cur_val}, 0.011, -0.031),
+            ("Run1", {"theta_extpa": 1.0}, 0.018, -0.041),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": prior_val}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.018, -0.041),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {"theta_extpa": {"values": [0.0, 1.0]}},
+            }
+        },
+    }
+
+    recorded_prompts: list[str] = []
+    fleet_events: list[object] = []
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Explicit override ok",
+    )
+
+    text, _, payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest=manifest,
+        prior_summary=prior_df,
+        prior_manifest=manifest,
+        combination="Run0",
+        questions="Did risk change?",
+    )
+    assert recorded_prompts == []
+    assert text.startswith("Comparison withheld:")
+    assert "theta_extpa" in text
+    assert payload.status == "withheld"
+    assert payload.error_category == "missing_prior_combination"
+    assert fleet_events[-1].metric_delta is None
+
+    # Explicit prior_combination override bypasses automatic parameter matching.
+    override_text, _, override_payload = compare_runs_module.compare_runs(
+        current_summary=current_df,
+        current_manifest=manifest,
+        prior_summary=prior_df,
+        prior_manifest=manifest,
+        combination="Run0",
+        prior_combination="Run0",
+        questions="Did risk change?",
+    )
+    assert override_text == "Explicit override ok"
+    assert override_payload.status == "success"
+    assert override_payload.combination == "Run0"
+    assert override_payload.prior_combination == "Run0"
+    assert len(recorded_prompts) == 1
+
+
+@pytest.mark.parametrize(
     ("scenario", "current_df", "prior_df", "combination", "expected_category"),
     [
         (

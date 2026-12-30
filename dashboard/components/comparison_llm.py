@@ -259,6 +259,9 @@ def _comparison_identity(
         summary_df,
         combination=combination,
         prior_combination=prior_combination,
+        prior_summary=prior_summary,
+        current_manifest=manifest_data,
+        prior_manifest=prior_manifest,
     )
     current_fp = _run_fingerprint(summary_df, manifest_data, combination=requested_combination)
     prior_fp = _run_fingerprint(

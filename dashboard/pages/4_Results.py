@@ -45,7 +45,11 @@ from pa_core.contracts import (
     select_portfolio_total,
     validate_manifest_payload,
 )
-from pa_core.llm.compare_runs import load_prior_manifest, load_prior_summary
+from pa_core.llm.compare_runs import (
+    load_prior_manifest,
+    load_prior_summary,
+    resolve_comparison_combination_requests,
+)
 from pa_core.manifest import resolve_prior_output_path
 from pa_core.reporting.run_diff import build_run_diff
 
@@ -742,12 +746,25 @@ def _render_comparison_panel(
         )
     if availability.available and availability.prior_manifest_path is not None:
         run_key = f"{Path(xlsx).resolve()}::{availability.prior_manifest_path.resolve()}"
-        current_fingerprint = _payload_fingerprint(summary, manifest_data, combination=combination)
+        requested_combination, effective_prior_combination = (
+            resolve_comparison_combination_requests(
+                summary,
+                combination=combination,
+                prior_summary=availability.prior_summary,
+                current_manifest=manifest_data,
+                prior_manifest=availability.prior_manifest,
+            )
+            if availability.prior_summary is not None
+            else (combination, combination)
+        )
+        current_fingerprint = _payload_fingerprint(
+            summary, manifest_data, combination=requested_combination
+        )
         prior_fingerprint = (
             _payload_fingerprint(
                 availability.prior_summary,
                 availability.prior_manifest,
-                combination=combination,
+                combination=effective_prior_combination,
             )
             if availability.prior_summary is not None
             else ""

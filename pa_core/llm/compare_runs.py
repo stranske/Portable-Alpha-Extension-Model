@@ -4,24 +4,34 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+import numpy as np
 import pandas as pd
 
 from pa_core.contracts import (
+    SUMMARY_AGENT_COLUMN,
     SUMMARY_BREACH_PROB_COLUMN,
+    SUMMARY_COMBINATION_COLUMN,
+    SUMMARY_COMBINATION_ID_COLUMN,
     SUMMARY_CVAR_COLUMN,
+    SUMMARY_REQUIRED_COLUMNS,
     SUMMARY_SHEET_NAME,
     SUMMARY_TE_COLUMN,
+    SUMMARY_TOTAL_AGENT_LABEL,
     SUMMARY_TRACKING_ERROR_LEGACY_COLUMN,
     PortfolioTotalSelection,
+    list_summary_combinations,
     select_portfolio_total,
     select_portfolio_total_metrics,
+    sweep_combination_label,
 )
 from pa_core.llm.langsmith_fleet import (
     FleetContext,
@@ -307,6 +317,431 @@ _COMPARE_METRIC_COLUMNS: tuple[str, ...] = (
     SUMMARY_BREACH_PROB_COLUMN,
 )
 
+_LEGACY_SUMMARY_METRIC_COLUMNS: frozenset[str] = frozenset(
+    {
+        "AnnReturn",
+        "ExcessReturn",
+        "AnnVol",
+        "VaR",
+        "CVaR",
+        "TerminalCVaR",
+        "MaxDD",
+        "TimeUnderWater",
+        "BreachProb",
+        "BreachCount",
+        "BreachCountPath0",
+        "ShortfallProb",
+        "TrackingErr",
+        "TE",
+    }
+)
+
+_NON_PARAMETER_SUMMARY_COLUMNS: frozenset[str] = frozenset(
+    {
+        *SUMMARY_REQUIRED_COLUMNS,
+        *_LEGACY_SUMMARY_METRIC_COLUMNS,
+        SUMMARY_COMBINATION_COLUMN,
+        SUMMARY_COMBINATION_ID_COLUMN,
+        "Label",
+    }
+)
+
+_ANALYSIS_MODE_SWEEP_PARAMETERS: Mapping[str, tuple[str, ...]] = {
+    "capital": ("external_pa_capital", "active_ext_capital", "internal_pa_capital"),
+    "returns": ("mu_H", "sigma_H", "mu_E", "sigma_E"),
+    "alpha_shares": ("theta_extpa", "active_share"),
+    "vol_mult": ("sigma_H", "sigma_E", "sigma_M"),
+}
+
+_PARAMETER_MATCH_REASON_PREFIX = "sweep parameter match:"
+
+
+def _is_missing_scalar(value: Any) -> bool:
+    if value is None:
+        return True
+    try:
+        result = pd.isna(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(result) if isinstance(result, (bool, np.bool_)) else False
+
+
+def _normalize_parameter_scalar(value: Any) -> Any:
+    if _is_missing_scalar(value):
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        return float(value)
+    return value
+
+
+def _parameter_values_match(left: Any, right: Any) -> bool:
+    if _is_missing_scalar(left) or _is_missing_scalar(right):
+        return False
+    left_is_bool = isinstance(left, (bool, np.bool_))
+    right_is_bool = isinstance(right, (bool, np.bool_))
+    if left_is_bool or right_is_bool:
+        return left_is_bool and right_is_bool and bool(left) == bool(right)
+    if isinstance(left, (Real, np.number)) and isinstance(right, (Real, np.number)):
+        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
+    return bool(left == right)
+
+
+def _format_parameter_point(point: Mapping[str, Any]) -> str:
+    return ", ".join(f"{key}={_format_value(point[key])}" for key in sorted(point))
+
+
+def _summary_combination_labels(summary_df: pd.DataFrame) -> pd.Series | None:
+    if SUMMARY_COMBINATION_COLUMN in summary_df.columns:
+        return summary_df[SUMMARY_COMBINATION_COLUMN].map(
+            lambda value: None if value is None or pd.isna(value) else str(value).strip() or None
+        )
+    if SUMMARY_COMBINATION_ID_COLUMN in summary_df.columns:
+
+        def _norm_id(value: Any) -> str | None:
+            if value is None or pd.isna(value):
+                return None
+            if isinstance(value, (bool, np.bool_)):
+                return str(bool(value))
+            if isinstance(value, (int, np.integer)):
+                return sweep_combination_label(int(value))
+            if isinstance(value, (float, np.floating)):
+                num = float(value)
+                return sweep_combination_label(int(num) if num.is_integer() else num)
+            text = str(value).strip()
+            if not text:
+                return None
+            return sweep_combination_label(text) if text.isdigit() else text
+
+        return summary_df[SUMMARY_COMBINATION_ID_COLUMN].map(_norm_id)
+    return None
+
+
+def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[str, ...]:
+    if not isinstance(manifest, Mapping):
+        return ()
+    cfg = manifest.get("config")
+    if not isinstance(cfg, Mapping):
+        return ()
+    sweep_cfg = cfg.get("sweep")
+    if isinstance(sweep_cfg, Mapping):
+        params = sweep_cfg.get("parameters")
+        if isinstance(params, Mapping) and params:
+            return tuple(sorted(str(key) for key in params))
+    analysis_mode = cfg.get("analysis_mode")
+    if isinstance(analysis_mode, str) and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
+        return tuple(sorted(_ANALYSIS_MODE_SWEEP_PARAMETERS[analysis_mode]))
+    return ()
+
+
+def _column_constant_within_combinations(
+    summary_df: pd.DataFrame, column: str, combo_labels: pd.Series
+) -> bool:
+    grouped_values: dict[str, Any] = {}
+    for label, value in zip(combo_labels.tolist(), summary_df[column].tolist(), strict=True):
+        if label is None:
+            continue
+        if label not in grouped_values:
+            grouped_values[label] = value
+        elif _is_missing_scalar(grouped_values[label]) and _is_missing_scalar(value):
+            continue
+        elif not _parameter_values_match(grouped_values[label], value):
+            return False
+    return bool(grouped_values)
+
+
+def _resolve_sweep_parameter_axes(
+    summary_df: pd.DataFrame,
+    manifest: Mapping[str, Any] | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return ``(present_param_cols, missing_declared_cols)`` for a sweep Summary.
+
+    When ``manifest`` declares sweep parameter axes, absent declared columns are
+    reported in ``missing_declared_cols`` instead of being silently dropped,
+    while ``present_param_cols`` only lists columns present in ``summary_df``.
+    """
+
+    if not isinstance(summary_df, pd.DataFrame) or summary_df.empty:
+        return (), ()
+    combo_labels = _summary_combination_labels(summary_df)
+    if combo_labels is None or not combo_labels.notna().any():
+        return (), ()
+
+    declared = _manifest_sweep_parameter_keys(manifest)
+    if declared:
+        present = tuple(key for key in declared if key in summary_df.columns)
+        missing = tuple(key for key in declared if key not in summary_df.columns)
+        return present, missing
+
+    inferred: list[str] = []
+    for col in summary_df.columns:
+        col_name = str(col)
+        if col_name in _NON_PARAMETER_SUMMARY_COLUMNS:
+            continue
+        if col_name.startswith(("monthly_", "terminal_", "Unnamed:")):
+            continue
+        if _column_constant_within_combinations(summary_df, col_name, combo_labels):
+            inferred.append(col_name)
+    return tuple(sorted(inferred)), ()
+
+
+def _sweep_parameter_columns(
+    summary_df: pd.DataFrame,
+    manifest: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Identify sweep parameter columns attached to a sweep Summary DataFrame."""
+
+    present, _ = _resolve_sweep_parameter_axes(summary_df, manifest)
+    return present
+
+
+def _row_at_selection(summary_df: pd.DataFrame, selection: PortfolioTotalSelection) -> pd.Series:
+    row_or_df = summary_df.loc[selection.row_index]
+    if isinstance(row_or_df, pd.DataFrame):
+        candidates = row_or_df
+        if SUMMARY_AGENT_COLUMN in candidates.columns:
+            agent = candidates[SUMMARY_AGENT_COLUMN].astype(str).str.strip().str.lower()
+            totals = candidates[(agent == SUMMARY_TOTAL_AGENT_LABEL.lower()).to_numpy()]
+            if not totals.empty:
+                candidates = totals
+        if selection.combination is not None:
+            labels = _summary_combination_labels(candidates)
+            if labels is not None:
+                matched = candidates[(labels == selection.combination).to_numpy()]
+                if not matched.empty:
+                    candidates = matched
+        return candidates.iloc[0]
+    return row_or_df
+
+
+def _extract_row_parameters(
+    row: pd.Series,
+    param_cols: tuple[str, ...],
+) -> dict[str, Any]:
+    return {col: _normalize_parameter_scalar(row[col]) for col in param_cols}
+
+
+def _match_prior_selection_by_parameters(
+    current_summary: pd.DataFrame,
+    current_selection: PortfolioTotalSelection,
+    prior_summary: pd.DataFrame,
+    *,
+    current_manifest: Mapping[str, Any] | None = None,
+    prior_manifest: Mapping[str, Any] | None = None,
+) -> tuple[PortfolioTotalSelection | None, dict[str, Any] | None, dict[str, Any] | None]:
+    """Match a resolved current sweep selection to ``prior_summary`` by parameter point.
+
+    Returns ``(prior_selection, current_params, prior_params)``. When neither
+    summary carries sweep parameter columns, returns ``(None, None, None)`` so
+    callers fall back to combination-label matching.
+    """
+
+    current_param_cols, current_missing_axes = _resolve_sweep_parameter_axes(
+        current_summary, current_manifest
+    )
+    prior_param_cols, prior_missing_axes = _resolve_sweep_parameter_axes(
+        prior_summary, prior_manifest
+    )
+    if (
+        not current_param_cols
+        and not prior_param_cols
+        and not current_missing_axes
+        and not prior_missing_axes
+    ):
+        return None, None, None
+
+    current_params = (
+        _extract_row_parameters(
+            _row_at_selection(current_summary, current_selection), current_param_cols
+        )
+        if current_param_cols and current_selection.row_index is not None
+        else None
+    )
+
+    if (
+        not isinstance(prior_summary, pd.DataFrame)
+        or SUMMARY_AGENT_COLUMN not in prior_summary.columns
+    ):
+        return None, current_params, None
+    prior_agent = prior_summary[SUMMARY_AGENT_COLUMN].astype(str).str.strip().str.lower()
+    prior_totals = prior_summary[prior_agent == SUMMARY_TOTAL_AGENT_LABEL.lower()]
+    if prior_totals.empty:
+        return None, current_params, None
+
+    prior_available = list_summary_combinations(prior_summary)
+    combo_desc = (
+        f" for current combination '{current_selection.combination}'"
+        if current_selection.combination is not None
+        else ""
+    )
+    if current_missing_axes or prior_missing_axes:
+        missing_parts: list[str] = []
+        if current_missing_axes:
+            missing_parts.append(
+                "current summary is missing declared sweep parameter column(s) "
+                f"({', '.join(current_missing_axes)})"
+            )
+        if prior_missing_axes:
+            missing_parts.append(
+                "prior summary is missing declared sweep parameter column(s) "
+                f"({', '.join(prior_missing_axes)})"
+            )
+        return (
+            PortfolioTotalSelection(
+                status="missing_combination",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} {' and '.join(missing_parts)}{combo_desc}"
+                ),
+            ),
+            current_params,
+            None,
+        )
+
+    if not current_param_cols and prior_param_cols:
+        if len(prior_totals) > 1:
+            return (
+                PortfolioTotalSelection(
+                    status="ambiguous",
+                    combination=None,
+                    available_combinations=prior_available,
+                    metrics={},
+                    reason=(
+                        f"{_PARAMETER_MATCH_REASON_PREFIX} prior summary has multiple sweep Total rows "
+                        f"(parameters: {', '.join(prior_param_cols)}; "
+                        f"available combinations: {', '.join(prior_available)}) "
+                        "without an unambiguous parameter match"
+                    ),
+                ),
+                None,
+                None,
+            )
+        return (
+            PortfolioTotalSelection(
+                status="missing_combination",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} current summary has no sweep parameter columns "
+                    f"to match prior sweep parameters ({', '.join(prior_param_cols)})"
+                ),
+            ),
+            None,
+            None,
+        )
+
+    if current_param_cols != prior_param_cols:
+        prior_desc = ", ".join(prior_param_cols) if prior_param_cols else "<none>"
+        current_desc = ", ".join(current_param_cols)
+        return (
+            PortfolioTotalSelection(
+                status="missing_combination",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} current sweep parameters ({current_desc}) "
+                    f"do not match prior sweep parameters ({prior_desc}){combo_desc}"
+                ),
+            ),
+            current_params,
+            None,
+        )
+
+    assert current_params is not None
+    missing_current_values = tuple(col for col in current_param_cols if current_params[col] is None)
+    if missing_current_values:
+        return (
+            PortfolioTotalSelection(
+                status="missing_combination",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} current selection has missing "
+                    f"sweep parameter value(s) ({', '.join(missing_current_values)}){combo_desc}"
+                ),
+            ),
+            current_params,
+            None,
+        )
+
+    prior_labels = _summary_combination_labels(prior_totals)
+    matched_positions: list[int] = []
+    for pos in range(len(prior_totals)):
+        prior_row = prior_totals.iloc[pos]
+        if all(
+            _parameter_values_match(current_params[col], prior_row[col])
+            for col in current_param_cols
+        ):
+            matched_positions.append(pos)
+
+    point_text = _format_parameter_point(current_params)
+
+    if not matched_positions:
+        available_suffix = (
+            f" (available prior combinations: {', '.join(prior_available)})"
+            if prior_available
+            else ""
+        )
+        return (
+            PortfolioTotalSelection(
+                status="missing_combination",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} prior summary does not contain matching "
+                    f"parameter point ({point_text}){combo_desc}{available_suffix}"
+                ),
+            ),
+            current_params,
+            None,
+        )
+
+    if len(matched_positions) > 1:
+        matched_labels = [
+            str(prior_labels.iloc[pos])
+            for pos in matched_positions
+            if prior_labels is not None and prior_labels.iloc[pos] is not None
+        ]
+        matched_suffix = (
+            f" (matching prior combinations: {', '.join(matched_labels)})" if matched_labels else ""
+        )
+        return (
+            PortfolioTotalSelection(
+                status="ambiguous",
+                combination=None,
+                available_combinations=prior_available,
+                metrics={},
+                reason=(
+                    f"{_PARAMETER_MATCH_REASON_PREFIX} prior summary has multiple Total rows "
+                    f"matching parameter point ({point_text}){combo_desc}{matched_suffix}"
+                ),
+            ),
+            current_params,
+            None,
+        )
+
+    matched_pos = matched_positions[0]
+    matched_row = prior_totals.iloc[matched_pos]
+    matched_label = (
+        str(prior_labels.iloc[matched_pos])
+        if prior_labels is not None and prior_labels.iloc[matched_pos] is not None
+        else None
+    )
+    prior_selection = select_portfolio_total(
+        prior_summary, _COMPARE_METRIC_COLUMNS, combination=matched_label
+    )
+    prior_params = _extract_row_parameters(matched_row, prior_param_cols)
+    return prior_selection, current_params, prior_params
+
 
 def build_metric_catalog(
     summary_df: pd.DataFrame,
@@ -344,6 +779,9 @@ def resolve_comparison_combination_requests(
     *,
     combination: str | int | None = None,
     prior_combination: str | int | None = None,
+    prior_summary: pd.DataFrame | None = None,
+    current_manifest: Mapping[str, Any] | None = None,
+    prior_manifest: Mapping[str, Any] | None = None,
 ) -> tuple[str | int | None, str | int | None]:
     """Resolve effective combination requests for compare execution and cache identity."""
 
@@ -352,14 +790,27 @@ def resolve_comparison_combination_requests(
         current_summary, _COMPARE_METRIC_COLUMNS, combination=requested_combination
     )
     requested_prior_override = _omitted_combination_request(prior_combination)
-    requested_prior_combination = (
-        requested_prior_override
-        if requested_prior_override is not None
-        else (
-            requested_combination
-            if requested_combination is not None
-            else (current_selection.combination if current_selection.is_resolved else None)
+    if requested_prior_override is not None:
+        return requested_combination, requested_prior_override
+
+    if prior_summary is not None and current_selection.is_resolved:
+        param_prior_selection, _, _ = _match_prior_selection_by_parameters(
+            current_summary,
+            current_selection,
+            prior_summary,
+            current_manifest=current_manifest,
+            prior_manifest=prior_manifest,
         )
+        if param_prior_selection is not None:
+            return (
+                requested_combination,
+                param_prior_selection.combination if param_prior_selection.is_resolved else None,
+            )
+
+    requested_prior_combination = (
+        requested_combination
+        if requested_combination is not None
+        else (current_selection.combination if current_selection.is_resolved else None)
     )
     return requested_combination, requested_prior_combination
 
@@ -369,6 +820,8 @@ def _describe_selection_issue(
     selection: PortfolioTotalSelection,
     requested: str | int | None,
 ) -> str:
+    if selection.reason and selection.reason.startswith(_PARAMETER_MATCH_REASON_PREFIX):
+        return selection.reason.removeprefix(_PARAMETER_MATCH_REASON_PREFIX).strip()
     if selection.status == "ambiguous":
         if selection.available_combinations:
             available = ", ".join(selection.available_combinations)
@@ -395,20 +848,49 @@ def _build_withheld_comparison_text(
     prior_summary: pd.DataFrame,
     current_selection: PortfolioTotalSelection,
     prior_selection: PortfolioTotalSelection,
+    current_manifest: Mapping[str, Any] | None = None,
+    prior_manifest: Mapping[str, Any] | None = None,
 ) -> str:
-    candidate_labels = sorted(
-        set(current_selection.available_combinations) & set(prior_selection.available_combinations)
+    current_param_cols, current_missing_axes = _resolve_sweep_parameter_axes(
+        current_summary, current_manifest
+    )
+    prior_param_cols, prior_missing_axes = _resolve_sweep_parameter_axes(
+        prior_summary, prior_manifest
+    )
+    uses_sweep_params = bool(
+        current_param_cols or current_missing_axes or prior_param_cols or prior_missing_axes
     )
     shared: list[str] = []
-    for combo in candidate_labels:
-        current_pick = select_portfolio_total(
-            current_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+    if uses_sweep_params:
+        for combo in current_selection.available_combinations:
+            current_pick = select_portfolio_total(
+                current_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+            )
+            if not current_pick.is_resolved:
+                continue
+            prior_pick, _, _ = _match_prior_selection_by_parameters(
+                current_summary,
+                current_pick,
+                prior_summary,
+                current_manifest=current_manifest,
+                prior_manifest=prior_manifest,
+            )
+            if prior_pick is not None and prior_pick.is_resolved:
+                shared.append(combo)
+    else:
+        candidate_labels = sorted(
+            set(current_selection.available_combinations)
+            & set(prior_selection.available_combinations)
         )
-        prior_pick = select_portfolio_total(
-            prior_summary, _COMPARE_METRIC_COLUMNS, combination=combo
-        )
-        if current_pick.is_resolved and prior_pick.is_resolved:
-            shared.append(combo)
+        for combo in candidate_labels:
+            current_pick = select_portfolio_total(
+                current_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+            )
+            prior_pick = select_portfolio_total(
+                prior_summary, _COMPARE_METRIC_COLUMNS, combination=combo
+            )
+            if current_pick.is_resolved and prior_pick.is_resolved:
+                shared.append(combo)
     duplicate_total_sides: list[str] = []
     if current_selection.status == "ambiguous" and not current_selection.available_combinations:
         duplicate_total_sides.append("current")
@@ -582,17 +1064,56 @@ def compare_runs(
     )
     resolved_model = provider_config.model_name if provider_config is not None else model_name
 
-    requested_combination, requested_prior_combination = resolve_comparison_combination_requests(
-        current_summary,
-        combination=combination,
-        prior_combination=prior_combination,
-    )
+    requested_combination = _omitted_combination_request(combination)
+    requested_prior_override = _omitted_combination_request(prior_combination)
     current_selection = select_portfolio_total(
         current_summary, _COMPARE_METRIC_COLUMNS, combination=requested_combination
     )
-    prior_selection = select_portfolio_total(
-        prior_summary, _COMPARE_METRIC_COLUMNS, combination=requested_prior_combination
-    )
+    current_params: dict[str, Any] | None = None
+    prior_params: dict[str, Any] | None = None
+    if requested_prior_override is not None:
+        requested_prior_combination: str | int | None = requested_prior_override
+        prior_selection = select_portfolio_total(
+            prior_summary, _COMPARE_METRIC_COLUMNS, combination=requested_prior_combination
+        )
+        if current_selection.is_resolved and current_selection.row_index is not None:
+            current_param_cols = _sweep_parameter_columns(current_summary, current_manifest)
+            if current_param_cols:
+                current_params = _extract_row_parameters(
+                    _row_at_selection(current_summary, current_selection), current_param_cols
+                )
+        if prior_selection.is_resolved and prior_selection.row_index is not None:
+            prior_param_cols = _sweep_parameter_columns(prior_summary, resolved_prior_manifest)
+            if prior_param_cols:
+                prior_params = _extract_row_parameters(
+                    _row_at_selection(prior_summary, prior_selection), prior_param_cols
+                )
+    else:
+        param_prior_selection: PortfolioTotalSelection | None = None
+        if current_selection.is_resolved:
+            param_prior_selection, current_params, prior_params = (
+                _match_prior_selection_by_parameters(
+                    current_summary,
+                    current_selection,
+                    prior_summary,
+                    current_manifest=current_manifest,
+                    prior_manifest=resolved_prior_manifest,
+                )
+            )
+        if param_prior_selection is not None:
+            prior_selection = param_prior_selection
+            requested_prior_combination = (
+                param_prior_selection.combination if param_prior_selection.is_resolved else None
+            )
+        else:
+            requested_prior_combination = (
+                requested_combination
+                if requested_combination is not None
+                else (current_selection.combination if current_selection.is_resolved else None)
+            )
+            prior_selection = select_portfolio_total(
+                prior_summary, _COMPARE_METRIC_COLUMNS, combination=requested_prior_combination
+            )
 
     current_withheld = current_selection.status in {"ambiguous", "missing_combination"} or (
         requested_combination is not None and not current_selection.is_resolved
@@ -630,6 +1151,8 @@ def compare_runs(
             prior_summary=prior_summary,
             current_selection=current_selection,
             prior_selection=prior_selection,
+            current_manifest=current_manifest,
+            prior_manifest=resolved_prior_manifest,
         )
         resolved_current_combo = (
             current_selection.combination
@@ -722,6 +1245,10 @@ def compare_runs(
         item_a["combination"] = resolved_current_combo
     if resolved_prior_combo is not None:
         item_b["combination"] = resolved_prior_combo
+    if current_params:
+        item_a["parameters"] = current_params
+    if prior_params:
+        item_b["parameters"] = prior_params
 
     prompt = build_comparison_prompt(
         item_a=item_a,
