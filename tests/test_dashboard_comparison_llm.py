@@ -1384,3 +1384,150 @@ def test_comparison_missing_extra_labels_fallback_and_keeps_offline_output(monke
     json_download = next(item for item in fake_st.downloads if item.mime == "application/json")
     assert '"status": "fallback"' in json_download.data
     assert '"error_category": "ModuleNotFoundError"' in json_download.data
+
+
+def test_comparison_cache_identity_follows_parameter_matched_prior_row(
+    monkeypatch, tmp_path
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as backend
+    from dashboard.components import llm_settings
+
+    results_module = runpy.run_path(str(Path("dashboard/pages/4_Results.py")))
+    render_comparison_panel = results_module["_render_comparison_panel"]
+
+    fake_st = FakeStreamlit(button_value=True)
+    render_comparison_panel.__globals__["st"] = fake_st
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(
+        llm_settings,
+        "read_secret",
+        {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-openai-secret"}.get,
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(backend, "record_fleet_event", lambda *args, **kwargs: None)
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        backend,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: calls.append(prompt) or f"Narrative #{len(calls)}",
+    )
+
+    current_output = tmp_path / "CurrentSweep.xlsx"
+    prior_output = tmp_path / "PriorSweep.xlsx"
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+
+    current_summary = pd.DataFrame(
+        {
+            "Agent": ["Total", "Total"],
+            "Combination": ["Run0", "Run1"],
+            "theta_extpa": [0.0, 1.0],
+            "monthly_TE": [0.011, 0.025],
+            "monthly_CVaR": [-0.031, -0.055],
+        }
+    )
+    prior_summary_v1 = pd.DataFrame(
+        {
+            "Agent": ["Total", "Total"],
+            "Combination": ["Run0", "Run1"],
+            "theta_extpa": [1.0, 0.0],
+            "monthly_TE": [0.025, 0.011],
+            "monthly_CVaR": [-0.055, -0.031],
+        }
+    )
+    # Change only prior Run1 (the parameter-matched row for current Run0); leave Run0 identical.
+    prior_summary_v2 = pd.DataFrame(
+        {
+            "Agent": ["Total", "Total"],
+            "Combination": ["Run0", "Run1"],
+            "theta_extpa": [1.0, 0.0],
+            "monthly_TE": [0.025, 0.019],
+            "monthly_CVaR": [-0.055, -0.049],
+        }
+    )
+
+    current_manifest = {
+        "seed": 42,
+        "run_name": "current-sweep",
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.0, 1.0]}}}
+        },
+        "cli_args": {"output": str(current_output)},
+        "previous_run": str(prior_manifest_path),
+    }
+    prior_manifest = {
+        "git_commit": "test",
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "seed": 42,
+        "run_name": "prior-sweep",
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [1.0, 0.0]}}}
+        },
+        "data_files": {"data/index.csv": "hash"},
+        "cli_args": {"output": str(prior_output), "n_sims": 100, "index": "data/index.csv"},
+    }
+    prior_manifest_path.write_text(json.dumps(prior_manifest))
+    current_summary.to_excel(current_output, sheet_name="Summary", index=False)
+
+    id_v1 = comparison_module._comparison_identity(
+        summary_df=current_summary,
+        manifest_data=current_manifest,
+        run_key="param-cache",
+        prior_summary_df=prior_summary_v1,
+        prior_manifest_data=prior_manifest,
+        combination="Run0",
+    )
+    id_v2 = comparison_module._comparison_identity(
+        summary_df=current_summary,
+        manifest_data=current_manifest,
+        run_key="param-cache",
+        prior_summary_df=prior_summary_v2,
+        prior_manifest_data=prior_manifest,
+        combination="Run0",
+    )
+    assert id_v1 is not None and id_v2 is not None
+    assert id_v1 != id_v2
+
+    # End-to-end through Results page _render_comparison_panel:
+    prior_summary_v1.to_excel(prior_output, sheet_name="Summary", index=False)
+    chosen_v1 = results_module["_resolve_chosen_prior_run"](prior_manifest_path)
+    assert (
+        chosen_v1 is not None and chosen_v1.manifest is not None and chosen_v1.summary is not None
+    )
+    render_comparison_panel(
+        summary=current_summary,
+        manifest_data=current_manifest,
+        xlsx=str(current_output),
+        combination="Run0",
+        chosen_prior=chosen_v1,
+        render_panel=comparison_module.render_comparison_llm_panel,
+    )
+    assert len(calls) == 1
+    assert any(kind == "markdown" and "Narrative #1" in text for kind, text in fake_st.messages)
+
+    # Mutate prior Run1 metrics on disk while keeping prior Run0 and both manifests unchanged.
+    prior_summary_v2.to_excel(prior_output, sheet_name="Summary", index=False)
+    chosen_v2 = results_module["_resolve_chosen_prior_run"](prior_manifest_path)
+    assert (
+        chosen_v2 is not None and chosen_v2.manifest is not None and chosen_v2.summary is not None
+    )
+    fake_st.messages.clear()
+    fake_st.downloads.clear()
+    render_comparison_panel(
+        summary=current_summary,
+        manifest_data=current_manifest,
+        xlsx=str(current_output),
+        combination="Run0",
+        chosen_prior=chosen_v2,
+        render_panel=comparison_module.render_comparison_llm_panel,
+    )
+    assert len(calls) == 2
+    assert any(kind == "markdown" and "Narrative #2" in text for kind, text in fake_st.messages)
+    json_data = json.loads(
+        next(item.data for item in fake_st.downloads if item.mime == "application/json")
+    )
+    assert json_data["combination"] == "Run0"
+    assert json_data["prior_combination"] == "Run1"
+    assert json_data["metric_catalog_b"]["monthly_TE"] == pytest.approx(0.019)
