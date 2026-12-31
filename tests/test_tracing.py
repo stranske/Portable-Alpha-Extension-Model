@@ -131,6 +131,23 @@ def test_live_trace_acceptance_unknown_before_network_access(
     assert _live_trace_acceptance_unknown_reason() is not None
 
 
+def test_synthetic_trace_receipt_rejects_local_fleet_mismatch_before_retrieval() -> None:
+    captured = {"id": "captured-run"}
+    event = SimpleNamespace(
+        trace_id="fleet-run",
+        trace_url="https://smith.langchain.com/r/fleet-run",
+    )
+    payload = {"trace_url": event.trace_url}
+    reason = _synthetic_trace_receipt_block_reason(
+        captured=captured,
+        remote_id="captured-run",
+        events=[event],
+        url=event.trace_url,
+        payload=payload,
+    )
+    assert reason == "fleet trace_id does not match captured run id"
+
+
 def test_synthetic_trace_receipt_rejects_mismatched_retrieval_id() -> None:
     captured = {"id": "same-run"}
     event = SimpleNamespace(trace_id="same-run", trace_url="https://smith.langchain.com/r/same-run")
@@ -219,10 +236,7 @@ def test_reference_resolution_failure_is_nonfatal(caplog: pytest.LogCaptureFixtu
             raise RuntimeError("backend unavailable")
 
     with caplog.at_level(logging.WARNING):
-        assert resolve_trace_reference(BrokenRun()) == (
-            "sdk-run",
-            "https://smith.langchain.com/r/sdk-run",
-        )
+        assert resolve_trace_reference(BrokenRun()) == ("sdk-run", None)
     assert "Unable to resolve trace URL via get_url" in caplog.text
 
 
@@ -340,7 +354,14 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     def _offline_langsmith_request(self, method, pathname, **kwargs):
         raise ls_utils.LangSmithError(f"offline locked-sdk test blocked {method} {pathname}")
 
+    def _offline_construct_run_url(self, *, run, **kwargs):
+        run_id = getattr(run, "id", None)
+        if run_id is None:
+            raise ls_utils.LangSmithError("offline locked-sdk test missing run id")
+        return f"https://smith.langchain.com/r/{run_id}"
+
     monkeypatch.setattr(Client, "request_with_retries", _offline_langsmith_request)
+    monkeypatch.setattr(Client, "_construct_run_url", _offline_construct_run_url)
 
     tracing = importlib.import_module("pa_core.llm.tracing")
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)

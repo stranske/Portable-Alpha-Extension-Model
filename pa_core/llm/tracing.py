@@ -159,7 +159,10 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
                 value = None
             if isinstance(value, str) and _is_nonempty(value):
                 return value.strip()
-        if url_attr is None:
+        if url_attr is None and not any(
+            callable(getattr(trace, method_name, None))
+            for method_name in ("get_url", "get_run_url")
+        ):
             return None
 
     for method_name in ("get_url", "get_run_url"):
@@ -178,11 +181,6 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
         if isinstance(value, str) and _is_nonempty(value):
             return value.strip()
 
-    raw_id = getattr(trace, "id", None)
-    if raw_id is not None:
-        run_id = str(raw_id).strip()
-        if run_id:
-            return resolve_trace_url(run_id, base_url=base_url)
     return None
 
 
