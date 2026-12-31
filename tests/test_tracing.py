@@ -189,21 +189,25 @@ def test_langsmith_tracing_env_cache_must_clear_after_monkeypatch(
     assert ls_utils.tracing_is_enabled() is True
 
 
-def test_flush_langsmith_client_warns_on_discovery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flush_langsmith_client_closes_cached_clients_when_fresh_client_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pytest.importorskip("langsmith")
     from langsmith import run_trees
     from langsmith._internal import _context
     from langsmith.client import Client
 
-    monkeypatch.setattr(run_trees, "_CLIENT", None)
+    closed: list[str] = []
+    cached = SimpleNamespace(close=lambda **kwargs: closed.append("cached"))
+    monkeypatch.setattr(run_trees, "_CLIENT", cached)
     monkeypatch.setattr(_context, "_GLOBAL_CLIENT", None)
     monkeypatch.setattr(_context, "_CLIENT", SimpleNamespace(get=lambda: None))
     monkeypatch.setattr(
         Client, "__init__", lambda self, *args, **kwargs: (_ for _ in ()).throw(OSError())
     )
 
-    with pytest.warns(UserWarning, match="could not discover LangSmith clients"):
-        flush_langsmith_client()
+    flush_langsmith_client()
+    assert closed == ["cached"]
 
 
 def test_flush_langsmith_client_warns_on_close_failure(monkeypatch: pytest.MonkeyPatch) -> None:

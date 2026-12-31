@@ -173,19 +173,26 @@ def flush_langsmith_client() -> None:
     try:
         seen: set[int] = set()
         clients: list[Any] = []
+
+        def _remember(candidate: Any) -> None:
+            if candidate is None:
+                return
+            key = id(candidate)
+            if key in seen:
+                return
+            seen.add(key)
+            clients.append(candidate)
+
         for candidate in (
             run_trees._CLIENT,
             _context._GLOBAL_CLIENT,
             _context._CLIENT.get(),
-            Client(),
         ):
-            if candidate is None:
-                continue
-            key = id(candidate)
-            if key in seen:
-                continue
-            seen.add(key)
-            clients.append(candidate)
+            _remember(candidate)
+        try:
+            _remember(Client())
+        except Exception:
+            pass
     except Exception:
         warnings.warn(
             "flush_langsmith_client could not discover LangSmith clients",
