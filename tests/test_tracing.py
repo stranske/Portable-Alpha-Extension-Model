@@ -8,7 +8,6 @@ import importlib.metadata
 import json
 import os
 import tomllib
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -233,11 +232,17 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
     from pa_core.llm import result_explain
     from pa_core.llm.provider import LLMProviderConfig
 
-    run = fake_langsmith_run.run
-    start = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    captured: dict[str, Any] = {}
 
     class SyntheticInvocation:
         def invoke(self, prompt):
+            from langsmith import run_helpers
+
+            active = run_helpers.get_current_run_tree()
+            captured["id"] = str(active.id) if active is not None else None
+            if active is not None:
+                captured["project_name"] = active.session_name
+                captured["start_time"] = active.start_time.isoformat()
             return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
 
     monkeypatch.setattr(result_explain, "create_llm", lambda config: SyntheticInvocation())
@@ -251,12 +256,7 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
         ),
         tracing_enabled=True,
     )
-    captured = {
-        "id": str(run.id),
-        "project_name": "portable-alpha-explain-results",
-        "start_time": start.isoformat(),
-    }
-    expected = SimpleNamespace(id=run.id)
+    expected = SimpleNamespace(id=captured["id"])
     client = SimpleNamespace(
         aread_project=AsyncMock(return_value=SimpleNamespace(id="resolved-project-id")),
         runs=SimpleNamespace(retrieve=AsyncMock(return_value=expected)),
@@ -284,6 +284,8 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
     )
     receipt = json.loads(evidence.read_text())
     assert receipt["verdict"] == "PASS"
+    assert captured["project_name"] == "portable-alpha-explain-results"
+    assert captured["start_time"]
     client.aread_project.assert_awaited_once_with(project_name="portable-alpha-explain-results")
     assert client.runs.retrieve.await_args.kwargs["project_id"] == "resolved-project-id"
     assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
@@ -291,11 +293,118 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
     assert socket_connect_guard[0] == []
 
 
+def test_offline_synthetic_trace_receipt_on_locked_sdk(
+    monkeypatch,
+    socket_connect_guard,
+    tmp_path,
+):
+    """Offline locked SDK: capture a real RunTree, retrieve via fake client, no network."""
+    try:
+        pinned = _langsmith_pin_from_pyproject()
+        installed = importlib.metadata.version("langsmith")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("langsmith is not installed in this environment")
+    if installed != pinned:
+        pytest.skip(f"langsmith {installed} != pinned {pinned}")
+
+    from unittest.mock import AsyncMock
+
+    import pandas as pd
+
+    from pa_core.llm import result_explain
+    from pa_core.llm.provider import LLMProviderConfig
+
+    tracing = importlib.import_module("pa_core.llm.tracing")
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "offline-locked-sdk")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+
+    captured: dict[str, Any] = {}
+
+    class SyntheticInvocation:
+        def invoke(self, prompt):
+            from langsmith import run_helpers
+
+            active = run_helpers.get_current_run_tree()
+            captured["id"] = str(active.id) if active is not None else None
+            if active is not None:
+                captured["project_name"] = active.session_name
+                captured["start_time"] = active.start_time.isoformat()
+            return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
+
+    monkeypatch.setattr(result_explain, "create_llm", lambda config: SyntheticInvocation())
+    events: list[Any] = []
+    monkeypatch.setattr(result_explain, "record_fleet_event", events.append)
+
+    _, url, payload = result_explain.explain_results_details(
+        pd.DataFrame({"monthly_TE": [0.01]}),
+        llm_config=LLMProviderConfig(
+            provider_name="openai", credentials={"api_key": "unused-synthetic"}
+        ),
+        tracing_enabled=True,
+    )
+    expected = SimpleNamespace(id=captured["id"])
+    client = SimpleNamespace(
+        aread_project=AsyncMock(return_value=SimpleNamespace(id="resolved-project-id")),
+        runs=SimpleNamespace(retrieve=AsyncMock(return_value=expected)),
+    )
+    remote = asyncio.run(_retrieve_captured_run(client, captured))
+    evidence = tmp_path / "trace-offline-locked-sdk-acceptance.json"
+    reason = _synthetic_trace_receipt_block_reason(
+        captured=captured,
+        remote_id=str(remote.id),
+        events=events,
+        url=url,
+        payload=payload,
+    )
+    assert reason is None
+    _write_synthetic_trace_receipt(
+        evidence,
+        verdict="PASS",
+        synthetic=True,
+        sdk_version=installed,
+        invoked_run_id=captured["id"],
+        retrieved_run_id=str(remote.id),
+        trace_url=url,
+        payload_trace_url=payload["trace_url"],
+        fleet_trace_id=events[0].trace_id,
+    )
+    receipt = json.loads(evidence.read_text())
+    assert receipt["verdict"] == "PASS"
+    assert captured["project_name"] == "portable-alpha-explain-results"
+    assert captured["start_time"]
+    client.aread_project.assert_awaited_once_with(project_name="portable-alpha-explain-results")
+    assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
+    assert client.runs.retrieve.await_args.kwargs["run_id"] == captured["id"]
+    assert socket_connect_guard[0] == []
+
+
+def test_live_trace_writes_unknown_receipt_before_skip_without_sdk(
+    monkeypatch,
+    tmp_path,
+):
+    evidence = tmp_path / "trace-live-acceptance.json"
+    monkeypatch.setenv("PAEM_LIVE_TRACE_ACCEPTANCE", "1")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "offline-key")
+    monkeypatch.setenv("PAEM_LIVE_TRACE_EVIDENCE", str(evidence))
+    real_version = importlib.metadata.version
+
+    def version(name: str) -> str:
+        if name == "langsmith":
+            raise importlib.metadata.PackageNotFoundError()
+        return real_version(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+    with pytest.raises(pytest.skip.Exception, match="UNKNOWN"):
+        test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path)
+
+    assert json.loads(evidence.read_text())["verdict"] == "UNKNOWN"
+
+
 @pytest.mark.live_llm
 def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
     """Opt-in only: create a synthetic invocation and retrieve that exact SDK run."""
-    from langsmith import Client, run_helpers
-
     evidence = Path(
         os.getenv("PAEM_LIVE_TRACE_EVIDENCE", str(tmp_path / "trace-live-acceptance.json"))
     )
@@ -307,6 +416,11 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
     reason = _live_trace_acceptance_unknown_reason()
     if reason is not None:
         unknown(reason)
+
+    try:
+        from langsmith import Client, run_helpers
+    except ImportError:
+        unknown("optional LangSmith SDK is unavailable")
 
     import pandas as pd
 

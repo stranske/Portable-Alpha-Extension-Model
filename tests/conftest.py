@@ -191,9 +191,15 @@ def fake_langsmith_run(monkeypatch):
 
     @contextmanager
     def trace(name, **kwargs):
+        from datetime import datetime, timezone
+
         state.calls.append({"name": name, **kwargs})
         if state.fail_on == "enter":
             raise RuntimeError("synthetic telemetry entry failure")
+        project_name = kwargs.get("project_name")
+        if project_name:
+            run.session_name = project_name
+        run.start_time = datetime.now(timezone.utc)
         state.active = run
         try:
             yield run
@@ -202,6 +208,9 @@ def fake_langsmith_run(monkeypatch):
             if state.fail_on == "exit":
                 raise RuntimeError("synthetic telemetry exit failure")
 
+    def get_current_run_tree():
+        return state.active
+
     monkeypatch.setitem(
         sys.modules,
         "langsmith",
@@ -209,6 +218,7 @@ def fake_langsmith_run(monkeypatch):
             run_helpers=SimpleNamespace(
                 trace=trace,
                 tracing_context=lambda **_kwargs: nullcontext(),
+                get_current_run_tree=get_current_run_tree,
             )
         ),
     )
