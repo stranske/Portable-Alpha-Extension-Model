@@ -22,6 +22,7 @@ from pa_core.llm.config_patch_chain import (
     assert_exact_provider_config_chat_patch,
 )
 from pa_core.wizard_schema import AnalysisMode, get_default_config
+from tests.conftest import disable_langsmith_sdk_tracing
 
 # Executable witness for provider-settings isolation audit (#2370 / issue #2570).
 # Supersedes the historical AST capture in docs/reports/provider-settings-audit-witness.json.
@@ -1686,6 +1687,7 @@ def test_wizard_plain_string_reply_control_matches_mixed_and_preserves_preview_a
 
 def test_config_chat_real_page_thinking_and_plain_replies_without_network(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     socket_connect_guard,
 ) -> None:
     """Exercise mixed, plain-text, and thinking-only AIMessage replies on the real Wizard page."""
@@ -1693,6 +1695,7 @@ def test_config_chat_real_page_thinking_and_plain_replies_without_network(
     from langchain_core.messages import AIMessage
     from langchain_core.runnables import RunnableLambda
 
+    disable_langsmith_sdk_tracing(monkeypatch, request)
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)

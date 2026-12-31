@@ -83,10 +83,10 @@ def langsmith_tracing_context(
 
     When `LANGSMITH_API_KEY` is unset or empty, this is a no-op context manager.
     LangSmith SDK imports are deferred until context entry. The optional LLM
-    extra pins langsmith 0.16.2: run_helpers.trace(name, ...) enters an actual
+    extra pins langsmith 0.18.3: run_helpers.trace(name, ...) enters an actual
     RunTree and makes it the parent of nested traced invocations. Read its id
     and get_url(); tracing_context alone only sets context and yields no run.
-    SDK source: https://github.com/langchain-ai/langsmith-sdk/blob/v0.16.2/python/langsmith/run_helpers.py
+    SDK source: https://github.com/langchain-ai/langsmith-sdk/blob/v0.18.3/python/langsmith/run_helpers.py
     Local core-only environments may omit the SDK; then this yields None.
     """
 
@@ -148,16 +148,26 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
         clean_base = raw_base.rstrip("/")
         return f"{clean_base}/{clean_trace_id}"
 
-    url_attr = getattr(trace, "url", None)
-    if isinstance(url_attr, str) and _is_nonempty(url_attr):
-        return url_attr.strip()
-    if callable(url_attr):
-        try:
-            value = url_attr()
-        except TypeError:
-            value = None
-        if isinstance(value, str) and _is_nonempty(value):
-            return value.strip()
+    if hasattr(trace, "url"):
+        url_attr = getattr(trace, "url")
+        if isinstance(url_attr, str) and _is_nonempty(url_attr):
+            return url_attr.strip()
+        if callable(url_attr):
+            try:
+                value = url_attr()
+            except Exception:
+                logger.warning(
+                    "Unable to resolve trace URL via url callable",
+                    exc_info=False,
+                )
+                value = None
+            if isinstance(value, str) and _is_nonempty(value):
+                return value.strip()
+        if url_attr is None and not any(
+            callable(getattr(trace, method_name, None))
+            for method_name in ("get_url", "get_run_url")
+        ):
+            return None
 
     for method_name in ("get_url", "get_run_url"):
         method = getattr(trace, method_name, None)
@@ -165,10 +175,16 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
             continue
         try:
             value = method()
-        except TypeError:
+        except Exception:
+            logger.warning(
+                "Unable to resolve trace URL via %s",
+                method_name,
+                exc_info=False,
+            )
             value = None
         if isinstance(value, str) and _is_nonempty(value):
             return value.strip()
+
     return None
 
 

@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import venv
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict
 
@@ -136,6 +137,81 @@ def ensure_pa_core_importable() -> None:
 ensure_pa_core_importable()
 
 
+def disable_langsmith_sdk_tracing(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Disable process-wide LangSmith/LangChain tracing for network-free tests."""
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    try:
+        from langsmith import utils as ls_utils
+        from langsmith._internal import _context
+
+        monkeypatch.setattr(_context, "_GLOBAL_TRACING_ENABLED", False)
+        token = _context._TRACING_ENABLED.set(False)
+        ls_utils.get_env_var.cache_clear()
+
+        def _restore_tracing_context() -> None:
+            _context._TRACING_ENABLED.reset(token)
+            ls_utils.get_env_var.cache_clear()
+
+        request.addfinalizer(_restore_tracing_context)
+    except ImportError:
+        pass
+
+
+def flush_langsmith_client() -> None:
+    """Drain and stop LangSmith background uploads before network-free tests."""
+    try:
+        from langsmith import run_trees
+        from langsmith._internal import _context
+        from langsmith.client import Client
+    except ImportError:
+        return
+
+    try:
+        seen: set[int] = set()
+        clients: list[Any] = []
+
+        def _remember(candidate: Any) -> None:
+            if candidate is None:
+                return
+            key = id(candidate)
+            if key in seen:
+                return
+            seen.add(key)
+            clients.append(candidate)
+
+        for candidate in (
+            run_trees._CLIENT,
+            _context._GLOBAL_CLIENT,
+            _context._CLIENT.get(),
+        ):
+            _remember(candidate)
+        try:
+            _remember(Client())
+        except Exception:
+            pass
+    except Exception:
+        warnings.warn(
+            "flush_langsmith_client could not discover LangSmith clients",
+            UserWarning,
+            stacklevel=2,
+        )
+        return
+
+    for client in clients:
+        try:
+            client.close(timeout=10)
+        except Exception:
+            warnings.warn(
+                "flush_langsmith_client failed to close a LangSmith client",
+                UserWarning,
+                stacklevel=2,
+            )
+
+
 @pytest.fixture
 def socket_connect_guard(monkeypatch: pytest.MonkeyPatch):
     """Block all socket.connect calls and track attempts.
@@ -191,9 +267,15 @@ def fake_langsmith_run(monkeypatch):
 
     @contextmanager
     def trace(name, **kwargs):
+        from datetime import datetime, timezone
+
         state.calls.append({"name": name, **kwargs})
         if state.fail_on == "enter":
             raise RuntimeError("synthetic telemetry entry failure")
+        project_name = kwargs.get("project_name")
+        if project_name:
+            run.session_name = project_name
+        run.start_time = datetime.now(timezone.utc)
         state.active = run
         try:
             yield run
@@ -202,6 +284,9 @@ def fake_langsmith_run(monkeypatch):
             if state.fail_on == "exit":
                 raise RuntimeError("synthetic telemetry exit failure")
 
+    def get_current_run_tree():
+        return state.active
+
     monkeypatch.setitem(
         sys.modules,
         "langsmith",
@@ -209,6 +294,7 @@ def fake_langsmith_run(monkeypatch):
             run_helpers=SimpleNamespace(
                 trace=trace,
                 tracing_context=lambda **_kwargs: nullcontext(),
+                get_current_run_tree=get_current_run_tree,
             )
         ),
     )

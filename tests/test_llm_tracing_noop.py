@@ -129,3 +129,35 @@ def test_resolve_trace_url_from_run_object_get_url_method():
 
     resolve_trace_url = _resolve_trace_url()
     assert resolve_trace_url(_Run()) == "https://smith.langchain.com/r/get-url"
+
+
+def test_resolve_trace_url_returns_none_when_url_attr_explicitly_none():
+    class _Run:
+        url = None
+        id = "abc-run"
+
+    resolve_trace_url = _resolve_trace_url()
+    assert resolve_trace_url(_Run()) is None
+
+
+def test_resolve_trace_url_falls_back_when_url_callable_raises():
+    class _Run:
+        def url(self) -> str:
+            raise RuntimeError("backend unavailable")
+
+        def get_url(self) -> str:
+            return "https://smith.langchain.com/r/fallback"
+
+    resolve_trace_url = _resolve_trace_url()
+    assert resolve_trace_url(_Run()) == "https://smith.langchain.com/r/fallback"
+
+
+def test_resolve_trace_url_uses_get_url_when_url_attr_is_none():
+    class _Run:
+        url = None
+
+        def get_url(self) -> str:
+            return "https://smith.langchain.com/r/from-get-url"
+
+    resolve_trace_url = _resolve_trace_url()
+    assert resolve_trace_url(_Run()) == "https://smith.langchain.com/r/from-get-url"

@@ -149,12 +149,17 @@ Missing SDK/key, disabled tracing, or a context without a created run yields no
 trace reference. A heuristic provider fallback without a created trace also has
 no link. Existing fleet/payload schemas are unchanged.
 
-The optional LLM extra pins `langsmith==0.10.15`; the core-only local environment
-used for this repair does not install it. The reviewed
-[pinned SDK context contract](https://github.com/langchain-ai/langsmith-sdk/blob/v0.10.15/python/langsmith/run_helpers.py)
-creates a RunTree and makes it the parent of nested traced invocations. SDK-double
-checks prove correlation offline, including the active context during invocation;
-they do not prove hosted trace persistence or link accessibility.
+The optional LLM extra pins `langsmith==0.18.3`; the core-only local environment
+does not install it. The reviewed
+[pinned SDK context contract](https://github.com/langchain-ai/langsmith-sdk/blob/v0.18.3/python/langsmith/run_helpers.py)
+creates a RunTree and makes it the parent of nested traced invocations. Offline
+compatibility tests use the installed SDK or an SDK double with network disabled:
+they assert that Explain Results captures the created run's id and URL, that fleet
+and payload references match, and that a fake retrieval client honors project
+resolution, start time, and the captured run id. Those checks prove local
+correlation only; they do not prove hosted trace persistence or that a dashboard
+link is reachable. Authorized live retrieval (below) remains the separate proof
+that LangSmith returns the same run id after the invocation completes.
 
 ```bash
 python -m pytest tests/test_result_explain.py tests/test_llm_compare_runs.py tests/test_tracing.py tests/test_llm_tracing_noop.py tests/test_langsmith_fleet.py -q
