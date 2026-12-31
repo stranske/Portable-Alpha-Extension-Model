@@ -272,17 +272,49 @@ def sweep_parameter_alignment_blocked(
     return False
 
 
+_PriorParameterAgentKey = tuple[str | None, tuple[tuple[str, Any], ...]]
+
+
+def build_prior_parameter_agent_index(
+    prior_summary: pd.DataFrame,
+    param_cols: tuple[str, ...],
+) -> dict[_PriorParameterAgentKey, list[pd.Series]]:
+    """Index prior summary rows by normalized agent and parameter point."""
+
+    index: dict[_PriorParameterAgentKey, list[pd.Series]] = {}
+    if not param_cols:
+        return index
+    for _, row in prior_summary.iterrows():
+        agent_norm: str | None = None
+        if SUMMARY_AGENT_COLUMN in row.index:
+            agent_norm = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()
+        row_params = extract_row_parameters(row, param_cols)
+        if any(row_params[col] is None for col in param_cols):
+            continue
+        key: _PriorParameterAgentKey = (agent_norm, parameter_point_key(row_params))
+        index.setdefault(key, []).append(row)
+    return index
+
+
 def find_unique_prior_row(
     prior_summary: pd.DataFrame,
     *,
     param_cols: tuple[str, ...],
     params: Mapping[str, Any],
     agent: str | None,
+    prior_index: dict[_PriorParameterAgentKey, list[pd.Series]] | None = None,
 ) -> pd.Series | None:
     """Return the sole prior row matching ``params`` and ``agent``, else ``None``."""
 
-    matches: list[pd.Series] = []
     agent_norm = agent.strip().lower() if isinstance(agent, str) else None
+    point_key = parameter_point_key(params)
+    if prior_index is not None:
+        matches = prior_index.get((agent_norm, point_key), [])
+        if len(matches) != 1:
+            return None
+        return matches[0]
+
+    matches: list[pd.Series] = []
     for _, row in prior_summary.iterrows():
         if agent_norm is not None and SUMMARY_AGENT_COLUMN in row.index:
             row_agent = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()

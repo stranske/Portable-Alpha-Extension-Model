@@ -312,6 +312,23 @@ def test_build_run_diff_duplicate_prior_parameter_point_skips_spurious_te_delta(
     assert metric_diff.empty
 
 
+def test_build_run_diff_sweep_vs_single_run_skips_spurious_te_delta() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = pd.DataFrame(
+        [
+            {"Agent": "Base", "monthly_TE": 0.0, "monthly_CVaR": -0.02},
+            {"Agent": "Total", "monthly_TE": 0.099, "monthly_CVaR": -0.04},
+        ]
+    )
+    _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    assert metric_diff.empty
+
+
 def test_build_run_diff_mismatched_parameter_axes_skips_spurious_te_delta() -> None:
     current_df = _parameterized_sweep_summary(
         [

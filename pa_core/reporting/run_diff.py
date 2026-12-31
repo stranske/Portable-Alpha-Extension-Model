@@ -8,9 +8,11 @@ import pandas.api.types as pdt
 
 from pa_core.contracts import SUMMARY_AGENT_COLUMN
 from pa_core.reporting.sweep_parameter_match import (
+    build_prior_parameter_agent_index,
     extract_row_parameters,
     find_unique_prior_row,
     resolve_sweep_parameter_axes,
+    sweep_parameter_alignment_blocked,
 )
 
 _HEADLINE_METRICS = (
@@ -174,37 +176,36 @@ def build_run_diff(
             and not current_missing_axes
             and not prior_missing_axes
         )
-        incompatible_sweep_axes = bool(
-            (current_missing_axes and (prior_param_cols or prior_missing_axes))
-            or (prior_missing_axes and (current_param_cols or current_missing_axes))
-            or (
-                current_param_cols
-                and prior_param_cols
-                and current_param_cols != prior_param_cols
-            )
+        alignment_blocked = sweep_parameter_alignment_blocked(
+            current_summary,
+            previous_summary,
+            current_manifest=current_manifest,
+            prior_manifest=previous_manifest,
         )
 
         if param_cols_aligned:
             param_cols = current_param_cols
+            prior_index = build_prior_parameter_agent_index(previous_summary, param_cols)
             for _, cur_row in current_summary.iterrows():
-                    params = extract_row_parameters(cur_row, param_cols)
-                    if any(params[col] is None for col in param_cols):
-                        continue
-                    agent = (
-                        str(cur_row[SUMMARY_AGENT_COLUMN])
-                        if SUMMARY_AGENT_COLUMN in cur_row.index
-                        else None
-                    )
-                    prev_row = find_unique_prior_row(
-                        previous_summary,
-                        param_cols=param_cols,
-                        params=params,
-                        agent=agent,
-                    )
-                    if prev_row is None:
-                        continue
-                    _append_metric_pairs(cur_row, prev_row, metrics)
-        elif incompatible_sweep_axes:
+                params = extract_row_parameters(cur_row, param_cols)
+                if any(params[col] is None for col in param_cols):
+                    continue
+                agent = (
+                    str(cur_row[SUMMARY_AGENT_COLUMN])
+                    if SUMMARY_AGENT_COLUMN in cur_row.index
+                    else None
+                )
+                prev_row = find_unique_prior_row(
+                    previous_summary,
+                    param_cols=param_cols,
+                    params=params,
+                    agent=agent,
+                    prior_index=prior_index,
+                )
+                if prev_row is None:
+                    continue
+                _append_metric_pairs(cur_row, prev_row, metrics)
+        elif alignment_blocked:
             pass
         elif id_cols:
             current_keys = current_summary[id_cols].apply(tuple, axis=1)
