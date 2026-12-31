@@ -39,6 +39,15 @@ class LLMProviderConfig:
     client_kwargs: Mapping[str, Any] = field(default_factory=dict)
 
 
+def effective_model_name(provider_name: str, model_name: str | None = None) -> str:
+    """Return the model name used for provider construction and fleet telemetry."""
+
+    provider = provider_name.strip().lower()
+    if isinstance(model_name, str) and model_name.strip():
+        return model_name.strip()
+    return _DEFAULT_MODEL_NAMES.get(provider, "gpt-5.4-mini")
+
+
 def _missing_credential_keys(config: LLMProviderConfig) -> list[str]:
     required = _REQUIRED_CREDENTIAL_KEYS.get(config.provider_name.strip().lower())
     if required is None:
@@ -63,7 +72,7 @@ def create_llm(config: LLMProviderConfig) -> Any:
         )
 
     provider_name = config.provider_name.strip().lower()
-    model_name = config.model_name or _DEFAULT_MODEL_NAMES.get(provider_name, "gpt-5.4-mini")
+    model_name = effective_model_name(provider_name, config.model_name)
 
     if provider_name == "openai":
         from langchain_openai import ChatOpenAI

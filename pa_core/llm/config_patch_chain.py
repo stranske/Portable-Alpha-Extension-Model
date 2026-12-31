@@ -26,7 +26,7 @@ from pa_core.llm.langsmith_fleet import (
     hash_reference,
     record_fleet_event,
 )
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.provider import LLMProviderConfig, effective_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +184,7 @@ def run_config_patch_chain(
         raise TypeError("invoke_llm must be callable")
 
     prompt = build_config_patch_prompt(current_config=current_config, instruction=instruction)
+    fleet_model = effective_model_name(provider_name, model_name) if provider_name else model_name
 
     trace_id: str | None = None
     trace_url: str | None = None
@@ -205,7 +206,7 @@ def run_config_patch_chain(
                 FleetContext(
                     operation="config-patch",
                     provider=provider_name,
-                    model=model_name,
+                    model=fleet_model,
                     trace_id=trace_id,
                     trace_url=trace_url,
                     latency_ms=int((time.perf_counter() - started) * 1000),
@@ -232,7 +233,10 @@ def run_config_patch_chain(
             name="config-patch",
             project_name="portable-alpha-config-chat",
             tags=("wizard", "config-chat"),
-            metadata={"provider": provider_name or "unknown", "model": model_name or "unknown"},
+            metadata={
+                "provider": provider_name or "unknown",
+                "model": fleet_model or "unknown",
+            },
         )
     else:
         tracing_context = nullcontext()
@@ -352,7 +356,10 @@ def run_config_patch_provider_chain(
         instruction=instruction,
         invoke_llm=build_config_patch_invoke_llm(provider_config),
         provider_name=provider_config.provider_name,
-        model_name=provider_config.model_name,
+        model_name=effective_model_name(
+            provider_config.provider_name,
+            provider_config.model_name,
+        ),
     )
 
 

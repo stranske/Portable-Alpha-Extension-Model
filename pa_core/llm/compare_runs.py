@@ -31,7 +31,7 @@ from pa_core.llm.langsmith_fleet import (
     record_fleet_event,
 )
 from pa_core.llm.prompts import build_comparison_prompt
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.provider import LLMProviderConfig, effective_model_name
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
 from pa_core.manifest import resolve_prior_output_path
@@ -644,7 +644,16 @@ def compare_runs(
     trace_provider = (
         provider_config.provider_name if provider_config is not None else provider_name or "openai"
     )
-    resolved_model = provider_config.model_name if provider_config is not None else model_name
+    resolved_model: str | None
+    if provider_config is not None:
+        resolved_model = effective_model_name(
+            provider_config.provider_name,
+            provider_config.model_name,
+        )
+    elif provider_name:
+        resolved_model = effective_model_name(provider_name, model_name)
+    else:
+        resolved_model = model_name
 
     requested_combination = _omitted_combination_request(combination)
     requested_prior_override = _omitted_combination_request(prior_combination)
