@@ -1598,6 +1598,112 @@ def test_comparison_fallback_redacts_credentials_and_chained_errors(
     assert all(record.exc_info is None for record in caplog.records)
 
 
+def test_compare_runs_message_level_extracts_answer_from_structured_provider_reply(
+    monkeypatch, tmp_path, socket_connect_guard
+) -> None:
+    pytest.importorskip("langchain_core")
+    from contextlib import nullcontext
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    from pa_core.llm import provider as llm_provider
+
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+    prior_manifest_path.write_text(
+        json.dumps({"cli_args": {"output": str(prior_output)}, "seed": 1})
+    )
+
+    expected_answer = "First answer block. Second answer block."
+    structured_reply = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "Internal reasoning must not appear."},
+            {"type": "text", "text": "First answer block. "},
+            {"type": "text", "text": "Second answer block."},
+        ]
+    )
+
+    monkeypatch.setattr(
+        llm_provider,
+        "create_llm",
+        lambda _config: RunnableLambda(lambda _: structured_reply),
+    )
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs.langsmith_tracing_context",
+        lambda **kwargs: nullcontext(),
+    )
+    monkeypatch.setattr("pa_core.llm.compare_runs.record_fleet_event", lambda *a, **k: None)
+
+    text, trace_url, payload = compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest_path), "seed": 2},
+        questions="What changed?",
+        provider_config=LLMProviderConfig("openai", {"api_key": "sk-synthetic"}),
+    )
+
+    assert text == expected_answer
+    assert payload.status == "success"
+    assert trace_url is None
+    assert "Internal reasoning" not in text
+    assert socket_connect_guard[0] == []
+
+
+def test_compare_runs_thinking_only_structured_reply_uses_heuristic_fallback(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    pytest.importorskip("langchain_core")
+    from contextlib import nullcontext
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    from pa_core.llm import provider as llm_provider
+
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+    prior_manifest_path.write_text(
+        json.dumps({"cli_args": {"output": str(prior_output)}, "seed": 1})
+    )
+
+    monkeypatch.setattr(
+        llm_provider,
+        "create_llm",
+        lambda _config: RunnableLambda(
+            lambda _: AIMessage(
+                content=[{"type": "thinking", "thinking": "Reasoning without answer text."}]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs.langsmith_tracing_context",
+        lambda **kwargs: nullcontext(),
+    )
+    monkeypatch.setattr("pa_core.llm.compare_runs.record_fleet_event", lambda *a, **k: None)
+
+    text, _, payload = compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest_path), "seed": 2},
+        questions="What changed?",
+        provider_config=LLMProviderConfig("openai", {"api_key": "sk-synthetic"}),
+    )
+
+    assert payload.status == "fallback"
+    assert payload.error_category == "empty_llm_response"
+    assert text.startswith("Run-to-run comparison summary:")
+
+
 def _question_comparison_input(tmp_path, prior_theta=0.2, current_theta=0.8):
     prior_output = tmp_path / "question-prior.xlsx"
     pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}).to_excel(

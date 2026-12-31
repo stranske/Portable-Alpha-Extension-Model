@@ -29,6 +29,7 @@ from pa_core.llm.langsmith_fleet import (
     hash_reference,
     record_fleet_event,
 )
+from pa_core.llm.config_patch_chain import extract_llm_answer_text
 from pa_core.llm.prompts import build_comparison_prompt
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
@@ -582,8 +583,7 @@ def _invoke_comparison_llm(
 
     chain = ChatPromptTemplate.from_messages(list(LLM_USER_PROMPT_MESSAGE_SPEC)) | llm
     response = chain.invoke({"prompt": prompt})
-    content = getattr(response, "content", None)
-    return str(content or response).strip()
+    return extract_llm_answer_text(response)
 
 
 def _default_provider_api_key(provider_name: str) -> str | None:
@@ -867,6 +867,13 @@ def compare_runs(
             )
             if llm_text:
                 text = llm_text
+            else:
+                status = "fallback"
+                error_category = "empty_llm_response"
+                logger.warning(
+                    "LLM comparison fell back (%s): no usable answer text",
+                    error_category,
+                )
         except Exception as exc:
             # Keep dashboard responsive even without llm extras/credentials.
             status = "fallback"
