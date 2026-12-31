@@ -255,6 +255,43 @@ def test_build_run_diff_tolerant_parameter_float_repr() -> None:
     assert total_te.iloc[0]["Delta"] == pytest.approx(0.001)
 
 
+def test_manifest_explicit_sweep_parameters_stay_authoritative_when_cli_mode_recorded() -> None:
+    """Regression for #2706: explicit sweep.parameters are not expanded by recorded cli_args.mode."""
+    manifest = {
+        "config": {
+            "analysis_mode": "returns",
+            "sweep": {
+                "method": "grid",
+                "parameters": {"theta_extpa": {"values": [0.5, 1.0]}},
+            },
+        },
+        "cli_args": {"mode": "alpha_shares"},
+    }
+    summary = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    present, missing = resolve_sweep_parameter_axes(summary, manifest)
+    assert present == ("theta_extpa",)
+    assert missing == ()
+
+    prior_summary = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    _, metric_diff = build_run_diff(manifest, manifest, summary, prior_summary)
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 2
+    run0 = total_te[total_te["Combination"] == "Run0"].iloc[0]
+    assert run0["Delta"] == pytest.approx(0.002)
+
+
 def test_manifest_cli_sweep_mode_overrides_yaml_analysis_mode_for_parameter_axes() -> None:
     """Regression for #2706: manifest config keeps YAML analysis_mode but cli_args.mode is effective."""
     manifest = {

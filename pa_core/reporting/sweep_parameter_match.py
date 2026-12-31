@@ -161,7 +161,7 @@ def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[
         return ()
     cli_mode = _manifest_recorded_cli_sweep_mode(manifest)
     sweep_cfg = cfg.get("sweep")
-    if cli_mode is None and isinstance(sweep_cfg, Mapping):
+    if isinstance(sweep_cfg, Mapping):
         params = sweep_cfg.get("parameters")
         if isinstance(params, Mapping) and params:
             return tuple(sorted(str(key) for key in params))
