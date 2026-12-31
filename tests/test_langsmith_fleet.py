@@ -343,12 +343,25 @@ def _provider_config_for_case(
         config = resolve_llm_provider_config(**resolve_kwargs)
         return config, env_model
 
-    model_name = explicit_model if model_case == "explicit" else None
-    expected = explicit_model if model_case == "explicit" else effective_model_name(provider, None)
+    if model_case == "explicit":
+        assert explicit_model is not None
+        monkeypatch.setenv("PA_LLM_MODEL", "conflicting-env-model-2713")
+        resolve_kwargs: dict[str, object] = {
+            "provider": provider,
+            "api_key": "fleet-test-key",
+            "model": explicit_model,
+        }
+        if provider == "azure_openai":
+            resolve_kwargs["base_url"] = "https://fleet.example.invalid"
+            resolve_kwargs["api_version"] = "2024-10-21"
+        config = resolve_llm_provider_config(**resolve_kwargs)
+        return config, explicit_model
+
+    expected = effective_model_name(provider, None)
     config = LLMProviderConfig(
         provider_name=provider,
         credentials=dict(_PROVIDER_CREDENTIALS[provider]),
-        model_name=model_name,
+        model_name=None,
     )
     return config, expected
 
@@ -562,6 +575,42 @@ def test_compare_legacy_openai_default_model_matches_constructor(monkeypatch, tm
     assert record["provider"] == "openai"
     assert record["model"] == expected_model
     assert _constructor_model_name(captured) == expected_model
+
+
+def test_compare_provider_free_no_secret_omits_model(monkeypatch, tmp_path) -> None:
+    """Compare without credentials or provider wiring must not invent fleet model."""
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    prior_manifest = _compare_fixture_paths(tmp_path)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_API_STRANSKE", raising=False)
+    monkeypatch.delenv("PA_STREAMLIT_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+    captured = _install_offline_provider_recorder(monkeypatch, "openai")
+
+    compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.04], "monthly_CVaR": [-0.02]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest), "seed": 2},
+        questions="What changed?",
+    )
+
+    if "sdk" in captured:
+        captured["sdk"].assert_not_called()
+    else:
+        assert "constructor" not in captured
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["status"] == "no_secret"
+    assert "model" not in record
 
 
 def test_no_secret_without_provider_omits_model(monkeypatch, tmp_path) -> None:

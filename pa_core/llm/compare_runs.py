@@ -551,6 +551,32 @@ def _heuristic_compare_text(
     )
 
 
+def _resolve_comparison_llm_config(
+    *,
+    provider_config: LLMProviderConfig | None = None,
+    provider_name: str | None,
+    model_name: str | None,
+    api_key: str | None,
+    provider_credentials: Mapping[str, str] | None = None,
+) -> LLMProviderConfig | None:
+    """Return an LLM config when comparison has credentials to call a provider."""
+
+    if provider_config is not None:
+        return provider_config
+
+    provider = (provider_name or "openai").strip().lower()
+    credentials = dict(provider_credentials or {})
+    resolved_key = api_key or credentials.get("api_key") or _default_provider_api_key(provider)
+    if not (isinstance(resolved_key, str) and resolved_key.strip()):
+        return None
+    credentials["api_key"] = resolved_key
+    return LLMProviderConfig(
+        provider_name=provider,
+        credentials=credentials,
+        model_name=model_name or None,
+    )
+
+
 def _invoke_comparison_llm(
     prompt: str,
     *,
@@ -565,17 +591,16 @@ def _invoke_comparison_llm(
     # Optional dependency path; callers fall back to heuristic text on import/runtime errors.
     from pa_core.llm.provider import create_llm
 
+    provider_config = _resolve_comparison_llm_config(
+        provider_config=provider_config,
+        provider_name=provider_name,
+        model_name=model_name,
+        api_key=api_key,
+        provider_credentials=provider_credentials,
+    )
     if provider_config is None:
         provider = (provider_name or "openai").strip().lower()
-        credentials = dict(provider_credentials or {})
-        resolved_key = api_key or credentials.get("api_key") or _default_provider_api_key(provider)
-        if isinstance(resolved_key, str) and resolved_key.strip():
-            credentials["api_key"] = resolved_key
-        provider_config = LLMProviderConfig(
-            provider_name=provider,
-            credentials=credentials,
-            model_name=model_name or None,
-        )
+        raise ValueError(f"Missing required credential keys for provider '{provider}': api_key")
 
     llm = create_llm(provider_config)
 
@@ -641,19 +666,33 @@ def compare_runs(
 
     config_diff = format_config_diff(current_manifest, resolved_prior_manifest)
     started = time.perf_counter()
-    trace_provider = (
-        provider_config.provider_name if provider_config is not None else provider_name or "openai"
+    resolved_llm_config = _resolve_comparison_llm_config(
+        provider_config=provider_config,
+        provider_name=provider_name,
+        model_name=model_name,
+        api_key=api_key,
+        provider_credentials=provider_credentials,
     )
+    fleet_provider: str | None
     resolved_model: str | None
-    if provider_config is not None:
+    if resolved_llm_config is not None:
+        fleet_provider = resolved_llm_config.provider_name
         resolved_model = effective_model_name(
-            provider_config.provider_name,
-            provider_config.model_name,
+            resolved_llm_config.provider_name,
+            resolved_llm_config.model_name,
         )
-    elif provider_name:
-        resolved_model = effective_model_name(provider_name, model_name)
     else:
-        resolved_model = effective_model_name(trace_provider, model_name)
+        fleet_provider = None
+        resolved_model = None
+    trace_provider = (
+        fleet_provider
+        if fleet_provider is not None
+        else (
+            provider_config.provider_name
+            if provider_config is not None
+            else provider_name or "openai"
+        )
+    )
 
     requested_combination = _omitted_combination_request(combination)
     requested_prior_override = _omitted_combination_request(prior_combination)
@@ -790,7 +829,7 @@ def compare_runs(
                 FleetContext(
                     operation="run-comparison",
                     run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
-                    provider=trace_provider,
+                    provider=fleet_provider,
                     model=resolved_model,
                     trace_id=None,
                     trace_url=None,
@@ -927,7 +966,7 @@ def compare_runs(
             FleetContext(
                 operation="run-comparison",
                 run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
-                provider=trace_provider,
+                provider=fleet_provider,
                 model=resolved_model,
                 trace_id=trace_id,
                 trace_url=trace_url,
