@@ -76,6 +76,24 @@ def _write_synthetic_trace_receipt(path: Path, *, verdict: str, **fields: Any) -
     path.write_text(json.dumps({"verdict": verdict, **fields}, indent=2))
 
 
+def _capture_sdk_run_identity(run: Any, captured: dict[str, Any]) -> None:
+    if run is None:
+        captured["id"] = None
+        return
+    captured["id"] = str(run.id)
+    session_id = getattr(run, "session_id", None)
+    if session_id:
+        captured["project_id"] = str(session_id)
+    project_name = getattr(run, "session_name", None)
+    parent = getattr(run, "parent_run", None)
+    while not project_name and parent is not None:
+        project_name = getattr(parent, "session_name", None)
+        parent = getattr(parent, "parent_run", None)
+    if project_name:
+        captured["project_name"] = project_name
+    captured["start_time"] = run.start_time.isoformat()
+
+
 def test_langsmith_pins_match_pyproject_lock_and_install() -> None:
     expected = _langsmith_pin_from_pyproject()
     assert _langsmith_pin_from_lock() == expected
@@ -189,7 +207,9 @@ def test_reference_requires_created_run_identity():
     )
 
 
-def test_reference_resolution_failure_is_nonfatal():
+def test_reference_resolution_failure_is_nonfatal(caplog: pytest.LogCaptureFixture):
+    import logging
+
     from pa_core.llm.tracing import resolve_trace_reference
 
     class BrokenRun:
@@ -198,10 +218,12 @@ def test_reference_resolution_failure_is_nonfatal():
         def get_url(self):
             raise RuntimeError("backend unavailable")
 
-    assert resolve_trace_reference(BrokenRun()) == (
-        "sdk-run",
-        "https://smith.langchain.com/r/sdk-run",
-    )
+    with caplog.at_level(logging.WARNING):
+        assert resolve_trace_reference(BrokenRun()) == (
+            "sdk-run",
+            "https://smith.langchain.com/r/sdk-run",
+        )
+    assert "Unable to resolve trace URL via get_url" in caplog.text
 
 
 async def _retrieve_captured_run(client, captured):
@@ -241,11 +263,7 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
         def invoke(self, prompt):
             from langsmith import run_helpers
 
-            active = run_helpers.get_current_run_tree()
-            captured["id"] = str(active.id) if active is not None else None
-            if active is not None:
-                captured["project_name"] = active.session_name
-                captured["start_time"] = active.start_time.isoformat()
+            _capture_sdk_run_identity(run_helpers.get_current_run_tree(), captured)
             return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
 
     monkeypatch.setattr(result_explain, "create_llm", lambda config: SyntheticInvocation())
@@ -335,13 +353,7 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
         def invoke(self, prompt):
             from langsmith import run_helpers
 
-            active = run_helpers.get_current_run_tree()
-            captured["id"] = str(active.id) if active is not None else None
-            if active is not None:
-                if active.session_id:
-                    captured["project_id"] = str(active.session_id)
-                captured["project_name"] = active.session_name
-                captured["start_time"] = active.start_time.isoformat()
+            _capture_sdk_run_identity(run_helpers.get_current_run_tree(), captured)
             return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
 
     monkeypatch.setattr(result_explain, "create_llm", lambda config: SyntheticInvocation())
@@ -355,6 +367,16 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
         ),
         tracing_enabled=True,
     )
+    local_reason = _synthetic_trace_receipt_block_reason(
+        captured=captured,
+        remote_id=str(captured.get("id") or ""),
+        events=events,
+        url=url,
+        payload=payload,
+    )
+    assert local_reason is None, local_reason
+    if not captured.get("project_id") and not captured.get("project_name"):
+        pytest.fail("captured run has no project identity")
     expected = SimpleNamespace(id=captured["id"])
     client = SimpleNamespace(
         aread_project=AsyncMock(return_value=SimpleNamespace(id="resolved-project-id")),
@@ -445,12 +467,7 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
 
     class SyntheticInvocation:
         def invoke(self, prompt):
-            run = run_helpers.get_current_run_tree()
-            captured["id"] = str(run.id) if run is not None else None
-            if run is not None:
-                captured["project_id"] = str(run.session_id) if run.session_id else None
-                captured["project_name"] = run.session_name
-                captured["start_time"] = run.start_time.isoformat()
+            _capture_sdk_run_identity(run_helpers.get_current_run_tree(), captured)
             return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
 
     monkeypatch.setattr(result_explain, "create_llm", lambda config: SyntheticInvocation())
@@ -462,6 +479,17 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         ),
         tracing_enabled=True,
     )
+    local_reason = _synthetic_trace_receipt_block_reason(
+        captured=captured,
+        remote_id=str(captured.get("id") or ""),
+        events=events,
+        url=url,
+        payload=payload,
+    )
+    if local_reason is not None:
+        unknown("local trace reference mismatch: " + local_reason)
+    if not captured.get("project_id") and not captured.get("project_name"):
+        unknown("captured run has no project identity")
     try:
         remote = asyncio.run(_retrieve_captured_run(Client(), captured))
     except Exception as exc:

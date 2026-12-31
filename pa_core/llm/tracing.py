@@ -148,16 +148,19 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
         clean_base = raw_base.rstrip("/")
         return f"{clean_base}/{clean_trace_id}"
 
-    url_attr = getattr(trace, "url", None)
-    if isinstance(url_attr, str) and _is_nonempty(url_attr):
-        return url_attr.strip()
-    if callable(url_attr):
-        try:
-            value = url_attr()
-        except TypeError:
-            value = None
-        if isinstance(value, str) and _is_nonempty(value):
-            return value.strip()
+    if hasattr(trace, "url"):
+        url_attr = getattr(trace, "url")
+        if isinstance(url_attr, str) and _is_nonempty(url_attr):
+            return url_attr.strip()
+        if callable(url_attr):
+            try:
+                value = url_attr()
+            except TypeError:
+                value = None
+            if isinstance(value, str) and _is_nonempty(value):
+                return value.strip()
+        if url_attr is None:
+            return None
 
     for method_name in ("get_url", "get_run_url"):
         method = getattr(trace, method_name, None)
@@ -166,6 +169,11 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
         try:
             value = method()
         except Exception:
+            logger.warning(
+                "Unable to resolve trace URL via %s",
+                method_name,
+                exc_info=False,
+            )
             value = None
         if isinstance(value, str) and _is_nonempty(value):
             return value.strip()
@@ -189,12 +197,12 @@ def resolve_trace_reference(run: Any | None) -> tuple[str | None, str | None]:
     try:
         raw_id = getattr(run, "id", None)
         run_id = str(raw_id).strip() if raw_id is not None else ""
+        if not run_id:
+            return None, None
+        return run_id, resolve_trace_url(run)
     except Exception:
         logger.warning("Unable to resolve SDK trace reference", exc_info=False)
         return None, None
-    if not run_id:
-        return None, None
-    return run_id, resolve_trace_url(run)
 
 
 __all__ = [

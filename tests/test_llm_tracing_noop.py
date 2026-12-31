@@ -129,3 +129,12 @@ def test_resolve_trace_url_from_run_object_get_url_method():
 
     resolve_trace_url = _resolve_trace_url()
     assert resolve_trace_url(_Run()) == "https://smith.langchain.com/r/get-url"
+
+
+def test_resolve_trace_url_returns_none_when_url_attr_explicitly_none():
+    class _Run:
+        url = None
+        id = "abc-run"
+
+    resolve_trace_url = _resolve_trace_url()
+    assert resolve_trace_url(_Run()) is None
