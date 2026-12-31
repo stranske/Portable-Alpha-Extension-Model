@@ -1547,14 +1547,27 @@ def test_wizard_preview_extracts_mixed_thinking_and_text_reply_without_network(
     ],
     ids=["smoke-instruction", "non-regex-wording"],
 )
+@pytest.mark.parametrize(
+    "reply_content",
+    [
+        _THINKING_ONLY_BLOCKS,
+        [
+            {"type": "thinking", "thinking": "Reasoning without answer text."},
+            {"type": "text", "text": "   "},
+        ],
+        "",
+    ],
+    ids=["thinking-only", "thinking-plus-whitespace", "empty-text"],
+)
 @pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
 def test_wizard_preview_thinking_only_reply_is_not_reported_as_provider_edit(
     monkeypatch: pytest.MonkeyPatch,
     socket_connect_guard,
     instruction: str,
+    reply_content: Any,
     response_mode: str,
 ) -> None:
-    """Thinking-only replies must not be accepted as a successful provider edit."""
+    """Thinking-only and empty-text replies must not count as successful provider edits."""
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
@@ -1574,7 +1587,7 @@ def test_wizard_preview_thinking_only_reply_is_not_reported_as_provider_edit(
         _install_recording_wizard_client(
             module,
             monkeypatch,
-            reply_content=_THINKING_ONLY_BLOCKS,
+            reply_content=reply_content,
             response_mode=response_mode,
         )
 

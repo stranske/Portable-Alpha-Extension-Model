@@ -298,10 +298,11 @@ def extract_llm_answer_text(response: Any) -> str:
             for block in content:
                 if isinstance(block, str):
                     parts.append(block)
-                elif isinstance(block, Mapping) and block.get("type") == "text":
-                    block_text = block.get("text")
-                    if isinstance(block_text, str):
-                        parts.append(block_text)
+                elif isinstance(block, Mapping):
+                    if block.get("type") == "text":
+                        block_text = block.get("text")
+                        if isinstance(block_text, str):
+                            parts.append(block_text)
                 elif getattr(block, "type", None) == "text":
                     block_text = getattr(block, "text", None)
                     if isinstance(block_text, str):
