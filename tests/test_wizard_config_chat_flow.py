@@ -13,8 +13,14 @@ import streamlit as st
 
 import dashboard.components.config_chat as config_chat_module
 from dashboard.components import llm_settings
+from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
 from pa_core.llm.config_patch import validate_patch_dict
-from pa_core.llm.config_patch_chain import ConfigPatchChainResult
+from pa_core.llm.config_patch_chain import (
+    CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET,
+    CONFIG_CHAT_SMOKE_INSTRUCTION,
+    ConfigPatchChainResult,
+    assert_exact_provider_config_chat_patch,
+)
 from pa_core.wizard_schema import AnalysisMode, get_default_config
 
 # Executable witness for provider-settings isolation audit (#2370 / issue #2570).
@@ -1376,3 +1382,290 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
         assert secret not in rendered_text
 
     assert socket_connect_guard[0] == []
+
+
+_SMOKE_PROVIDER_SUMMARY = "Increase simulations to 5000."
+_SMOKE_PATCH_JSON = json.dumps(
+    {
+        "patch": {"set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET)},
+        "summary": _SMOKE_PROVIDER_SUMMARY,
+        "risk_flags": [],
+    }
+)
+_MIXED_THINKING_AND_SMOKE_BLOCKS: list[dict[str, str]] = [
+    {"type": "thinking", "thinking": "A scalar replacement for n_simulations is needed."},
+    {"type": "text", "text": _SMOKE_PATCH_JSON},
+]
+_THINKING_ONLY_BLOCKS: list[dict[str, str]] = [
+    {
+        "type": "thinking",
+        "thinking": f"Considering {_SMOKE_PATCH_JSON} without emitting an answer.",
+    }
+]
+
+
+def _install_recording_wizard_client(
+    module: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    reply_content: Any,
+    response_mode: str,
+) -> tuple[list[Any], list[tuple[tuple[str, str], ...]], list[str]]:
+    """Wire a network-free recording LLM client into the Wizard invoke builder."""
+    recorded_configs: list[Any] = []
+    specs_seen: list[tuple[tuple[str, str], ...]] = []
+    recorded_prompts: list[str] = []
+
+    if response_mode == "ai_message":
+        pytest.importorskip("langchain_core")
+        from langchain_core.messages import AIMessage
+        from langchain_core.prompts import ChatPromptTemplate
+        from langchain_core.runnables import RunnableLambda
+
+        original_from_messages = ChatPromptTemplate.from_messages
+
+        def _spy_from_messages(messages: Any) -> Any:
+            specs_seen.append(tuple((str(role), str(template)) for role, template in messages))
+            return original_from_messages(messages)
+
+        monkeypatch.setattr(ChatPromptTemplate, "from_messages", _spy_from_messages)
+
+        def _invoke_runnable(prompt_value: Any) -> Any:
+            recorded_prompts.append(str(prompt_value))
+            return AIMessage(content=deepcopy(reply_content))
+
+        def _recording_create_llm(provider_config: Any) -> Any:
+            recorded_configs.append(provider_config)
+            return RunnableLambda(_invoke_runnable)
+
+    else:
+
+        class _RecordingPrompt:
+            @staticmethod
+            def from_messages(messages: Any) -> "_RecordingPrompt":
+                specs_seen.append(tuple((str(role), str(template)) for role, template in messages))
+                return _RecordingPrompt()
+
+            def __or__(self, client: Any) -> Any:
+                return client
+
+        monkeypatch.setitem(
+            sys.modules,
+            "langchain_core.prompts",
+            SimpleNamespace(ChatPromptTemplate=_RecordingPrompt),
+        )
+
+        def _invoke_stub(payload: Any) -> Any:
+            prompt_text = payload["prompt"] if isinstance(payload, dict) else str(payload)
+            recorded_prompts.append(str(prompt_text))
+            return SimpleNamespace(content=deepcopy(reply_content))
+
+        def _recording_create_llm(provider_config: Any) -> Any:
+            recorded_configs.append(provider_config)
+            return SimpleNamespace(invoke=_invoke_stub)
+
+    module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = _recording_create_llm
+    return recorded_configs, specs_seen, recorded_prompts
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        CONFIG_CHAT_SMOKE_INSTRUCTION,
+        "Set the trial count to five thousand",
+    ],
+    ids=["smoke-instruction", "non-regex-wording"],
+)
+@pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
+def test_wizard_preview_extracts_mixed_thinking_and_text_reply_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+    instruction: str,
+    response_mode: str,
+) -> None:
+    """Mixed thinking/text replies yield the exact provider patch without mutating live config."""
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        config_before = deepcopy(config)
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = "anthropic"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::anthropic"] = (
+            "synthetic-anthropic-key"
+        )
+
+        recorded_configs, specs_seen, recorded_prompts = _install_recording_wizard_client(
+            module,
+            monkeypatch,
+            reply_content=_MIXED_THINKING_AND_SMOKE_BLOCKS,
+            response_mode=response_mode,
+        )
+
+        preview = module["_preview_config_chat_instruction"](instruction)
+
+        assert len(recorded_configs) == 1
+        assert recorded_configs[0].provider_name == "anthropic"
+        assert specs_seen == [LLM_USER_PROMPT_MESSAGE_SPEC]
+        assert len(recorded_prompts) == 1
+        assert instruction in recorded_prompts[0]
+
+        assert preview["patch"] == {
+            "set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET),
+            "merge": {},
+            "remove": [],
+        }
+        assert preview["summary"] == _SMOKE_PROVIDER_SUMMARY
+        assert preview["risk_flags"] == []
+        assert preview["install_notice"] is None
+        assert preview["llm_notice"] is None
+        assert "-n_simulations: 1000" in preview["unified_diff"]
+        assert "+n_simulations: 5000" in preview["unified_diff"]
+        assert st.session_state["wizard_config"] == config_before
+        assert st.session_state["wizard_config"].n_simulations == 1000
+
+        chain_result = module["_run_config_chat_instruction"](instruction, config=config)
+        assert_exact_provider_config_chat_patch(chain_result)
+        assert chain_result.summary == _SMOKE_PROVIDER_SUMMARY
+        assert chain_result.risk_flags == []
+        assert st.session_state["wizard_config"] == config_before
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        CONFIG_CHAT_SMOKE_INSTRUCTION,
+        "Set the trial count to five thousand",
+    ],
+    ids=["smoke-instruction", "non-regex-wording"],
+)
+@pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
+def test_wizard_preview_thinking_only_reply_is_not_reported_as_provider_edit(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+    instruction: str,
+    response_mode: str,
+) -> None:
+    """Thinking-only replies must not be accepted as a successful provider edit."""
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        config_before = deepcopy(config)
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = "anthropic"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::anthropic"] = (
+            "synthetic-anthropic-key"
+        )
+
+        _install_recording_wizard_client(
+            module,
+            monkeypatch,
+            reply_content=_THINKING_ONLY_BLOCKS,
+            response_mode=response_mode,
+        )
+
+        preview = module["_preview_config_chat_instruction"](instruction)
+        assert "llm_fallback_heuristic" in preview["risk_flags"]
+        assert preview["summary"] != _SMOKE_PROVIDER_SUMMARY
+        if instruction == "Set the trial count to five thousand":
+            assert preview["patch"]["set"] == {}
+            assert "heuristic_noop" in preview["risk_flags"]
+        assert st.session_state["wizard_config"] == config_before
+
+        chain_result = module["_run_config_chat_instruction"](instruction, config=config)
+        with pytest.raises(AssertionError, match="heuristic"):
+            assert_exact_provider_config_chat_patch(chain_result)
+        assert st.session_state["wizard_config"] == config_before
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
+@pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
+def test_wizard_plain_string_reply_control_matches_mixed_and_preserves_preview_apply_revert(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+    response_mode: str,
+) -> None:
+    """Plain-string JSON produces the same patch as thinking+text and keeps preview/apply/revert."""
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+
+    instruction = "Set the trial count to five thousand"
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        _mute_streamlit_ui(module, monkeypatch)
+
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        config_before = deepcopy(config)
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = "anthropic"
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::anthropic"] = (
+            "synthetic-anthropic-key"
+        )
+
+        _install_recording_wizard_client(
+            module,
+            monkeypatch,
+            reply_content=_MIXED_THINKING_AND_SMOKE_BLOCKS,
+            response_mode=response_mode,
+        )
+        mixed_preview = module["_preview_config_chat_instruction"](instruction)
+        assert st.session_state["wizard_config"] == config_before
+
+        recorded_configs, specs_seen, recorded_prompts = _install_recording_wizard_client(
+            module,
+            monkeypatch,
+            reply_content=_SMOKE_PATCH_JSON,
+            response_mode=response_mode,
+        )
+        plain_preview = module["_preview_config_chat_change"](instruction)
+
+        assert len(recorded_configs) == 1
+        assert specs_seen == [LLM_USER_PROMPT_MESSAGE_SPEC]
+        assert len(recorded_prompts) == 1
+        assert instruction in recorded_prompts[0]
+
+        assert plain_preview["patch"] == mixed_preview["patch"]
+        assert plain_preview["patch"] == {
+            "set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET),
+            "merge": {},
+            "remove": [],
+        }
+        assert plain_preview["summary"] == mixed_preview["summary"] == _SMOKE_PROVIDER_SUMMARY
+        assert plain_preview["risk_flags"] == mixed_preview["risk_flags"] == []
+        assert plain_preview["unified_diff"] == mixed_preview["unified_diff"]
+        assert st.session_state[module["_CONFIG_CHAT_PREVIEW_KEY"]] == plain_preview
+        assert st.session_state["wizard_config"] == config_before
+
+        applied, apply_message = module["_apply_preview_patch"](validate_first=True)
+        assert applied is True
+        assert apply_message == "Config changes applied and validated."
+        assert st.session_state["wizard_config"].n_simulations == 5000
+
+        reverted, revert_message = module["_revert_config_chat_change"]()
+        assert reverted is True
+        assert revert_message == "Reverted to previous config snapshot."
+        assert st.session_state["wizard_config"] == config_before
+        assert st.session_state["wizard_config"].n_simulations == 1000
+        assert module["_CONFIG_CHAT_PREVIEW_KEY"] not in st.session_state
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
