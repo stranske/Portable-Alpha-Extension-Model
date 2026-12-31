@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import venv
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict
 
@@ -136,7 +137,10 @@ def ensure_pa_core_importable() -> None:
 ensure_pa_core_importable()
 
 
-def disable_langsmith_sdk_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+def disable_langsmith_sdk_tracing(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
     """Disable process-wide LangSmith/LangChain tracing for network-free tests."""
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
@@ -144,9 +148,15 @@ def disable_langsmith_sdk_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
         from langsmith import utils as ls_utils
         from langsmith._internal import _context
 
-        _context._GLOBAL_TRACING_ENABLED = False
-        _context._TRACING_ENABLED.set(False)
+        monkeypatch.setattr(_context, "_GLOBAL_TRACING_ENABLED", False)
+        token = _context._TRACING_ENABLED.set(False)
         ls_utils.get_env_var.cache_clear()
+
+        def _restore_tracing_context() -> None:
+            _context._TRACING_ENABLED.reset(token)
+            ls_utils.get_env_var.cache_clear()
+
+        request.addfinalizer(_restore_tracing_context)
     except ImportError:
         pass
 
@@ -157,7 +167,10 @@ def flush_langsmith_client() -> None:
         from langsmith import run_trees
         from langsmith._internal import _context
         from langsmith.client import Client
+    except ImportError:
+        return
 
+    try:
         seen: set[int] = set()
         clients: list[Any] = []
         for candidate in (
@@ -173,13 +186,23 @@ def flush_langsmith_client() -> None:
                 continue
             seen.add(key)
             clients.append(candidate)
-        for client in clients:
-            try:
-                client.close(timeout=10)
-            except Exception:
-                pass
     except Exception:
-        pass
+        warnings.warn(
+            "flush_langsmith_client could not discover LangSmith clients",
+            UserWarning,
+            stacklevel=2,
+        )
+        return
+
+    for client in clients:
+        try:
+            client.close(timeout=10)
+        except Exception:
+            warnings.warn(
+                "flush_langsmith_client failed to close a LangSmith client",
+                UserWarning,
+                stacklevel=2,
+            )
 
 
 @pytest.fixture

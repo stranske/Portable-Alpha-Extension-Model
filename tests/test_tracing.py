@@ -175,6 +175,7 @@ def test_synthetic_trace_receipt_rejects_later_fleet_event_mismatch() -> None:
 def test_langsmith_tracing_env_cache_must_clear_after_monkeypatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pytest.importorskip("langsmith.utils")
     from langsmith import utils as ls_utils
 
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
@@ -186,6 +187,40 @@ def test_langsmith_tracing_env_cache_must_clear_after_monkeypatch(
 
     ls_utils.get_env_var.cache_clear()
     assert ls_utils.tracing_is_enabled() is True
+
+
+def test_flush_langsmith_client_warns_on_discovery_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("langsmith")
+    from langsmith import run_trees
+    from langsmith._internal import _context
+    from langsmith.client import Client
+
+    monkeypatch.setattr(run_trees, "_CLIENT", None)
+    monkeypatch.setattr(_context, "_GLOBAL_CLIENT", None)
+    monkeypatch.setattr(_context, "_CLIENT", SimpleNamespace(get=lambda: None))
+    monkeypatch.setattr(Client, "__init__", lambda self, *args, **kwargs: (_ for _ in ()).throw(OSError()))
+
+    with pytest.warns(UserWarning, match="could not discover LangSmith clients"):
+        flush_langsmith_client()
+
+
+def test_flush_langsmith_client_warns_on_close_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("langsmith")
+    from langsmith import run_trees
+    from langsmith._internal import _context
+    from langsmith.client import Client
+
+    failing_client = SimpleNamespace(close=lambda **kwargs: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(run_trees, "_CLIENT", failing_client)
+    monkeypatch.setattr(_context, "_GLOBAL_CLIENT", None)
+    monkeypatch.setattr(_context, "_CLIENT", SimpleNamespace(get=lambda: None))
+    monkeypatch.setattr(
+        "langsmith.client.Client",
+        lambda *args, **kwargs: SimpleNamespace(close=lambda timeout=10: None),
+    )
+
+    with pytest.warns(UserWarning, match="failed to close a LangSmith client"):
+        flush_langsmith_client()
 
 
 def test_capture_sdk_run_identity_records_session_id() -> None:
@@ -388,6 +423,7 @@ def test_offline_synthetic_trace_receipt_with_fake_retrieval(
 
 def test_offline_synthetic_trace_receipt_on_locked_sdk(
     monkeypatch,
+    request,
     socket_connect_guard,
     tmp_path,
 ):
@@ -494,7 +530,7 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
     assert client.runs.retrieve.await_args.kwargs["run_id"] == captured["id"]
     assert socket_connect_guard[0] == []
-    disable_langsmith_sdk_tracing(monkeypatch)
+    disable_langsmith_sdk_tracing(monkeypatch, request)
     flush_langsmith_client()
 
 
