@@ -11,8 +11,6 @@ from typing import Any
 import pytest
 import streamlit as st
 
-from tests.conftest import disable_langsmith_sdk_tracing
-
 import dashboard.components.config_chat as config_chat_module
 from dashboard.components import llm_settings
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
@@ -24,6 +22,7 @@ from pa_core.llm.config_patch_chain import (
     assert_exact_provider_config_chat_patch,
 )
 from pa_core.wizard_schema import AnalysisMode, get_default_config
+from tests.conftest import disable_langsmith_sdk_tracing
 
 # Executable witness for provider-settings isolation audit (#2370 / issue #2570).
 # Supersedes the historical AST capture in docs/reports/provider-settings-audit-witness.json.

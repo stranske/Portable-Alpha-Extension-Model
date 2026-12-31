@@ -198,7 +198,9 @@ def test_flush_langsmith_client_warns_on_discovery_failure(monkeypatch: pytest.M
     monkeypatch.setattr(run_trees, "_CLIENT", None)
     monkeypatch.setattr(_context, "_GLOBAL_CLIENT", None)
     monkeypatch.setattr(_context, "_CLIENT", SimpleNamespace(get=lambda: None))
-    monkeypatch.setattr(Client, "__init__", lambda self, *args, **kwargs: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(
+        Client, "__init__", lambda self, *args, **kwargs: (_ for _ in ()).throw(OSError())
+    )
 
     with pytest.warns(UserWarning, match="could not discover LangSmith clients"):
         flush_langsmith_client()
@@ -208,7 +210,6 @@ def test_flush_langsmith_client_warns_on_close_failure(monkeypatch: pytest.Monke
     pytest.importorskip("langsmith")
     from langsmith import run_trees
     from langsmith._internal import _context
-    from langsmith.client import Client
 
     failing_client = SimpleNamespace(close=lambda **kwargs: (_ for _ in ()).throw(OSError()))
     monkeypatch.setattr(run_trees, "_CLIENT", failing_client)
@@ -608,7 +609,10 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         payload=payload,
     )
     if local_reason is not None:
-        if local_reason == "the same synthetic invocation did not produce a usable SDK trace reference":
+        if (
+            local_reason
+            == "the same synthetic invocation did not produce a usable SDK trace reference"
+        ):
             unknown("local trace reference mismatch: " + local_reason)
         _write_synthetic_trace_receipt(evidence, verdict="FAIL", reason=local_reason)
         pytest.fail("local trace reference mismatch: " + local_reason)
