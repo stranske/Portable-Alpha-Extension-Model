@@ -1899,3 +1899,41 @@ def test_comparison_cache_identity_follows_parameter_matched_prior_row(
     assert json_data["combination"] == "Run0"
     assert json_data["prior_combination"] == "Run1"
     assert json_data["metric_catalog_b"]["monthly_TE"] == pytest.approx(0.019)
+
+
+def test_resolve_prior_inputs_loads_explicit_manifest_path_without_snapshot(tmp_path) -> None:
+    runs_root = tmp_path / "runs"
+    prior_a_dir = runs_root / "prior_a"
+    prior_b_dir = runs_root / "prior_b"
+    for directory in (prior_a_dir, prior_b_dir):
+        directory.mkdir(parents=True)
+
+    prior_b_output = prior_b_dir / "prior_b.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05]}).to_excel(
+        prior_b_output, sheet_name="Summary", index=False
+    )
+    prior_a_manifest_path = prior_a_dir / "manifest.json"
+    prior_b_manifest_path = prior_b_dir / "manifest.json"
+    prior_a_manifest_path.write_text(json.dumps({"seed": 1}))
+    prior_b_manifest_path.write_text(
+        json.dumps(
+            {
+                "cli_args": {"output": "prior_b.xlsx"},
+                "artifact_paths": {"output": "prior_b.xlsx"},
+                "seed": 2,
+            }
+        )
+    )
+
+    prior_manifest, prior_summary, resolved_path = comparison_module._resolve_prior_inputs(
+        {"previous_run": str(prior_a_manifest_path), "seed": 9},
+        prior_manifest_path=prior_b_manifest_path,
+    )
+
+    assert resolved_path == prior_b_manifest_path
+    assert prior_manifest is not None
+    assert prior_manifest["seed"] == 2
+    assert prior_summary is not None
+    assert float(prior_summary.loc[prior_summary["Agent"] == "Total", "monthly_TE"].iloc[0]) == (
+        pytest.approx(0.05)
+    )

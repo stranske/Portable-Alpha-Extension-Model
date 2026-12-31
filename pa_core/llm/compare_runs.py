@@ -662,9 +662,14 @@ def compare_runs(
             if isinstance(prev_ref, str) and prev_ref.strip():
                 resolved_prior_manifest_path = Path(prev_ref).expanduser()
     else:
-        resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
-            current_manifest
-        )
+        if explicit_prior_path is not None:
+            resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
+                {"previous_run": str(explicit_prior_path)}
+            )
+        else:
+            resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
+                current_manifest
+            )
     prior_manifest_path = resolved_prior_manifest_path
     if resolved_prior_manifest is None:
         raise ValueError("No readable prior manifest found from manifest_data['previous_run'].")

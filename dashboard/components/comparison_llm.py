@@ -143,7 +143,12 @@ def _resolve_prior_inputs(
         if text:
             resolved_prior_manifest_path = Path(text).expanduser()
     if prior_manifest is None:
-        prior_manifest, resolved_prior_manifest_path = load_prior_manifest(manifest_data)
+        if resolved_prior_manifest_path is not None:
+            prior_manifest, _ = load_prior_manifest(
+                {"previous_run": str(resolved_prior_manifest_path)}
+            )
+        else:
+            prior_manifest, resolved_prior_manifest_path = load_prior_manifest(manifest_data)
     elif resolved_prior_manifest_path is None and isinstance(manifest_data, Mapping):
         prev_ref = manifest_data.get("previous_run")
         if isinstance(prev_ref, str) and prev_ref.strip():

@@ -1292,6 +1292,66 @@ def test_compare_runs_uses_explicit_prior_manifest_path_without_previous_run(
     assert payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.05)
 
 
+def test_compare_runs_loads_explicit_prior_manifest_path_without_prior_manifest_mapping(
+    monkeypatch, tmp_path
+) -> None:
+    from contextlib import nullcontext
+
+    runs_root = tmp_path / "runs"
+    prior_a_dir = runs_root / "prior_a"
+    prior_b_dir = runs_root / "prior_b"
+    for directory in (prior_a_dir, prior_b_dir):
+        directory.mkdir(parents=True)
+
+    prior_a_output = prior_a_dir / "prior_a.xlsx"
+    prior_b_output = prior_b_dir / "prior_b.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+        prior_a_output, sheet_name="Summary", index=False
+    )
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05]}).to_excel(
+        prior_b_output, sheet_name="Summary", index=False
+    )
+    prior_a_manifest_path = prior_a_dir / "manifest.json"
+    prior_b_manifest_path = prior_b_dir / "manifest.json"
+    prior_b_manifest = {
+        "cli_args": {"output": "prior_b.xlsx"},
+        "artifact_paths": {"output": "prior_b.xlsx"},
+        "seed": 2,
+    }
+    prior_a_manifest_path.write_text(
+        json.dumps(
+            {
+                "cli_args": {"output": "prior_a.xlsx"},
+                "artifact_paths": {"output": "prior_a.xlsx"},
+                "seed": 1,
+            }
+        )
+    )
+    prior_b_manifest_path.write_text(json.dumps(prior_b_manifest))
+    prior_b_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05]})
+    current_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.03]})
+
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs.langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline fallback")),
+    )
+
+    _text, _trace_url, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest={"previous_run": str(prior_a_manifest_path), "seed": 3},
+        questions="What changed?",
+        prior_summary=prior_b_summary,
+        prior_manifest_path=prior_b_manifest_path,
+    )
+
+    assert payload.prior_manifest_path == str(prior_b_manifest_path)
+    assert payload.prior_summary_path == str(prior_b_output)
+    assert payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.05)
+
+
 def test_compare_runs_prefers_selected_prior_manifest_path_over_previous_run(
     monkeypatch, tmp_path
 ) -> None:
