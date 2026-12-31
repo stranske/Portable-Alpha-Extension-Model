@@ -53,6 +53,7 @@ from pa_core.llm.config_patch import (
 from pa_core.llm.config_patch import apply_patch as apply_config_patch
 from pa_core.llm.config_patch import diff_config as diff_wizard_config
 from pa_core.llm.config_patch import side_by_side_diff_config as side_by_side_diff_wizard_config
+from pa_core.llm.config_patch_chain import extract_llm_answer_text
 from pa_core.units import convert_volatility
 from pa_core.validators import calculate_margin_requirement, load_margin_schedule
 from pa_core.viz import frontier as frontier_viz
@@ -380,8 +381,7 @@ def _build_config_chat_llm_invoke() -> tuple[
     def _invoke(prompt: str) -> str:
         chain = ChatPromptTemplate.from_messages(list(LLM_USER_PROMPT_MESSAGE_SPEC)) | llm
         response = chain.invoke({"prompt": prompt})
-        content = getattr(response, "content", None)
-        return str(content or response)
+        return extract_llm_answer_text(response)
 
     return _invoke, provider_config.provider_name, provider_config.model_name, None
 

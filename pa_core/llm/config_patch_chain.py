@@ -273,18 +273,59 @@ def run_config_patch_chain(
     return replace(result, trace_url=trace_url)
 
 
+def extract_llm_answer_text(response: Any) -> str:
+    """Extract answer text from an LLM response, excluding thinking/non-text blocks."""
+
+    if response is None:
+        return ""
+    if isinstance(response, str):
+        return response.strip()
+
+    text_attr = getattr(response, "text", None)
+    if isinstance(text_attr, str):
+        return text_attr.strip()
+    if callable(text_attr):
+        text_value = text_attr()
+        if isinstance(text_value, str):
+            return text_value.strip()
+
+    if hasattr(response, "content"):
+        content = response.content
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, (list, tuple)):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif isinstance(block, Mapping):
+                    if block.get("type") == "text":
+                        block_text = block.get("text")
+                        if isinstance(block_text, str):
+                            parts.append(block_text)
+                elif getattr(block, "type", None) == "text":
+                    block_text = getattr(block, "text", None)
+                    if isinstance(block_text, str):
+                        parts.append(block_text)
+            return "".join(parts).strip()
+        if content is None:
+            return ""
+        return str(content).strip()
+
+    return str(response).strip()
+
+
 def invoke_config_patch_llm(prompt: str, *, provider_config: LLMProviderConfig) -> str:
     """Send the Config Chat prompt as a user turn and return the model's text."""
 
-    from langchain_core.messages import BaseMessage
     from langchain_core.prompts import ChatPromptTemplate
 
     from pa_core.llm.provider import create_llm
 
     llm = create_llm(provider_config)
     chain = ChatPromptTemplate.from_messages(list(CONFIG_PATCH_LLM_MESSAGE_SPEC)) | llm
-    response: BaseMessage = chain.invoke({"prompt": prompt})
-    return response.text.strip()
+    response = chain.invoke({"prompt": prompt})
+    return extract_llm_answer_text(response)
 
 
 def build_config_patch_invoke_llm(
@@ -499,6 +540,7 @@ __all__ = [
     "assert_exact_provider_config_chat_patch",
     "build_config_patch_invoke_llm",
     "build_config_patch_prompt",
+    "extract_llm_answer_text",
     "invoke_config_patch_llm",
     "parse_chain_output",
     "run_config_patch_chain",

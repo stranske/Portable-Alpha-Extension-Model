@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,8 @@ from pa_core.llm.config_patch_chain import (
     assert_exact_provider_config_chat_patch,
     build_config_patch_invoke_llm,
     build_config_patch_prompt,
+    extract_llm_answer_text,
+    invoke_config_patch_llm,
     parse_chain_output,
     run_config_patch_chain,
     run_config_patch_provider_chain,
@@ -657,4 +660,208 @@ def test_config_chat_run_url_takes_precedence_and_falls_back_to_output_url(
     assert len(recorded) == 2
     assert recorded[1].trace_id == fake_langsmith_run.run.id
     assert recorded[1].trace_url == output_url
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("  plain string  ", "plain string"),
+        (None, ""),
+        (SimpleNamespace(content="  plain content  "), "plain content"),
+        (SimpleNamespace(content=""), ""),
+        (SimpleNamespace(content="   \n  "), ""),
+        (SimpleNamespace(content=None), ""),
+        (
+            SimpleNamespace(
+                content=[
+                    {"type": "thinking", "thinking": "Internal reasoning."},
+                    {"type": "text", "text": ' {"patch": {"set": {"n_simulations": 5000}}} '},
+                ]
+            ),
+            '{"patch": {"set": {"n_simulations": 5000}}}',
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    {
+                        "type": "thinking",
+                        "thinking": '{"patch": {"set": {"n_simulations": 5000}}}',
+                    }
+                ]
+            ),
+            "",
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    {"type": "thinking", "thinking": "Reasoning only."},
+                    {"type": "text", "text": "   "},
+                ]
+            ),
+            "",
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    {"type": "tool_use", "text": "ignored"},
+                    {"type": "text", "text": "kept"},
+                ]
+            ),
+            "kept",
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    "head ",
+                    {"type": "thinking", "thinking": "skip"},
+                    {"type": "text", "text": "tail"},
+                ]
+            ),
+            "head tail",
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    SimpleNamespace(type="thinking", thinking="Object-style reasoning."),
+                    SimpleNamespace(type="tool_use", text="ignored"),
+                    SimpleNamespace(type="text", text=" object answer "),
+                ]
+            ),
+            "object answer",
+        ),
+        (
+            SimpleNamespace(
+                content=[
+                    SimpleNamespace(
+                        type="thinking",
+                        thinking='{"patch": {"set": {"n_simulations": 5000}}}',
+                    )
+                ]
+            ),
+            "",
+        ),
+        (SimpleNamespace(content=42), "42"),
+        (SimpleNamespace(text=None), "namespace(text=None)"),
+        (
+            SimpleNamespace(
+                text="",
+                content=[{"type": "thinking", "thinking": "must not fall back to content"}],
+            ),
+            "",
+        ),
+        (SimpleNamespace(text=lambda: "  callable text  "), "callable text"),
+    ],
+)
+def test_extract_llm_answer_text_extracts_answer_and_excludes_thinking(
+    response, expected: str
+) -> None:
+    assert extract_llm_answer_text(response) == expected
+
+
+def test_mixed_thinking_and_plain_text_replies_produce_identical_provider_patch(
+    monkeypatch, socket_connect_guard
+) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    monkeypatch.setattr(config_patch_chain, "_langsmith_enabled", lambda: False)
+    monkeypatch.setattr(config_patch_chain, "record_fleet_event", lambda _event: None)
+    config = provider.LLMProviderConfig("anthropic", {"api_key": "sk-synthetic"})
+    payload_json = json.dumps(
+        {
+            "patch": {"set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET)},
+            "summary": "Increase simulations to 5000.",
+            "risk_flags": [],
+        }
+    )
+
+    def _run_reply(reply: AIMessage) -> ConfigPatchChainResult:
+        monkeypatch.setattr(provider, "create_llm", lambda _cfg: RunnableLambda(lambda _: reply))
+        return run_config_patch_provider_chain(
+            current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+            instruction="Set the trial count to five thousand",
+            provider_config=config,
+        )
+
+    mixed = _run_reply(
+        AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "Translate five thousand to 5000."},
+                {"type": "text", "text": payload_json},
+            ]
+        )
+    )
+    plain = _run_reply(AIMessage(content=payload_json))
+
+    assert mixed == plain
+    assert_exact_provider_config_chat_patch(mixed)
+    assert mixed.summary == "Increase simulations to 5000."
+    assert mixed.risk_flags == []
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    "reply_factory",
+    [
+        lambda AIMessage: AIMessage(
+            content=[
+                {
+                    "type": "thinking",
+                    "thinking": json.dumps(
+                        {"patch": {"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}}
+                    ),
+                }
+            ]
+        ),
+        lambda _AIMessage: SimpleNamespace(
+            content=[
+                {
+                    "type": "thinking",
+                    "thinking": json.dumps(
+                        {"patch": {"set": CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET}}
+                    ),
+                }
+            ]
+        ),
+        lambda AIMessage: AIMessage(content=""),
+        lambda AIMessage: AIMessage(content="   \n  "),
+        lambda AIMessage: AIMessage(content=[{"type": "text", "text": ""}]),
+        lambda AIMessage: AIMessage(
+            content=[
+                {"type": "thinking", "thinking": "Checking the simulation count."},
+                {"type": "text", "text": "   "},
+            ]
+        ),
+    ],
+    ids=[
+        "thinking-only-aimessage",
+        "thinking-only-content-stub",
+        "empty-string",
+        "whitespace-string",
+        "empty-text-block",
+        "thinking-plus-whitespace-text",
+    ],
+)
+def test_thinking_only_and_empty_text_replies_do_not_count_as_provider_edits(
+    monkeypatch, socket_connect_guard, reply_factory
+) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    monkeypatch.setattr(config_patch_chain, "_langsmith_enabled", lambda: False)
+    monkeypatch.setattr(config_patch_chain, "record_fleet_event", lambda _event: None)
+    reply = reply_factory(AIMessage)
+    monkeypatch.setattr(provider, "create_llm", lambda _config: RunnableLambda(lambda _: reply))
+    config = provider.LLMProviderConfig("anthropic", {"api_key": "sk-synthetic"})
+
+    assert invoke_config_patch_llm(CONFIG_CHAT_SMOKE_INSTRUCTION, provider_config=config) == ""
+    with pytest.raises(ValueError, match="non-empty mapping"):
+        run_config_patch_provider_chain(
+            current_config=CONFIG_CHAT_SMOKE_CURRENT_CONFIG,
+            instruction=CONFIG_CHAT_SMOKE_INSTRUCTION,
+            provider_config=config,
+        )
     assert socket_connect_guard[0] == []
