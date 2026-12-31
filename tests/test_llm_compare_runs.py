@@ -1247,6 +1247,168 @@ def test_compare_runs_returns_text_trace_and_payload(monkeypatch, tmp_path):
     assert "monthly_CVaR: prior=-4.0000%, current=-5.0000%, delta=-1.0000%" in text
 
 
+def test_compare_runs_uses_explicit_prior_manifest_path_without_previous_run(
+    monkeypatch, tmp_path
+) -> None:
+    from contextlib import nullcontext
+
+    run_dir = tmp_path / "selected_prior"
+    run_dir.mkdir()
+    prior_output = run_dir / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05], "monthly_CVaR": [-0.06]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = run_dir / "manifest.json"
+    prior_manifest = {
+        "cli_args": {"output": "prior.xlsx"},
+        "artifact_paths": {"output": "prior.xlsx"},
+        "seed": 99,
+    }
+    prior_manifest_path.write_text(json.dumps(prior_manifest))
+    prior_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05], "monthly_CVaR": [-0.06]})
+    current_summary = pd.DataFrame(
+        {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+    )
+
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs.langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline fallback")),
+    )
+
+    _text, _trace_url, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest={"seed": 2},
+        questions="What changed?",
+        prior_summary=prior_summary,
+        prior_manifest=prior_manifest,
+        prior_manifest_path=prior_manifest_path,
+    )
+
+    assert payload.prior_manifest_path == str(prior_manifest_path)
+    assert payload.prior_summary_path == str(prior_output)
+    assert payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.05)
+
+
+def test_compare_runs_prefers_selected_prior_manifest_path_over_previous_run(
+    monkeypatch, tmp_path
+) -> None:
+    from contextlib import nullcontext
+
+    runs_root = tmp_path / "runs"
+    prior_a_dir = runs_root / "prior_a"
+    prior_b_dir = runs_root / "prior_b"
+    for directory in (prior_a_dir, prior_b_dir):
+        directory.mkdir(parents=True)
+
+    prior_a_output = prior_a_dir / "prior_a.xlsx"
+    prior_b_output = prior_b_dir / "prior_b.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02]}).to_excel(
+        prior_a_output, sheet_name="Summary", index=False
+    )
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05]}).to_excel(
+        prior_b_output, sheet_name="Summary", index=False
+    )
+    prior_a_manifest_path = prior_a_dir / "manifest.json"
+    prior_b_manifest_path = prior_b_dir / "manifest.json"
+    prior_a_manifest = {
+        "cli_args": {"output": "prior_a.xlsx"},
+        "artifact_paths": {"output": "prior_a.xlsx"},
+        "seed": 1,
+    }
+    prior_b_manifest = {
+        "cli_args": {"output": "prior_b.xlsx"},
+        "artifact_paths": {"output": "prior_b.xlsx"},
+        "seed": 2,
+    }
+    prior_a_manifest_path.write_text(json.dumps(prior_a_manifest))
+    prior_b_manifest_path.write_text(json.dumps(prior_b_manifest))
+    prior_b_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05]})
+    current_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.03]})
+
+    events: list[object] = []
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs.langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr("pa_core.llm.compare_runs.record_fleet_event", events.append)
+    monkeypatch.setattr(
+        "pa_core.llm.compare_runs._invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline fallback")),
+    )
+
+    _text, _trace_url, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest={"previous_run": str(prior_a_manifest_path), "seed": 3},
+        questions="What changed?",
+        prior_summary=prior_b_summary,
+        prior_manifest=prior_b_manifest,
+        prior_manifest_path=prior_b_manifest_path,
+    )
+
+    assert payload.prior_manifest_path == str(prior_b_manifest_path)
+    assert payload.prior_summary_path == str(prior_b_output)
+    assert payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.05)
+    assert events
+    assert events[0].artifact_ref == str(prior_b_output)
+    assert events[0].extra["prior_manifest_path"] == str(prior_b_manifest_path)
+
+
+def test_compare_runs_withheld_reports_selected_prior_manifest_path(
+    monkeypatch, tmp_path
+) -> None:
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    prior_a_dir = tmp_path / "prior_a"
+    prior_b_dir = tmp_path / "prior_b"
+    for directory in (prior_a_dir, prior_b_dir):
+        directory.mkdir()
+    prior_b_output = prior_b_dir / "prior_b.xlsx"
+    pd.DataFrame(
+        [
+            {"Agent": "Total", "Combination": "Run0", "monthly_TE": 0.02, "monthly_CVaR": -0.03},
+            {"Agent": "Total", "Combination": "Run1", "monthly_TE": 0.05, "monthly_CVaR": -0.06},
+        ]
+    ).to_excel(prior_b_output, sheet_name="Summary", index=False)
+    prior_a_manifest_path = prior_a_dir / "manifest.json"
+    prior_b_manifest_path = prior_b_dir / "manifest.json"
+    prior_b_manifest = {
+        "cli_args": {"output": "prior_b.xlsx"},
+        "artifact_paths": {"output": "prior_b.xlsx"},
+        "seed": 2,
+    }
+    prior_a_manifest_path.write_text(json.dumps({"seed": 1}))
+    prior_b_manifest_path.write_text(json.dumps(prior_b_manifest))
+    prior_b_summary = pd.read_excel(prior_b_output, sheet_name="Summary")
+    current_summary = pd.DataFrame(
+        [
+            {"Agent": "Total", "Combination": "Run1", "monthly_TE": 0.01, "monthly_CVaR": -0.02},
+            {"Agent": "Total", "Combination": "Run1", "monthly_TE": 0.02, "monthly_CVaR": -0.03},
+            {"Agent": "Total", "Combination": "Run0", "monthly_TE": 0.03, "monthly_CVaR": -0.04},
+        ]
+    )
+
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("withheld must not invoke LLM")),
+    )
+
+    _text, _trace_url, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest={"previous_run": str(prior_a_manifest_path), "seed": 3},
+        questions="What changed?",
+        prior_summary=prior_b_summary,
+        prior_manifest=prior_b_manifest,
+        prior_manifest_path=prior_b_manifest_path,
+    )
+
+    assert payload.status == "withheld"
+    assert payload.prior_manifest_path == str(prior_b_manifest_path)
+    assert payload.prior_summary_path == str(prior_b_output)
+
+
 @pytest.mark.parametrize("trace_failure", [None, "enter", "exit"])
 def test_compare_runs_prefers_llm_text_when_available(
     monkeypatch, tmp_path, fake_langsmith_run, trace_failure

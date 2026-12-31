@@ -132,17 +132,23 @@ def _resolve_prior_inputs(
     *,
     prior_summary_df: pd.DataFrame | None = None,
     prior_manifest_data: Mapping[str, Any] | None = None,
+    prior_manifest_path: Path | str | None = None,
 ) -> tuple[dict[str, Any] | None, pd.DataFrame | None, Path | None]:
     prior_manifest: dict[str, Any] | None = (
         dict(prior_manifest_data) if isinstance(prior_manifest_data, Mapping) else None
     )
-    prior_manifest_path: Path | None = None
+    resolved_prior_manifest_path: Path | None = None
+    if prior_manifest_path is not None:
+        text = str(prior_manifest_path).strip()
+        if text:
+            resolved_prior_manifest_path = Path(text).expanduser()
     if prior_manifest is None:
-        prior_manifest, prior_manifest_path = load_prior_manifest(manifest_data)
-    elif isinstance(manifest_data, Mapping):
+        prior_manifest, resolved_prior_manifest_path = load_prior_manifest(manifest_data)
+    elif resolved_prior_manifest_path is None and isinstance(manifest_data, Mapping):
         prev_ref = manifest_data.get("previous_run")
         if isinstance(prev_ref, str) and prev_ref.strip():
-            prior_manifest_path = Path(prev_ref).expanduser()
+            resolved_prior_manifest_path = Path(prev_ref).expanduser()
+    prior_manifest_path = resolved_prior_manifest_path
     if prior_manifest is None:
         return None, None, prior_manifest_path
 
@@ -370,6 +376,7 @@ def render_comparison_llm_panel(
     input_fingerprint: str | None = None,
     combination: str | int | None = None,
     prior_combination: str | int | None = None,
+    prior_manifest_path: Path | str | None = None,
 ) -> None:
     """Render run-to-run comparison controls and output."""
     st.subheader("LLM Comparison")
@@ -441,10 +448,15 @@ def render_comparison_llm_panel(
     prior_summary_resolved: pd.DataFrame | None = None
     prior_load_failed = False
     try:
-        prior_manifest_resolved, prior_summary_resolved, _ = _resolve_prior_inputs(
+        (
+            prior_manifest_resolved,
+            prior_summary_resolved,
+            prior_manifest_path_resolved,
+        ) = _resolve_prior_inputs(
             manifest_data,
             prior_summary_df=prior_summary_df,
             prior_manifest_data=prior_manifest_data,
+            prior_manifest_path=prior_manifest_path,
         )
     except Exception as exc:
         prior_load_failed = True
@@ -529,6 +541,8 @@ def render_comparison_llm_panel(
                         "prior_summary": prior_summary,
                         "prior_manifest": prior_manifest,
                     }
+                    if prior_manifest_path_resolved is not None:
+                        compare_kwargs["prior_manifest_path"] = prior_manifest_path_resolved
                     compare_params = inspect.signature(compare_runs).parameters
                     accepts_var_kw = any(
                         param.kind == inspect.Parameter.VAR_KEYWORD

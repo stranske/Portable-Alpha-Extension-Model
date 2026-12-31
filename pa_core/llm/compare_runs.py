@@ -641,20 +641,31 @@ def compare_runs(
     provider_credentials: Mapping[str, str] | None = None,
     prior_summary: pd.DataFrame | None = None,
     prior_manifest: Mapping[str, Any] | None = None,
+    prior_manifest_path: str | Path | None = None,
 ) -> tuple[str, str | None, CompareRunsPayload]:
     """Generate run comparison output and optional trace URL for Results panel."""
 
     questions = questions.strip() or DEFAULT_COMPARISON_QUESTIONS
     resolved_prior_manifest: dict[str, Any] | None
-    prior_manifest_path: Path | None = None
+    resolved_prior_manifest_path: Path | None = None
+    explicit_prior_path = (
+        Path(str(prior_manifest_path).strip()).expanduser()
+        if prior_manifest_path is not None and str(prior_manifest_path).strip()
+        else None
+    )
     if isinstance(prior_manifest, Mapping):
         resolved_prior_manifest = dict(prior_manifest)
-        if isinstance(current_manifest, Mapping):
+        if explicit_prior_path is not None:
+            resolved_prior_manifest_path = explicit_prior_path
+        elif isinstance(current_manifest, Mapping):
             prev_ref = current_manifest.get("previous_run")
             if isinstance(prev_ref, str) and prev_ref.strip():
-                prior_manifest_path = Path(prev_ref).expanduser()
+                resolved_prior_manifest_path = Path(prev_ref).expanduser()
     else:
-        resolved_prior_manifest, prior_manifest_path = load_prior_manifest(current_manifest)
+        resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
+            current_manifest
+        )
+    prior_manifest_path = resolved_prior_manifest_path
     if resolved_prior_manifest is None:
         raise ValueError("No readable prior manifest found from manifest_data['previous_run'].")
 
