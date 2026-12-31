@@ -15,8 +15,8 @@ from pa_core.facade import RunOptions, run_single
 from pa_core.interop.sleeve_facts import (
     _agent_entity_key_segments,
     _entity_key_segment,
-    main as sleeve_facts_main,
 )
+from pa_core.interop.sleeve_facts import main as sleeve_facts_main
 from scripts import validate_run_contract as vrc
 
 _ROOT = Path(__file__).resolve().parents[1]

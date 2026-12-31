@@ -1542,9 +1542,10 @@ def test_comparison_structured_provider_reply_exports_answer_text_only(
     pytest.importorskip("langchain_core")
     from contextlib import nullcontext
 
-    import pa_core.llm.compare_runs as backend
     from langchain_core.messages import AIMessage
     from langchain_core.runnables import RunnableLambda
+
+    import pa_core.llm.compare_runs as backend
     from pa_core.llm import provider as llm_provider
     from pa_core.llm.provider import LLMProviderConfig
 
@@ -1625,9 +1626,10 @@ def test_comparison_empty_answer_retry_replaces_fallback(
     pytest.importorskip("langchain_core")
     from contextlib import nullcontext
 
-    import pa_core.llm.compare_runs as backend
     from langchain_core.messages import AIMessage
     from langchain_core.runnables import RunnableLambda
+
+    import pa_core.llm.compare_runs as backend
     from pa_core.llm import provider as llm_provider
     from pa_core.llm.provider import LLMProviderConfig
 

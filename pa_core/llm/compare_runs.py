@@ -23,13 +23,13 @@ from pa_core.contracts import (
     select_portfolio_total,
     select_portfolio_total_metrics,
 )
+from pa_core.llm.config_patch_chain import extract_llm_answer_text
 from pa_core.llm.langsmith_fleet import (
     FleetContext,
     config_fingerprint,
     hash_reference,
     record_fleet_event,
 )
-from pa_core.llm.config_patch_chain import extract_llm_answer_text
 from pa_core.llm.prompts import build_comparison_prompt
 from pa_core.llm.provider import LLMProviderConfig
 from pa_core.llm.result_explain import _sanitize_error_message
