@@ -62,10 +62,11 @@ def _synthetic_trace_receipt_block_reason(
 ) -> str | None:
     if not captured.get("id") or not events or not url:
         return "the same synthetic invocation did not produce a usable SDK trace reference"
-    if events[0].trace_id != captured["id"]:
-        return "fleet trace_id does not match captured run id"
-    if payload.get("trace_url") != events[0].trace_url or events[0].trace_url != url:
-        return "trace URL references do not match"
+    for event in events:
+        if event.trace_id != captured["id"]:
+            return "fleet trace_id does not match captured run id"
+        if payload.get("trace_url") != event.trace_url or event.trace_url != url:
+            return "trace URL references do not match"
     if str(remote_id) != captured["id"]:
         return "retrieved run id does not match captured id"
     return None
@@ -143,6 +144,27 @@ def test_synthetic_trace_receipt_rejects_local_fleet_mismatch_before_retrieval()
         remote_id="captured-run",
         events=[event],
         url=event.trace_url,
+        payload=payload,
+    )
+    assert reason == "fleet trace_id does not match captured run id"
+
+
+def test_synthetic_trace_receipt_rejects_later_fleet_event_mismatch() -> None:
+    captured = {"id": "captured-run"}
+    first = SimpleNamespace(
+        trace_id="captured-run",
+        trace_url="https://smith.langchain.com/r/captured-run",
+    )
+    second = SimpleNamespace(
+        trace_id="other-run",
+        trace_url="https://smith.langchain.com/r/other-run",
+    )
+    payload = {"trace_url": first.trace_url}
+    reason = _synthetic_trace_receipt_block_reason(
+        captured=captured,
+        remote_id="captured-run",
+        events=[first, second],
+        url=first.trace_url,
         payload=payload,
     )
     assert reason == "fleet trace_id does not match captured run id"
