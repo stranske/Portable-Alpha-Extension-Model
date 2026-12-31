@@ -256,6 +256,53 @@ def test_build_run_diff_tolerant_parameter_float_repr() -> None:
     assert total_te.iloc[0]["Delta"] == pytest.approx(0.001)
 
 
+def test_build_run_diff_indexed_lookup_requires_all_parameter_axes() -> None:
+    """Two-axis indexed lookup must require every declared parameter axis to match."""
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {
+                    "theta_extpa": {"values": [0.5, 0.9]},
+                    "active_share": {"values": [0.2, 0.8]},
+                },
+            }
+        },
+    }
+    current_mismatch = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.2}, 0.014, -0.032),
+            ("Run1", {"theta_extpa": 0.9, "active_share": 0.8}, 0.016, -0.034),
+        ]
+    )
+    prior_mismatch = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.8}, 0.011, -0.030),
+        ]
+    )
+    _, mismatch_diff = build_run_diff(manifest, manifest, current_mismatch, prior_mismatch)
+    assert mismatch_diff.empty
+
+    current_control = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.2}, 0.014, -0.032),
+        ]
+    )
+    prior_control = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.8}, 0.099, -0.050),
+            ("Run1", {"theta_extpa": 0.5, "active_share": 0.2}, 0.011, -0.030),
+        ]
+    )
+    _, control_diff = build_run_diff(manifest, manifest, current_control, prior_control)
+    total_te = control_diff[
+        (control_diff["Metric"] == "monthly_TE") & (control_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.003)
+
+
 def test_build_run_diff_reversed_real_sweep_grid_zero_te_delta_for_total() -> None:
     current_summary, prior_summary, current_manifest, prior_manifest = (
         _seed42_reversed_theta_extpa_summaries()
