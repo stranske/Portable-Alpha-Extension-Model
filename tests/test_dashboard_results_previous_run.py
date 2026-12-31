@@ -757,6 +757,82 @@ def test_chosen_run_drives_tables_panel_and_packet(tmp_path, monkeypatch) -> Non
     assert packet_kwargs["prev_summary_df"]["monthly_TE"].iloc[0] == pytest.approx(0.05)
 
 
+def test_chosen_compare_with_run_json_download_uses_selected_manifest_paths(
+    tmp_path, monkeypatch
+) -> None:
+    from contextlib import nullcontext
+
+    import dashboard.components.comparison_llm as comparison_module
+    import pa_core.llm.compare_runs as backend
+    from dashboard.components import llm_settings
+    from test_dashboard_comparison_llm import FakeStreamlit
+
+    module = _load_results_module()
+    render_comparison_panel = module["_render_comparison_panel"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = json.loads(fixture["current_manifest"].read_text())
+    prior_a_manifest = fixture["prior_a_manifest"]
+    prior_b_manifest = fixture["prior_b_manifest"]
+    summary = fixture["summary"]
+    current_output.write_bytes(b"placeholder")
+
+    fake_st = FakeStreamlit(button_value=True)
+    render_comparison_panel.__globals__["st"] = fake_st
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "compare_runs", backend.compare_runs)
+    monkeypatch.setattr(
+        llm_settings,
+        "read_secret",
+        {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-openai-secret"}.get,
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(
+        backend,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: "Selected prior comparison narrative.",
+    )
+
+    fleet_events: list[object] = []
+    monkeypatch.setattr(backend, "record_fleet_event", fleet_events.append)
+    before_prior_a = prior_a_manifest.read_text()
+    before_prior_b = prior_b_manifest.read_text()
+    before_current = fixture["current_manifest"].read_text()
+
+    def _run_for_selected(manifest_path: Path) -> dict[str, object]:
+        fake_st.button_value = True
+        fake_st.messages.clear()
+        fake_st.downloads.clear()
+        fleet_events.clear()
+        session_key, prior_path = _session_prior_path(module, current_output, manifest_path)
+        fake_st.session_state[session_key] = prior_path
+        chosen_prior = module["_resolve_chosen_prior_run"](manifest_path)
+        render_comparison_panel(
+            summary=summary,
+            manifest_data=current_manifest,
+            xlsx=str(current_output),
+            chosen_prior=chosen_prior,
+            render_panel=comparison_module.render_comparison_llm_panel,
+        )
+        json_export = next(item for item in fake_st.downloads if item.mime == "application/json")
+        return json.loads(json_export.data)
+
+    json_b = _run_for_selected(prior_b_manifest)
+    assert json_b["prior_manifest_path"] == str(prior_b_manifest.resolve())
+    assert json_b["prior_summary_path"] == str((prior_b_manifest.parent / "prior_b.xlsx").resolve())
+    assert json_b["metric_catalog_b"]["monthly_TE"] == pytest.approx(0.05)
+    assert fleet_events[0].extra["prior_manifest_path"] == str(prior_b_manifest.resolve())
+    assert fleet_events[0].artifact_ref == str((prior_b_manifest.parent / "prior_b.xlsx").resolve())
+
+    json_a = _run_for_selected(prior_a_manifest)
+    assert json_a["prior_manifest_path"] == str(prior_a_manifest.resolve())
+    assert json_a["prior_summary_path"] == str((prior_a_manifest.parent / "prior_a.xlsx").resolve())
+    assert json_a["metric_catalog_b"]["monthly_TE"] == pytest.approx(0.02)
+    assert prior_a_manifest.read_text() == before_prior_a
+    assert prior_b_manifest.read_text() == before_prior_b
+    assert fixture["current_manifest"].read_text() == before_current
+
+
 def test_choosing_another_run_changes_the_table(tmp_path) -> None:
     module = _load_results_module()
     main = module["main"]

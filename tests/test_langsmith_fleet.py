@@ -301,3 +301,328 @@ def test_is_current_fleet_record_line_empty_string_returns_false() -> None:
     assert _is_current_fleet_record_line("") is False
     # Confirm non-empty but invalid JSON is also rejected.
     assert _is_current_fleet_record_line("{bad json") is False
+
+
+_FLEET_PROVIDERS = ("openai", "anthropic", "azure_openai")
+_PROVIDER_CREDENTIALS = {
+    "openai": {"api_key": "fleet-test-key"},
+    "anthropic": {"api_key": "fleet-test-key"},
+    "azure_openai": {
+        "api_key": "fleet-test-key",
+        "azure_endpoint": "https://fleet.example.invalid",
+        "api_version": "2024-10-21",
+    },
+}
+_MODEL_MATRIX = (
+    pytest.param("default", None, None, id="default"),
+    pytest.param("explicit", "custom-model-2713", None, id="explicit"),
+    pytest.param("env", None, "env-model-2713", id="env"),
+)
+
+
+def _provider_config_for_case(
+    provider: str,
+    model_case: str,
+    explicit_model: str | None,
+    env_model: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from dashboard.components.llm_settings import resolve_llm_provider_config
+    from pa_core.llm.provider import LLMProviderConfig, effective_model_name
+
+    if model_case == "env":
+        assert env_model is not None
+        monkeypatch.setenv("PA_LLM_MODEL", env_model)
+        resolve_kwargs: dict[str, object] = {
+            "provider": provider,
+            "api_key": "fleet-test-key",
+        }
+        if provider == "azure_openai":
+            resolve_kwargs["base_url"] = "https://fleet.example.invalid"
+            resolve_kwargs["api_version"] = "2024-10-21"
+        config = resolve_llm_provider_config(**resolve_kwargs)
+        return config, env_model
+
+    if model_case == "explicit":
+        assert explicit_model is not None
+        monkeypatch.setenv("PA_LLM_MODEL", "conflicting-env-model-2713")
+        resolve_kwargs: dict[str, object] = {
+            "provider": provider,
+            "api_key": "fleet-test-key",
+            "model": explicit_model,
+        }
+        if provider == "azure_openai":
+            resolve_kwargs["base_url"] = "https://fleet.example.invalid"
+            resolve_kwargs["api_version"] = "2024-10-21"
+        config = resolve_llm_provider_config(**resolve_kwargs)
+        return config, explicit_model
+
+    expected = effective_model_name(provider, None)
+    config = LLMProviderConfig(
+        provider_name=provider,
+        credentials=dict(_PROVIDER_CREDENTIALS[provider]),
+        model_name=None,
+    )
+    return config, expected
+
+
+_CONFIG_PATCH_REPLY = (
+    '{"patch":{"set":{"n_simulations":5000}},"summary":"Updated n_simulations.","risk_flags":[]}'
+)
+
+
+def _install_offline_provider_recorder(monkeypatch: pytest.MonkeyPatch, provider: str) -> dict:
+    import sys
+    import types
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    captured: dict = {}
+
+    if provider == "anthropic":
+
+        class _RecordingAnthropic:
+            def __init__(self, **kwargs):
+                captured["constructor"] = kwargs
+
+            def invoke(self, _prompt):
+                return SimpleNamespace(content=_CONFIG_PATCH_REPLY)
+
+        monkeypatch.setitem(
+            sys.modules,
+            "langchain_anthropic",
+            types.SimpleNamespace(ChatAnthropic=_RecordingAnthropic),
+        )
+        captured["model_field"] = "model_name"
+    else:
+        sdk = Mock(
+            return_value=SimpleNamespace(
+                invoke=lambda _prompt: SimpleNamespace(content=_CONFIG_PATCH_REPLY)
+            )
+        )
+        monkeypatch.setitem(
+            sys.modules,
+            "langchain_openai",
+            types.SimpleNamespace(ChatOpenAI=sdk, AzureChatOpenAI=sdk),
+        )
+        captured["sdk"] = sdk
+        captured["model_field"] = "model"
+
+    class _FakePrompt:
+        @staticmethod
+        def from_messages(_messages):
+            return _FakePrompt()
+
+        def __or__(self, client):
+            return client
+
+    monkeypatch.setitem(
+        sys.modules,
+        "langchain_core.prompts",
+        types.SimpleNamespace(ChatPromptTemplate=_FakePrompt),
+    )
+    return captured
+
+
+def _constructor_model_name(captured: dict) -> str:
+    if "constructor" in captured:
+        return str(captured["constructor"][captured["model_field"]])
+    return str(captured["sdk"].call_args.kwargs["model"])
+
+
+def _compare_fixture_paths(tmp_path):
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.03]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest = tmp_path / "prior.json"
+    prior_manifest.write_text(json.dumps({"seed": 1, "cli_args": {"output": str(prior_output)}}))
+    return prior_manifest
+
+
+@pytest.mark.parametrize("provider", _FLEET_PROVIDERS)
+@pytest.mark.parametrize(("model_case", "explicit_model", "env_model"), _MODEL_MATRIX)
+def test_explain_fleet_model_matches_constructor(
+    monkeypatch, tmp_path, provider, model_case, explicit_model, env_model
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.result_explain as result_explain
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr(
+        result_explain, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+
+    config, expected_model = _provider_config_for_case(
+        provider, model_case, explicit_model, env_model, monkeypatch
+    )
+    captured = _install_offline_provider_recorder(monkeypatch, provider)
+
+    explain_results_details(
+        pd.DataFrame(
+            {
+                "monthly_TE": [0.02, 0.03],
+                "stress_delta": [0.01, -0.04],
+                "Agent": ["A", "B"],
+            }
+        ),
+        {"run_name": "fleet-explain", "seed": 5},
+        llm_config=config,
+        tracing_enabled=False,
+    )
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["model"] == expected_model
+    assert _constructor_model_name(captured) == expected_model
+
+
+@pytest.mark.parametrize("provider", _FLEET_PROVIDERS)
+@pytest.mark.parametrize(("model_case", "explicit_model", "env_model"), _MODEL_MATRIX)
+def test_compare_fleet_model_matches_constructor(
+    monkeypatch, tmp_path, provider, model_case, explicit_model, env_model
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    prior_manifest = _compare_fixture_paths(tmp_path)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+
+    config, expected_model = _provider_config_for_case(
+        provider, model_case, explicit_model, env_model, monkeypatch
+    )
+    captured = _install_offline_provider_recorder(monkeypatch, provider)
+
+    compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.04], "monthly_CVaR": [-0.02]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest), "seed": 2},
+        questions="What changed?",
+        provider_config=config,
+    )
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["model"] == expected_model
+    assert _constructor_model_name(captured) == expected_model
+
+
+@pytest.mark.parametrize("provider", _FLEET_PROVIDERS)
+@pytest.mark.parametrize(("model_case", "explicit_model", "env_model"), _MODEL_MATRIX)
+def test_config_chat_fleet_model_matches_constructor(
+    monkeypatch, tmp_path, provider, model_case, explicit_model, env_model
+) -> None:
+    from pa_core.llm.config_patch_chain import run_config_patch_provider_chain
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+
+    config, expected_model = _provider_config_for_case(
+        provider, model_case, explicit_model, env_model, monkeypatch
+    )
+    captured = _install_offline_provider_recorder(monkeypatch, provider)
+
+    result = run_config_patch_provider_chain(
+        current_config={"n_simulations": 1000, "seed": 42},
+        instruction="increase simulations",
+        provider_config=config,
+    )
+
+    assert result.status == "accepted"
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["model"] == expected_model
+    assert _constructor_model_name(captured) == expected_model
+
+
+def test_compare_legacy_openai_default_model_matches_constructor(monkeypatch, tmp_path) -> None:
+    """Legacy compare path: env key only, no provider_config or provider_name."""
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+    from pa_core.llm.provider import effective_model_name
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    prior_manifest = _compare_fixture_paths(tmp_path)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "fleet-test-key")
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+
+    expected_model = effective_model_name("openai", None)
+    captured = _install_offline_provider_recorder(monkeypatch, "openai")
+
+    compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.04], "monthly_CVaR": [-0.02]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest), "seed": 2},
+        questions="What changed?",
+    )
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["provider"] == "openai"
+    assert record["model"] == expected_model
+    assert _constructor_model_name(captured) == expected_model
+
+
+def test_compare_provider_free_no_secret_omits_model(monkeypatch, tmp_path) -> None:
+    """Compare without credentials or provider wiring must not invent fleet model."""
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    prior_manifest = _compare_fixture_paths(tmp_path)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_API_STRANSKE", raising=False)
+    monkeypatch.delenv("PA_STREAMLIT_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+    captured = _install_offline_provider_recorder(monkeypatch, "openai")
+
+    compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.04], "monthly_CVaR": [-0.02]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest), "seed": 2},
+        questions="What changed?",
+    )
+
+    if "sdk" in captured:
+        captured["sdk"].assert_not_called()
+    else:
+        assert "constructor" not in captured
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["status"] == "no_secret"
+    assert "model" not in record
+
+
+def test_no_secret_without_provider_omits_model(monkeypatch, tmp_path) -> None:
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+
+    explain_results_details(
+        pd.DataFrame({"monthly_TE": [0.02], "stress_delta": [0.01], "Agent": ["A"]}),
+        {"run_name": "fleet-no-provider", "seed": 1},
+    )
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["status"] == "no_secret"
+    assert "model" not in record

@@ -25,7 +25,7 @@ from pa_core.llm.langsmith_fleet import (
     record_fleet_event,
 )
 from pa_core.llm.prompts import build_result_explanation_prompt
-from pa_core.llm.provider import LLMProviderConfig, create_llm
+from pa_core.llm.provider import LLMProviderConfig, create_llm, effective_model_name
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
 
 logger = logging.getLogger(__name__)
@@ -400,14 +400,24 @@ def explain_results_details(
                     operation="result-explanation",
                     run_id=str(_manifest_highlights(manifest).get("run_name") or uuid4().hex),
                     provider=llm_config.provider_name if llm_config is not None else None,
-                    model=llm_config.model_name if llm_config is not None else None,
+                    model=(
+                        effective_model_name(
+                            llm_config.provider_name,
+                            llm_config.model_name,
+                        )
+                        if llm_config is not None
+                        else None
+                    ),
                     status="withheld" if os.getenv("LANGSMITH_API_KEY") else "no_secret",
                     error_category=withheld_category,
                     config_hash=(
                         config_fingerprint(
                             {
                                 "provider": llm_config.provider_name,
-                                "model": llm_config.model_name,
+                                "model": effective_model_name(
+                                    llm_config.provider_name,
+                                    llm_config.model_name,
+                                ),
                             }
                         )
                         if llm_config is not None
@@ -471,6 +481,11 @@ def explain_results_details(
         fleet_extra["combination"] = resolved_combination
 
     config = llm_config
+    effective_model = (
+        effective_model_name(config.provider_name, config.model_name)
+        if config is not None
+        else None
+    )
     if config is None:
         # Keep this deterministic for direct calls without dashboard wiring.
         text = (
@@ -518,7 +533,7 @@ def explain_results_details(
                 metadata={
                     "request_id": request_id,
                     "provider": config.provider_name,
-                    "model": config.model_name,
+                    "model": effective_model,
                 },
             )
             if use_tracing
@@ -549,14 +564,14 @@ def explain_results_details(
                     operation="result-explanation",
                     run_id=str(_manifest_highlights(manifest).get("run_name") or request_id),
                     provider=config.provider_name,
-                    model=config.model_name,
+                    model=effective_model,
                     trace_id=trace_id,
                     trace_url=trace_url,
                     latency_ms=int((time.perf_counter() - started) * 1000),
                     status=status if os.getenv("LANGSMITH_API_KEY") else "no_secret",
                     error_category=error_category,
                     config_hash=config_fingerprint(
-                        {"provider": config.provider_name, "model": config.model_name}
+                        {"provider": config.provider_name, "model": effective_model}
                     ),
                     seed=_manifest_highlights(manifest).get("seed"),
                     metric_delta=_extract_metric_delta(analysis_output),

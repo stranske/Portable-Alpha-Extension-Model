@@ -31,7 +31,7 @@ from pa_core.llm.langsmith_fleet import (
     record_fleet_event,
 )
 from pa_core.llm.prompts import build_comparison_prompt
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.provider import LLMProviderConfig, effective_model_name
 from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
 from pa_core.manifest import resolve_prior_output_path
@@ -551,6 +551,32 @@ def _heuristic_compare_text(
     )
 
 
+def _resolve_comparison_llm_config(
+    *,
+    provider_config: LLMProviderConfig | None = None,
+    provider_name: str | None,
+    model_name: str | None,
+    api_key: str | None,
+    provider_credentials: Mapping[str, str] | None = None,
+) -> LLMProviderConfig | None:
+    """Return an LLM config when comparison has credentials to call a provider."""
+
+    if provider_config is not None:
+        return provider_config
+
+    provider = (provider_name or "openai").strip().lower()
+    credentials = dict(provider_credentials or {})
+    resolved_key = api_key or credentials.get("api_key") or _default_provider_api_key(provider)
+    if not (isinstance(resolved_key, str) and resolved_key.strip()):
+        return None
+    credentials["api_key"] = resolved_key
+    return LLMProviderConfig(
+        provider_name=provider,
+        credentials=credentials,
+        model_name=model_name or None,
+    )
+
+
 def _invoke_comparison_llm(
     prompt: str,
     *,
@@ -559,23 +585,28 @@ def _invoke_comparison_llm(
     model_name: str | None,
     api_key: str | None,
     provider_credentials: Mapping[str, str] | None = None,
+    llm_config_already_resolved: bool = False,
 ) -> str:
     """Try an actual LLM invocation when langchain providers are installed."""
 
     # Optional dependency path; callers fall back to heuristic text on import/runtime errors.
     from pa_core.llm.provider import create_llm
 
+    if llm_config_already_resolved:
+        if provider_config is None:
+            provider = (provider_name or "openai").strip().lower()
+            raise ValueError(f"Missing required credential keys for provider '{provider}': api_key")
+    else:
+        provider_config = _resolve_comparison_llm_config(
+            provider_config=provider_config,
+            provider_name=provider_name,
+            model_name=model_name,
+            api_key=api_key,
+            provider_credentials=provider_credentials,
+        )
     if provider_config is None:
         provider = (provider_name or "openai").strip().lower()
-        credentials = dict(provider_credentials or {})
-        resolved_key = api_key or credentials.get("api_key") or _default_provider_api_key(provider)
-        if isinstance(resolved_key, str) and resolved_key.strip():
-            credentials["api_key"] = resolved_key
-        provider_config = LLMProviderConfig(
-            provider_name=provider,
-            credentials=credentials,
-            model_name=model_name or None,
-        )
+        raise ValueError(f"Missing required credential keys for provider '{provider}': api_key")
 
     llm = create_llm(provider_config)
 
@@ -610,20 +641,36 @@ def compare_runs(
     provider_credentials: Mapping[str, str] | None = None,
     prior_summary: pd.DataFrame | None = None,
     prior_manifest: Mapping[str, Any] | None = None,
+    prior_manifest_path: str | Path | None = None,
 ) -> tuple[str, str | None, CompareRunsPayload]:
     """Generate run comparison output and optional trace URL for Results panel."""
 
     questions = questions.strip() or DEFAULT_COMPARISON_QUESTIONS
     resolved_prior_manifest: dict[str, Any] | None
-    prior_manifest_path: Path | None = None
+    resolved_prior_manifest_path: Path | None = None
+    explicit_prior_path = (
+        Path(str(prior_manifest_path).strip()).expanduser()
+        if prior_manifest_path is not None and str(prior_manifest_path).strip()
+        else None
+    )
     if isinstance(prior_manifest, Mapping):
         resolved_prior_manifest = dict(prior_manifest)
-        if isinstance(current_manifest, Mapping):
+        if explicit_prior_path is not None:
+            resolved_prior_manifest_path = explicit_prior_path
+        elif isinstance(current_manifest, Mapping):
             prev_ref = current_manifest.get("previous_run")
             if isinstance(prev_ref, str) and prev_ref.strip():
-                prior_manifest_path = Path(prev_ref).expanduser()
+                resolved_prior_manifest_path = Path(prev_ref).expanduser()
     else:
-        resolved_prior_manifest, prior_manifest_path = load_prior_manifest(current_manifest)
+        if explicit_prior_path is not None:
+            resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
+                {"previous_run": str(explicit_prior_path)}
+            )
+        else:
+            resolved_prior_manifest, resolved_prior_manifest_path = load_prior_manifest(
+                current_manifest
+            )
+    prior_manifest_path = resolved_prior_manifest_path
     if resolved_prior_manifest is None:
         raise ValueError("No readable prior manifest found from manifest_data['previous_run'].")
 
@@ -641,10 +688,33 @@ def compare_runs(
 
     config_diff = format_config_diff(current_manifest, resolved_prior_manifest)
     started = time.perf_counter()
-    trace_provider = (
-        provider_config.provider_name if provider_config is not None else provider_name or "openai"
+    resolved_llm_config = _resolve_comparison_llm_config(
+        provider_config=provider_config,
+        provider_name=provider_name,
+        model_name=model_name,
+        api_key=api_key,
+        provider_credentials=provider_credentials,
     )
-    resolved_model = provider_config.model_name if provider_config is not None else model_name
+    fleet_provider: str | None
+    resolved_model: str | None
+    if resolved_llm_config is not None:
+        fleet_provider = resolved_llm_config.provider_name
+        resolved_model = effective_model_name(
+            resolved_llm_config.provider_name,
+            resolved_llm_config.model_name,
+        )
+    else:
+        fleet_provider = None
+        resolved_model = None
+    trace_provider = (
+        fleet_provider
+        if fleet_provider is not None
+        else (
+            provider_config.provider_name
+            if provider_config is not None
+            else provider_name or "openai"
+        )
+    )
 
     requested_combination = _omitted_combination_request(combination)
     requested_prior_override = _omitted_combination_request(prior_combination)
@@ -781,7 +851,7 @@ def compare_runs(
                 FleetContext(
                     operation="run-comparison",
                     run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
-                    provider=trace_provider,
+                    provider=fleet_provider,
                     model=resolved_model,
                     trace_id=None,
                     trace_url=None,
@@ -859,11 +929,12 @@ def compare_runs(
         try:
             llm_text = _invoke_comparison_llm(
                 prompt,
-                provider_config=provider_config,
+                provider_config=resolved_llm_config,
                 provider_name=provider_name,
                 model_name=model_name,
                 api_key=api_key,
                 provider_credentials=provider_credentials,
+                llm_config_already_resolved=True,
             )
             if llm_text:
                 text = llm_text
@@ -918,7 +989,7 @@ def compare_runs(
             FleetContext(
                 operation="run-comparison",
                 run_id=str((current_manifest or {}).get("run_name") or uuid4().hex),
-                provider=trace_provider,
+                provider=fleet_provider,
                 model=resolved_model,
                 trace_id=trace_id,
                 trace_url=trace_url,

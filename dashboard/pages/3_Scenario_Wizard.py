@@ -41,6 +41,7 @@ from pa_core.backend import SUPPORTED_BACKENDS
 from pa_core.config import annual_mean_to_monthly, load_config, monthly_mean_to_annual
 from pa_core.data import load_index_returns
 from pa_core.llm import ConfigPatchChainResult, create_llm, run_config_patch_chain
+from pa_core.llm.provider import effective_model_name
 from pa_core.llm.compare_runs import LLM_USER_PROMPT_MESSAGE_SPEC
 from pa_core.llm.config_chat import apply_config_chat_preview as apply_config_chat_preview_core
 from pa_core.llm.config_chat import snapshot_wizard_session_state
@@ -383,7 +384,11 @@ def _build_config_chat_llm_invoke() -> tuple[
         response = chain.invoke({"prompt": prompt})
         return extract_llm_answer_text(response)
 
-    return _invoke, provider_config.provider_name, provider_config.model_name, None
+    recorded_model = effective_model_name(
+        provider_config.provider_name,
+        provider_config.model_name,
+    )
+    return _invoke, provider_config.provider_name, recorded_model, None
 
 
 def _run_config_chat_instruction(
