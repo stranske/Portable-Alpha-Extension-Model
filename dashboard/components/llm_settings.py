@@ -26,7 +26,8 @@ PA_STREAMLIT_API_KEY  – explicit API key for Streamlit dashboard use
 
 Provider key lookup: OPENAI_API_KEY (openai), CLAUDE_API_STRANSKE
 (anthropic). Azure uses the dashboard-specific or explicit key.
-LANGSMITH_API_KEY is reserved for independent tracing configuration.
+LANGSMITH_API_KEY and LANGCHAIN_API_KEY are reserved for independent tracing
+configuration.
 """
 
 from __future__ import annotations
@@ -58,8 +59,10 @@ _PROVIDER_KEY_ENV: dict[str, str] = {
     "anthropic": "CLAUDE_API_STRANSKE",
 }
 
-# LangSmith tracing key
+# LangSmith tracing keys (reserved for tracing; never valid model credentials)
 ENV_LANGSMITH_API_KEY = "LANGSMITH_API_KEY"
+ENV_LANGCHAIN_API_KEY = "LANGCHAIN_API_KEY"
+_TRACING_ONLY_KEY_ENV: frozenset[str] = frozenset({ENV_LANGSMITH_API_KEY, ENV_LANGCHAIN_API_KEY})
 
 # Minimum visible chars when masking a key
 _MASK_VISIBLE = 4
@@ -172,6 +175,9 @@ def resolve_api_key_input(raw_input: str | None) -> str | None:
     underscores) it is treated as an env-var reference and resolved via
     :func:`read_secret`.  Otherwise it is returned as-is (the literal key).
 
+    Tracing-only environment variables (``LANGSMITH_API_KEY`` and
+    ``LANGCHAIN_API_KEY``) are never resolved as model credentials.
+
     Returns ``None`` when no value can be determined.
     """
     if not raw_input or not raw_input.strip():
@@ -181,6 +187,8 @@ def resolve_api_key_input(raw_input: str | None) -> str | None:
 
     # If it looks like an env-var name, resolve it
     if _ENV_VAR_PATTERN.match(raw_input):
+        if raw_input in _TRACING_ONLY_KEY_ENV:
+            return None
         return read_secret(raw_input)
 
     # Treat as a literal key
@@ -246,6 +254,8 @@ def resolve_llm_provider_config(
         provider default when ``None``).
     api_key
         Raw API key or env-var name.  Falls back to :func:`default_api_key`.
+        Tracing-only env vars (``LANGSMITH_API_KEY``, ``LANGCHAIN_API_KEY``)
+        are never resolved as model credentials.
     base_url
         Custom base URL override.  Falls back to ``PA_LLM_BASE_URL``. For
         ``azure_openai`` this becomes the required ``azure_endpoint`` credential.
@@ -451,6 +461,7 @@ __all__ = [
     "ENV_BASE_URL",
     "ENV_API_VERSION",
     "ENV_AZURE_OPENAI_API_VERSION",
+    "ENV_LANGCHAIN_API_KEY",
     "ENV_LANGSMITH_API_KEY",
     "ENV_MODEL",
     "ENV_ORG",
