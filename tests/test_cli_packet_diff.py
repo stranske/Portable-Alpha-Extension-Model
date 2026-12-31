@@ -690,6 +690,12 @@ def test_sweep_prev_diff_uses_manifest_artifact_not_cwd_decoy(monkeypatch, tmp_p
             }
         ],
     )
+    # Keep the consolidated current summary agent-only so it can diff against the
+    # single-run prior while this test exercises manifest-relative prior loading.
+    monkeypatch.setattr(
+        "pa_core.reporting.sweep_excel.consolidate_sweep_summary",
+        lambda _results: _summary_frame(_CURRENT_TE),
+    )
     console, packet = _capture_console_and_packet_diffs(monkeypatch, tmp_path)
 
     repo_root = Path(__file__).resolve().parents[1]

@@ -1,9 +1,84 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 from pa_core.reporting.run_diff import build_run_diff, should_build_run_diff
+
+
+def _seed42_reversed_theta_extpa_summaries() -> tuple[pd.DataFrame, pd.DataFrame, dict, dict]:
+    from pa_core.config import ModelConfig, SweepConfig, SweepParameter
+    from pa_core.data import load_index_returns
+    from pa_core.reporting.sweep_excel import consolidate_sweep_summary
+    from pa_core.sweep import SweepRunner
+
+    repo_root = Path(__file__).resolve().parents[1]
+    idx_series = load_index_returns(str(repo_root / "data" / "sp500tr_fred_divyield.csv"))
+    base_kwargs: dict[str, object] = {
+        "N_SIMULATIONS": 100,
+        "N_MONTHS": 24,
+        "financing_mode": "broadcast",
+        "external_pa_capital": 400.0,
+        "internal_pa_capital": 600.0,
+        "active_ext_capital": 0.0,
+    }
+    cfg_forward = ModelConfig(
+        **base_kwargs,
+        sweep=SweepConfig(
+            method="grid",
+            parameters={"theta_extpa": SweepParameter(values=[0.0, 1.0])},
+        ),
+    )
+    cfg_reversed = ModelConfig(
+        **base_kwargs,
+        sweep=SweepConfig(
+            method="grid",
+            parameters={"theta_extpa": SweepParameter(values=[1.0, 0.0])},
+        ),
+    )
+    current_summary = consolidate_sweep_summary(SweepRunner(cfg_forward, idx_series, seed=42).run())
+    prior_summary = consolidate_sweep_summary(SweepRunner(cfg_reversed, idx_series, seed=42).run())
+    current_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.0, 1.0]}}}
+        },
+    }
+    prior_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [1.0, 0.0]}}}
+        },
+    }
+    return current_summary, prior_summary, current_manifest, prior_manifest
+
+
+def _parameterized_sweep_summary(
+    points: list[tuple[str, dict[str, object], float, float]],
+) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for combo, params, te, cvar in points:
+        rows.append(
+            {
+                "Agent": "Base",
+                "Combination": combo,
+                **params,
+                "monthly_TE": 0.0,
+                "monthly_CVaR": -0.02,
+            }
+        )
+        rows.append(
+            {
+                "Agent": "Total",
+                "Combination": combo,
+                **params,
+                "monthly_TE": te,
+                "monthly_CVaR": cvar,
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 @pytest.mark.parametrize(
@@ -151,6 +226,212 @@ def test_build_run_diff_parses_percent_strings() -> None:
     ann_vol = metric_diff[metric_diff["Metric"] == "monthly_AnnVol"].iloc[0]
     assert ann_return["Delta"] == pytest.approx(0.01)
     assert ann_vol["Delta"] == pytest.approx(-0.02)
+
+
+def test_build_run_diff_tolerant_parameter_float_repr() -> None:
+    """Prior 0.3 vs current linspace-style 0.30000000000000004 must still align."""
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.3}, 0.011, -0.030),
+        ]
+    )
+    current_theta = 0.1 + 0.2
+    assert current_theta == 0.30000000000000004
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": current_theta}, 0.012, -0.030),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.3]}}}
+        },
+    }
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.001)
+
+
+def test_build_run_diff_indexed_lookup_requires_all_parameter_axes() -> None:
+    """Two-axis indexed lookup must require every declared parameter axis to match."""
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {
+                    "theta_extpa": {"values": [0.5, 0.9]},
+                    "active_share": {"values": [0.2, 0.8]},
+                },
+            }
+        },
+    }
+    current_mismatch = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.2}, 0.014, -0.032),
+            ("Run1", {"theta_extpa": 0.9, "active_share": 0.8}, 0.016, -0.034),
+        ]
+    )
+    prior_mismatch = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.8}, 0.011, -0.030),
+        ]
+    )
+    _, mismatch_diff = build_run_diff(manifest, manifest, current_mismatch, prior_mismatch)
+    assert mismatch_diff.empty
+
+    current_control = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.2}, 0.014, -0.032),
+        ]
+    )
+    prior_control = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.8}, 0.099, -0.050),
+            ("Run1", {"theta_extpa": 0.5, "active_share": 0.2}, 0.011, -0.030),
+        ]
+    )
+    _, control_diff = build_run_diff(manifest, manifest, current_control, prior_control)
+    total_te = control_diff[
+        (control_diff["Metric"] == "monthly_TE") & (control_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.003)
+
+
+def test_build_run_diff_reversed_real_sweep_grid_zero_te_delta_for_total() -> None:
+    current_summary, prior_summary, current_manifest, prior_manifest = (
+        _seed42_reversed_theta_extpa_summaries()
+    )
+    _, metric_diff = build_run_diff(
+        current_manifest,
+        prior_manifest,
+        current_summary,
+        prior_summary,
+    )
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 2
+    assert (total_te["Delta"].abs() < 1e-9).all()
+
+
+def test_build_run_diff_matched_point_nonzero_delta_when_metrics_change() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.011, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    _, metric_diff = build_run_diff(
+        {"seed": 42},
+        {"seed": 42},
+        current_df,
+        prior_df,
+    )
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 2
+    run0 = total_te[total_te["Combination"] == "Run0"].iloc[0]
+    run1 = total_te[total_te["Combination"] == "Run1"].iloc[0]
+    assert run0["Delta"] == pytest.approx(-0.001)
+    assert run1["Delta"] == pytest.approx(0.0)
+
+
+def test_build_run_diff_missing_parameter_point_skips_spurious_te_delta() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert set(total_te["Combination"]) == {"Run1"}
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.0)
+
+
+def test_build_run_diff_duplicate_prior_parameter_point_skips_spurious_te_delta() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run2", {"theta_extpa": 0.5}, 0.013, -0.033),
+        ]
+    )
+    _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    assert metric_diff.empty
+
+
+def test_build_run_diff_sweep_vs_single_run_skips_spurious_te_delta() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_df = pd.DataFrame(
+        [
+            {"Agent": "Base", "monthly_TE": 0.0, "monthly_CVaR": -0.02},
+            {"Agent": "Total", "monthly_TE": 0.099, "monthly_CVaR": -0.04},
+        ]
+    )
+    _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    assert metric_diff.empty
+
+
+def test_build_run_diff_mismatched_parameter_axes_skips_spurious_te_delta() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+        ]
+    )
+    prior_rows: list[dict[str, object]] = []
+    for combo, share, te in (("Run0", 0.2, 0.011), ("Run1", 0.8, 0.016)):
+        prior_rows.extend(
+            [
+                {
+                    "Agent": "Base",
+                    "Combination": combo,
+                    "active_share": share,
+                    "monthly_TE": 0.0,
+                },
+                {
+                    "Agent": "Total",
+                    "Combination": combo,
+                    "active_share": share,
+                    "monthly_TE": te,
+                },
+            ]
+        )
+    prior_df = pd.DataFrame(prior_rows)
+    _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    assert metric_diff.empty
 
 
 def test_build_run_diff_handles_numeric_string_config() -> None:

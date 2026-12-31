@@ -252,6 +252,29 @@ def test_export_packet_diff_appendix():
             ]
             assert any("Config Changes" in t for t in texts)
             assert any("Metric Changes" in t for t in texts)
+
+            from tests.test_reporting_run_diff import _seed42_reversed_theta_extpa_summaries
+
+            sweep_summary, reversed_summary, sweep_manifest, reversed_manifest = (
+                _seed42_reversed_theta_extpa_summaries()
+            )
+            _, sweep_excel = create_export_packet(
+                figs=[fig],
+                summary_df=sweep_summary,
+                raw_returns_dict={"Summary": sweep_summary},
+                inputs_dict=inputs_dict,
+                base_filename=str(Path(tmpdir) / "test_packet_diff_reordered_sweep"),
+                manifest=sweep_manifest,
+                prev_summary_df=reversed_summary,
+                prev_manifest=reversed_manifest,
+            )
+            sweep_metric_diff = pd.read_excel(sweep_excel, sheet_name="MetricDiff")
+            total_te = sweep_metric_diff[
+                (sweep_metric_diff["Metric"] == "monthly_TE")
+                & (sweep_metric_diff["Agent"] == "Total")
+            ]
+            assert len(total_te) == 2
+            assert (total_te["Delta"].abs() < 1e-9).all()
         except RuntimeError as e:
             if "Chrome" in str(e) or "Chromium" in str(e) or "Kaleido" in str(e):
                 pytest.skip("Chrome/Chromium not available in test environment")

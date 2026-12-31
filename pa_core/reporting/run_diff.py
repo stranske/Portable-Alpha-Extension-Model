@@ -6,6 +6,15 @@ from typing import Any, Mapping, Tuple, TypeGuard
 import pandas as pd
 import pandas.api.types as pdt
 
+from pa_core.contracts import SUMMARY_AGENT_COLUMN
+from pa_core.reporting.sweep_parameter_match import (
+    build_prior_parameter_agent_index,
+    extract_row_parameters,
+    find_unique_prior_row,
+    resolve_sweep_parameter_axes,
+    sweep_parameter_alignment_blocked,
+)
+
 _HEADLINE_METRICS = (
     "terminal_AnnReturn",
     "monthly_AnnVol",
@@ -56,6 +65,8 @@ def build_run_diff(
 
     def _coerce_numeric(value: Any) -> float | None:
         if isinstance(value, bool):
+            return None
+        if isinstance(value, (dict, list, tuple)):
             return None
         if isinstance(value, str):
             stripped = value.strip()
@@ -110,6 +121,27 @@ def build_run_diff(
             )
     cfg_diff_df = pd.DataFrame(config_records)
 
+    def _append_metric_pairs(cur_row: pd.Series, prev_row: pd.Series, metrics: list[str]) -> None:
+        id_cols = [
+            col
+            for col in _ID_COLUMNS
+            if col in cur_row.index and col in prev_row.index
+        ]
+        for col in metrics:
+            cur_val = _coerce_numeric(cur_row[col])
+            prev_val = _coerce_numeric(prev_row[col])
+            if cur_val is None or prev_val is None:
+                continue
+            record: dict[str, Any] = {
+                "Metric": col,
+                "Current": cur_val,
+                "Previous": prev_val,
+                "Delta": cur_val - prev_val,
+            }
+            for id_col in id_cols:
+                record[id_col] = cur_row[id_col]
+            metric_records.append(record)
+
     metric_records: list[dict[str, Any]] = []
     if not current_summary.empty and not previous_summary.empty:
         id_cols = [
@@ -132,55 +164,75 @@ def build_run_diff(
         ]
         metrics = [c for c in _HEADLINE_METRICS if c in numeric] or numeric
 
-        common_ids: list[tuple[Any, ...]] = []
-        current_keys = None
-        if id_cols:
+        current_param_cols, current_missing_axes = resolve_sweep_parameter_axes(
+            current_summary, current_manifest
+        )
+        prior_param_cols, prior_missing_axes = resolve_sweep_parameter_axes(
+            previous_summary, previous_manifest
+        )
+        param_cols_aligned = bool(
+            current_param_cols
+            and current_param_cols == prior_param_cols
+            and not current_missing_axes
+            and not prior_missing_axes
+        )
+        alignment_blocked = sweep_parameter_alignment_blocked(
+            current_summary,
+            previous_summary,
+            current_manifest=current_manifest,
+            prior_manifest=previous_manifest,
+        )
+
+        if param_cols_aligned:
+            param_cols = current_param_cols
+            prior_index = build_prior_parameter_agent_index(previous_summary, param_cols)
+            for _, cur_row in current_summary.iterrows():
+                params = extract_row_parameters(cur_row, param_cols)
+                if any(params[col] is None for col in param_cols):
+                    continue
+                agent = (
+                    str(cur_row[SUMMARY_AGENT_COLUMN])
+                    if SUMMARY_AGENT_COLUMN in cur_row.index
+                    else None
+                )
+                prev_row = find_unique_prior_row(
+                    previous_summary,
+                    param_cols=param_cols,
+                    params=params,
+                    agent=agent,
+                    prior_index=prior_index,
+                )
+                if prev_row is None:
+                    continue
+                _append_metric_pairs(cur_row, prev_row, metrics)
+        elif alignment_blocked:
+            pass
+        elif id_cols:
             current_keys = current_summary[id_cols].apply(tuple, axis=1)
             prev_keys = previous_summary[id_cols].apply(tuple, axis=1)
             current_ids = list(dict.fromkeys(current_keys.tolist()))
             prev_ids = set(prev_keys.tolist())
             common_ids = [key for key in current_ids if key in prev_ids]
-
-        if id_cols and common_ids and current_keys is not None:
-            prev_map = {}
-            for key, row in zip(prev_keys.tolist(), previous_summary.itertuples()):
+            prev_map: dict[tuple[Any, ...], pd.Series] = {}
+            for idx, key in enumerate(prev_keys.tolist()):
                 if key not in prev_map:
-                    prev_map[key] = row
+                    prev_map[key] = previous_summary.iloc[idx]
             for key in common_ids:
                 mask = current_keys.apply(lambda x, k=key: x == k)
                 cur_row = current_summary[mask].iloc[0]
                 prev_row = prev_map.get(key)
                 if prev_row is None:
                     continue
-                for col in metrics:
-                    cur_val = _coerce_numeric(cur_row[col])
-                    prev_val = _coerce_numeric(getattr(prev_row, col))
-                    if cur_val is None or prev_val is None:
-                        continue
-                    delta = cur_val - prev_val
-                    record = {
-                        "Metric": col,
-                        "Current": cur_val,
-                        "Previous": prev_val,
-                        "Delta": delta,
-                    }
-                    for idx, id_col in enumerate(id_cols):
-                        record[id_col] = key[idx]
-                    metric_records.append(record)
-        else:
-            for col in metrics:
-                cur_val = _coerce_numeric(current_summary[col].iloc[0])
-                prev_val = _coerce_numeric(previous_summary[col].iloc[0])
-                if cur_val is None or prev_val is None:
-                    continue
-                delta = cur_val - prev_val
-                metric_records.append(
-                    {
-                        "Metric": col,
-                        "Current": cur_val,
-                        "Previous": prev_val,
-                        "Delta": delta,
-                    }
-                )
+                _append_metric_pairs(cur_row, prev_row, metrics)
+            if (
+                not metric_records
+                and len(current_summary) == 1
+                and len(previous_summary) == 1
+            ):
+                _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
+        elif len(current_summary) == 1 and len(previous_summary) == 1:
+            _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
+        elif not id_cols:
+            _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
     metric_diff_df = pd.DataFrame(metric_records)
     return cfg_diff_df, metric_diff_df

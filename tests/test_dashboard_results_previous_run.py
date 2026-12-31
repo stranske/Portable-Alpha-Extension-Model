@@ -1213,6 +1213,59 @@ def test_compare_with_reports_capital_change_between_seeded_cli_runs(tmp_path: P
     assert tuple(capital_diff[["Current", "Previous", "Delta"]]) == (300, 200, 100)
 
 
+def test_render_run_comparison_tables_matches_build_run_diff_sweep_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pa_core.reporting.run_diff import build_run_diff
+    from tests.test_reporting_run_diff import _seed42_reversed_theta_extpa_summaries
+
+    module = _load_results_module()
+    current_summary, prior_summary, current_manifest, prior_manifest = (
+        _seed42_reversed_theta_extpa_summaries()
+    )
+    expected_cfg, expected_metric = build_run_diff(
+        current_manifest,
+        prior_manifest,
+        current_summary,
+        prior_summary,
+    )
+    shown: list[pd.DataFrame] = []
+
+    class _StubStreamlit:
+        @staticmethod
+        def markdown(_text: str) -> None:
+            return None
+
+        @staticmethod
+        def subheader(_text: str) -> None:
+            return None
+
+        @staticmethod
+        def dataframe(frame: pd.DataFrame, **_kwargs: object) -> None:
+            shown.append(frame.copy())
+
+    render_tables = module["_render_run_comparison_tables"]
+    monkeypatch.setitem(render_tables.__globals__, "st", _StubStreamlit())
+    chosen_prior = module["_ChosenPriorRun"](None, prior_manifest, prior_summary)
+    cfg_shown, metric_shown = render_tables(
+        summary=current_summary,
+        manifest_data=current_manifest,
+        chosen_prior=chosen_prior,
+    )
+    assert cfg_shown is not None and metric_shown is not None
+    assert len(shown) == 2
+    pd.testing.assert_frame_equal(cfg_shown.reset_index(drop=True), expected_cfg.reset_index(drop=True))
+    pd.testing.assert_frame_equal(
+        metric_shown.reset_index(drop=True), expected_metric.reset_index(drop=True)
+    )
+    pd.testing.assert_frame_equal(shown[0].reset_index(drop=True), cfg_shown.reset_index(drop=True))
+    pd.testing.assert_frame_equal(shown[1].reset_index(drop=True), metric_shown.reset_index(drop=True))
+    total_te = metric_shown[
+        (metric_shown["Metric"] == "monthly_TE") & (metric_shown["Agent"] == "Total")
+    ]
+    assert (total_te["Delta"].abs() < 1e-12).all()
+
+
 def test_compare_with_refreshes_cached_label_when_explicit_manifest_changes(tmp_path: Path) -> None:
     from streamlit.testing.v1 import AppTest
 
