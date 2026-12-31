@@ -460,6 +460,7 @@ def test_wizard_initial_provider_honors_environment_and_tracing_only_has_no_clie
 @pytest.mark.parametrize(
     "raw_key_input",
     [
+        "",
         "LANGSMITH_API_KEY",
         "  LANGSMITH_API_KEY  ",
         "LANGCHAIN_API_KEY",
@@ -468,7 +469,12 @@ def test_wizard_initial_provider_honors_environment_and_tracing_only_has_no_clie
 )
 @pytest.mark.parametrize(
     "env_mode",
-    ["after_tracing_setup", "preexisting_langchain", "both_with_tracing_setup"],
+    [
+        "before_tracing_setup",
+        "after_tracing_setup",
+        "preexisting_langchain",
+        "both_with_tracing_setup",
+    ],
 )
 def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_marker(
     monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
@@ -490,7 +496,7 @@ def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_mark
     if provider == "azure_openai":
         env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
         env["PA_LLM_API_VERSION"] = "2025-01-01"
-    if env_mode == "after_tracing_setup":
+    if env_mode in {"before_tracing_setup", "after_tracing_setup"}:
         env["LANGSMITH_API_KEY"] = marker
     elif env_mode == "preexisting_langchain":
         env["LANGCHAIN_API_KEY"] = preexisting_marker
@@ -630,9 +636,10 @@ def test_config_chat_valid_env_ref_and_literal_override_work_with_tracing_enable
                 )
             )
 
+        fleet_events: list[Any] = []
         module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = recording_factory
         monkeypatch.setattr(patch_chain, "_langsmith_tracing_context", lambda **_k: nullcontext())
-        monkeypatch.setattr(patch_chain, "record_fleet_event", lambda *a, **k: None)
+        monkeypatch.setattr(patch_chain, "record_fleet_event", fleet_events.append)
 
         with mock.patch.dict(os.environ, env, clear=True):
             assert tracing.maybe_enable_langsmith_tracing() is True
@@ -646,9 +653,11 @@ def test_config_chat_valid_env_ref_and_literal_override_work_with_tracing_enable
 
             preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
             assert preview["patch"]["set"]["n_simulations"] == 5000
+            assert len(fleet_events) == 1
             for secret in (tracing_marker, expected_credential):
                 assert secret not in repr(preview)
                 assert secret not in json.dumps(preview, default=str)
+                assert secret not in repr(fleet_events)
 
         assert socket_connect_guard[0] == []
     finally:

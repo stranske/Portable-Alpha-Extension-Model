@@ -1286,6 +1286,7 @@ def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_con
 @pytest.mark.parametrize(
     "raw_key_input",
     [
+        "",
         "LANGSMITH_API_KEY",
         "  LANGSMITH_API_KEY  ",
         "LANGCHAIN_API_KEY",
@@ -1294,7 +1295,12 @@ def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_con
 )
 @pytest.mark.parametrize(
     "env_mode",
-    ["after_tracing_setup", "preexisting_langchain", "both_with_tracing_setup"],
+    [
+        "before_tracing_setup",
+        "after_tracing_setup",
+        "preexisting_langchain",
+        "both_with_tracing_setup",
+    ],
 )
 def test_comparison_tracing_env_var_input_never_constructs_client_or_leaks_marker(
     monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
@@ -1317,7 +1323,7 @@ def test_comparison_tracing_env_var_input_never_constructs_client_or_leaks_marke
     if provider == "azure_openai":
         env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
         env["PA_LLM_API_VERSION"] = "2025-01-01"
-    if env_mode == "after_tracing_setup":
+    if env_mode in {"before_tracing_setup", "after_tracing_setup"}:
         env["LANGSMITH_API_KEY"] = marker
     elif env_mode == "preexisting_langchain":
         env["LANGCHAIN_API_KEY"] = preexisting_marker

@@ -372,6 +372,29 @@ class TestResolveApiKeyInput:
                 ):
                     assert resolve_api_key_input(raw_name) is None
 
+    def test_tracing_env_var_names_refused_before_secret_lookup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dashboard.components import llm_settings
+
+        looked_up: list[str] = []
+
+        def spy_read_secret(name: str) -> str | None:
+            looked_up.append(name)
+            return f"unexpected-{name}"
+
+        monkeypatch.setattr(llm_settings, "read_secret", spy_read_secret)
+        for raw_name in (
+            "LANGSMITH_API_KEY",
+            "  LANGSMITH_API_KEY  ",
+            "\tLANGSMITH_API_KEY\n",
+            "LANGCHAIN_API_KEY",
+            "  LANGCHAIN_API_KEY  ",
+            "\n LANGCHAIN_API_KEY \t",
+        ):
+            assert resolve_api_key_input(raw_name) is None
+        assert looked_up == []
+
     def test_valid_env_refs_and_literals_still_resolve_when_tracing_enabled(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -772,6 +795,56 @@ class TestResolveLlmProviderConfig:
         message = str(exc_info.value)
         assert langsmith_marker not in message
         assert langchain_marker not in message
+        assert socket_connect_guard[0] == []
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic", "azure_openai"])
+    @pytest.mark.parametrize(
+        "api_key_input",
+        [
+            "LANGSMITH_API_KEY",
+            "\tLANGSMITH_API_KEY\n",
+            "LANGCHAIN_API_KEY",
+            "\n LANGCHAIN_API_KEY \t",
+        ],
+    )
+    def test_tracing_var_references_never_construct_client_via_create_llm(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        socket_connect_guard,
+        provider: str,
+        api_key_input: str,
+    ) -> None:
+        import pa_core.llm.provider as provider_module
+        import pa_core.llm.tracing as tracing
+
+        monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+        marker = "synthetic-client-guard-langsmith-2697"
+        preexisting = "synthetic-client-guard-langchain-2697"
+        created_configs: list[object] = []
+
+        def recording_create_llm(cfg: object) -> object:
+            created_configs.append(cfg)
+            return object()
+
+        monkeypatch.setattr(provider_module, "create_llm", recording_create_llm)
+
+        env = {
+            "LANGSMITH_API_KEY": marker,
+            "LANGCHAIN_API_KEY": preexisting,
+            "PA_LLM_BASE_URL": "https://configured-azure.example.invalid",
+            "PA_LLM_API_VERSION": "2025-01-01",
+        }
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                with pytest.raises(ValueError, match="No API key found") as exc_info:
+                    cfg = resolve_llm_provider_config(provider=provider, api_key=api_key_input)
+                    provider_module.create_llm(cfg)
+
+        assert created_configs == []
+        message = str(exc_info.value)
+        assert marker not in message
+        assert preexisting not in message
         assert socket_connect_guard[0] == []
 
     def test_valid_provider_env_refs_and_literals_still_resolve_with_tracing_set(
