@@ -466,7 +466,10 @@ def test_wizard_initial_provider_honors_environment_and_tracing_only_has_no_clie
         "  LANGCHAIN_API_KEY  ",
     ],
 )
-@pytest.mark.parametrize("env_mode", ["after_tracing_setup", "preexisting_langchain"])
+@pytest.mark.parametrize(
+    "env_mode",
+    ["after_tracing_setup", "preexisting_langchain", "both_with_tracing_setup"],
+)
 def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_marker(
     monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
 ) -> None:
@@ -476,6 +479,7 @@ def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_mark
     import pa_core.llm.tracing as tracing
 
     marker = "synthetic-config-chat-tracing-marker-2697"
+    preexisting_marker = "synthetic-config-chat-preexisting-langchain-2697"
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
     monkeypatch.setattr(st, "secrets", {})
     monkeypatch.setitem(
@@ -488,8 +492,11 @@ def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_mark
         env["PA_LLM_API_VERSION"] = "2025-01-01"
     if env_mode == "after_tracing_setup":
         env["LANGSMITH_API_KEY"] = marker
+    elif env_mode == "preexisting_langchain":
+        env["LANGCHAIN_API_KEY"] = preexisting_marker
     else:
-        env["LANGCHAIN_API_KEY"] = marker
+        env["LANGSMITH_API_KEY"] = marker
+        env["LANGCHAIN_API_KEY"] = preexisting_marker
 
     st.session_state.clear()
     try:
@@ -517,6 +524,9 @@ def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_mark
             if env_mode == "after_tracing_setup":
                 assert tracing.maybe_enable_langsmith_tracing() is True
                 assert os.environ["LANGCHAIN_API_KEY"] == marker
+            elif env_mode == "both_with_tracing_setup":
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == preexisting_marker
 
             invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
             assert invoke is None
@@ -540,9 +550,10 @@ def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_mark
             )
 
         assert created_configs == []
-        assert marker not in repr(preview)
-        assert marker not in json.dumps(preview, default=str)
-        assert all(marker not in msg for _, msg in panel_fake.messages)
+        for secret in (marker, preexisting_marker):
+            assert secret not in repr(preview)
+            assert secret not in json.dumps(preview, default=str)
+            assert all(secret not in msg for _, msg in panel_fake.messages)
         assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()

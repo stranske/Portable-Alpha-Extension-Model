@@ -26,7 +26,8 @@ PA_STREAMLIT_API_KEY  – explicit API key for Streamlit dashboard use
 
 Provider key lookup: OPENAI_API_KEY (openai), CLAUDE_API_STRANSKE
 (anthropic). Azure uses the dashboard-specific or explicit key.
-LANGSMITH_API_KEY is reserved for independent tracing configuration.
+LANGSMITH_API_KEY and LANGCHAIN_API_KEY are reserved for independent tracing
+configuration.
 """
 
 from __future__ import annotations
@@ -253,6 +254,8 @@ def resolve_llm_provider_config(
         provider default when ``None``).
     api_key
         Raw API key or env-var name.  Falls back to :func:`default_api_key`.
+        Tracing-only env vars (``LANGSMITH_API_KEY``, ``LANGCHAIN_API_KEY``)
+        are never resolved as model credentials.
     base_url
         Custom base URL override.  Falls back to ``PA_LLM_BASE_URL``. For
         ``azure_openai`` this becomes the required ``azure_endpoint`` credential.
