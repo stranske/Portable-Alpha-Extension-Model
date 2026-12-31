@@ -148,6 +148,40 @@ def test_synthetic_trace_receipt_rejects_local_fleet_mismatch_before_retrieval()
     assert reason == "fleet trace_id does not match captured run id"
 
 
+def test_langsmith_tracing_env_cache_must_clear_after_monkeypatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langsmith import utils as ls_utils
+
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    assert ls_utils.tracing_is_enabled() is False
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    assert ls_utils.tracing_is_enabled() is False
+
+    ls_utils.get_env_var.cache_clear()
+    assert ls_utils.tracing_is_enabled() is True
+
+
+def test_capture_sdk_run_identity_records_session_id() -> None:
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    captured: dict[str, Any] = {}
+    session_id = uuid4()
+    _capture_sdk_run_identity(
+        SimpleNamespace(
+            id=uuid4(),
+            session_id=session_id,
+            session_name="portable-alpha-explain-results",
+            start_time=datetime.now(timezone.utc),
+        ),
+        captured,
+    )
+    assert captured["project_id"] == str(session_id)
+
+
 def test_synthetic_trace_receipt_rejects_mismatched_retrieval_id() -> None:
     captured = {"id": "same-run"}
     event = SimpleNamespace(trace_id="same-run", trace_url="https://smith.langchain.com/r/same-run")
@@ -369,6 +403,8 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "offline-locked-sdk")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    # LangSmith caches TRACING env lookups; prior tests may have pinned false.
+    ls_utils.get_env_var.cache_clear()
 
     captured: dict[str, Any] = {}
 
@@ -510,7 +546,10 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         payload=payload,
     )
     if local_reason is not None:
-        unknown("local trace reference mismatch: " + local_reason)
+        if local_reason == "the same synthetic invocation did not produce a usable SDK trace reference":
+            unknown("local trace reference mismatch: " + local_reason)
+        _write_synthetic_trace_receipt(evidence, verdict="FAIL", reason=local_reason)
+        pytest.fail("local trace reference mismatch: " + local_reason)
     if not captured.get("project_id") and not captured.get("project_name"):
         unknown("captured run has no project identity")
     try:

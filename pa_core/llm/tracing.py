@@ -155,7 +155,11 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
         if callable(url_attr):
             try:
                 value = url_attr()
-            except TypeError:
+            except Exception:
+                logger.warning(
+                    "Unable to resolve trace URL via url callable",
+                    exc_info=False,
+                )
                 value = None
             if isinstance(value, str) and _is_nonempty(value):
                 return value.strip()
