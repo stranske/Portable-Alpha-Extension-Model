@@ -1536,6 +1536,171 @@ def test_comparison_fallback_keeps_display_downloads_and_logs_secret_free(monkey
     assert fake_st.session_state[f"comparison_payload::{identity}"].status == "fallback"
 
 
+def test_comparison_structured_provider_reply_exports_answer_text_only(
+    monkeypatch, tmp_path, socket_connect_guard
+) -> None:
+    pytest.importorskip("langchain_core")
+    from contextlib import nullcontext
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    import pa_core.llm.compare_runs as backend
+    from pa_core.llm import provider as llm_provider
+    from pa_core.llm.provider import LLMProviderConfig
+
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.02]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+    prior_manifest_path.write_text(
+        json.dumps({"cli_args": {"output": str(prior_output)}, "seed": 1})
+    )
+
+    expected_answer = "First answer block. Second answer block."
+    monkeypatch.setattr(
+        llm_provider,
+        "create_llm",
+        lambda _config: RunnableLambda(
+            lambda _: AIMessage(
+                content=[
+                    {"type": "thinking", "thinking": "Internal reasoning must not appear."},
+                    {"type": "text", "text": "First answer block. "},
+                    {"type": "text", "text": "Second answer block."},
+                ]
+            )
+        ),
+    )
+    fake_st = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "default_api_key", lambda provider: "test-key")
+    monkeypatch.setattr(comparison_module, "resolve_api_key_input", lambda raw: raw)
+    monkeypatch.setattr(
+        comparison_module,
+        "resolve_llm_provider_config",
+        lambda **kwargs: LLMProviderConfig(
+            provider_name="openai", credentials={"api_key": "test-key"}
+        ),
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **k: nullcontext())
+    monkeypatch.setattr(backend, "record_fleet_event", lambda *a, **k: None)
+
+    summary_df = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02], "monthly_CVaR": [-0.03]})
+    manifest_data = {"previous_run": str(prior_manifest_path), "seed": 2}
+    comparison_module.render_comparison_llm_panel(
+        summary_df=summary_df,
+        manifest_data=manifest_data,
+        run_key="structured-reply-2704",
+    )
+
+    markdowns = [text for kind, text in fake_st.messages if kind == "markdown"]
+    assert any(expected_answer in md for md in markdowns)
+    assert all("Internal reasoning" not in md for md in markdowns)
+
+    identity = comparison_module._comparison_identity(
+        summary_df=summary_df,
+        manifest_data=manifest_data,
+        run_key="structured-reply-2704",
+    )
+    assert identity is not None
+    cached = fake_st.session_state["comparison_llm_cache"][identity]
+    assert cached.text == expected_answer
+    payload = fake_st.session_state[f"comparison_payload::{identity}"]
+    assert payload.status == "success"
+
+    txt_export = next(item.data for item in fake_st.downloads if item.mime == "text/plain")
+    json_export = json.loads(
+        next(item.data for item in fake_st.downloads if item.mime == "application/json")
+    )
+    assert expected_answer in txt_export
+    assert json_export["text"] == expected_answer
+    assert "Internal reasoning" not in txt_export
+    assert "Internal reasoning" not in json.dumps(json_export)
+    assert socket_connect_guard[0] == []
+
+
+def test_comparison_empty_answer_retry_replaces_fallback(
+    monkeypatch, tmp_path, socket_connect_guard
+) -> None:
+    pytest.importorskip("langchain_core")
+    from contextlib import nullcontext
+
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    import pa_core.llm.compare_runs as backend
+    from pa_core.llm import provider as llm_provider
+    from pa_core.llm.provider import LLMProviderConfig
+
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.02]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+    prior_manifest_path.write_text(
+        json.dumps({"cli_args": {"output": str(prior_output)}, "seed": 1})
+    )
+
+    invoke_count = 0
+
+    def fake_create_llm(_config):
+        def invoke(_payload):
+            nonlocal invoke_count
+            invoke_count += 1
+            if invoke_count == 1:
+                return AIMessage(content=[{"type": "thinking", "thinking": "No answer text yet."}])
+            return AIMessage(content=[{"type": "text", "text": "Recovered comparison narrative."}])
+
+        return RunnableLambda(invoke)
+
+    monkeypatch.setattr(llm_provider, "create_llm", fake_create_llm)
+    fake_st = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_module, "st", fake_st)
+    monkeypatch.setattr(comparison_module, "default_api_key", lambda provider: "test-key")
+    monkeypatch.setattr(comparison_module, "resolve_api_key_input", lambda raw: raw)
+    monkeypatch.setattr(
+        comparison_module,
+        "resolve_llm_provider_config",
+        lambda **kwargs: LLMProviderConfig(
+            provider_name="openai", credentials={"api_key": "test-key"}
+        ),
+    )
+    monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **k: nullcontext())
+    monkeypatch.setattr(backend, "record_fleet_event", lambda *a, **k: None)
+
+    summary_df = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.02], "monthly_CVaR": [-0.03]})
+    manifest_data = {"previous_run": str(prior_manifest_path), "seed": 2}
+    run_key = "empty-answer-retry-2704"
+
+    comparison_module.render_comparison_llm_panel(
+        summary_df=summary_df,
+        manifest_data=manifest_data,
+        run_key=run_key,
+    )
+    identity = comparison_module._comparison_identity(
+        summary_df=summary_df,
+        manifest_data=manifest_data,
+        run_key=run_key,
+    )
+    assert identity is not None
+    fallback_payload = fake_st.session_state[f"comparison_payload::{identity}"]
+    assert fallback_payload.status == "fallback"
+    assert fallback_payload.error_category == "empty_llm_response"
+
+    comparison_module.render_comparison_llm_panel(
+        summary_df=summary_df,
+        manifest_data=manifest_data,
+        run_key=run_key,
+    )
+    assert invoke_count == 2
+    recovered_payload = fake_st.session_state[f"comparison_payload::{identity}"]
+    assert recovered_payload.status == "success"
+    cached = fake_st.session_state["comparison_llm_cache"][identity]
+    assert cached.text == "Recovered comparison narrative."
+    assert socket_connect_guard[0] == []
+
+
 def test_comparison_missing_extra_labels_fallback_and_keeps_offline_output(monkeypatch) -> None:
     fake_st = FakeStreamlit(button_value=True)
     monkeypatch.setattr(comparison_module, "st", fake_st)
