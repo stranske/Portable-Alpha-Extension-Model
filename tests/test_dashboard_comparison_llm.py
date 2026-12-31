@@ -1282,6 +1282,209 @@ def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_con
     assert socket_connect_guard[0] == []
 
 
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "azure_openai"])
+@pytest.mark.parametrize(
+    "raw_key_input",
+    [
+        "",
+        "LANGSMITH_API_KEY",
+        "  LANGSMITH_API_KEY  ",
+        "LANGCHAIN_API_KEY",
+        "  LANGCHAIN_API_KEY  ",
+    ],
+)
+@pytest.mark.parametrize(
+    "env_mode",
+    [
+        "before_tracing_setup",
+        "after_tracing_setup",
+        "preexisting_langchain",
+        "both_with_tracing_setup",
+    ],
+)
+def test_comparison_tracing_env_var_input_never_constructs_client_or_leaks_marker(
+    monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
+):
+    import importlib
+    import os
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import pa_core.llm.provider as provider_module
+    import pa_core.llm.tracing as tracing
+
+    marker = "synthetic-compare-tracing-marker-2697"
+    preexisting_marker = "synthetic-compare-preexisting-langchain-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+
+    env: dict[str, str] = {}
+    if provider == "azure_openai":
+        env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
+        env["PA_LLM_API_VERSION"] = "2025-01-01"
+    if env_mode in {"before_tracing_setup", "after_tracing_setup"}:
+        env["LANGSMITH_API_KEY"] = marker
+    elif env_mode == "preexisting_langchain":
+        env["LANGCHAIN_API_KEY"] = preexisting_marker
+    else:
+        env["LANGSMITH_API_KEY"] = marker
+        env["LANGCHAIN_API_KEY"] = preexisting_marker
+
+    run_key = f"tracing-var-{provider}-{env_mode}"
+    fake = FakeStreamlit(button_value=True)
+    fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] = provider
+    fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::{provider}"] = raw_key_input
+    if provider == "azure_openai":
+        fake.session_state[f"{comparison_module._BASE_URL_KEY}::{run_key}"] = (
+            "https://configured-azure.example.invalid"
+        )
+        fake.session_state[f"{comparison_module._API_VERSION_KEY}::{run_key}"] = "2025-01-01"
+    monkeypatch.setattr(comparison_module, "st", fake)
+
+    core = importlib.import_module("pa_core.llm.compare_runs")
+    monkeypatch.setattr(comparison_module, "load_prior_manifest", lambda _: ({"seed": 1}, None))
+    monkeypatch.setattr(
+        comparison_module,
+        "load_prior_summary",
+        lambda *args, **kwargs: (pd.DataFrame({"monthly_TE": [0.01]}), None),
+    )
+    monkeypatch.setattr(core, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
+
+    created_configs: list[Any] = []
+    compare_calls: list[dict[str, Any]] = []
+    real_compare_runs = core.compare_runs
+
+    def spy_compare_runs(**kwargs: Any) -> Any:
+        compare_calls.append(kwargs)
+        return real_compare_runs(**kwargs)
+
+    def recording_factory(config: Any) -> Any:
+        created_configs.append(config)
+        return SimpleNamespace(invoke=lambda _prompt: SimpleNamespace(content="Should not run"))
+
+    monkeypatch.setattr(comparison_module, "compare_runs", spy_compare_runs)
+    monkeypatch.setattr(provider_module, "create_llm", recording_factory)
+
+    with mock.patch.dict(sys.modules, {"streamlit": SimpleNamespace(secrets={})}):
+        with mock.patch.dict(os.environ, env, clear=True):
+            if env_mode == "after_tracing_setup":
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == marker
+            elif env_mode == "both_with_tracing_setup":
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == preexisting_marker
+
+            comparison_module.render_comparison_llm_panel(
+                summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+                manifest_data={"seed": 2},
+                run_key=run_key,
+            )
+
+    assert created_configs == []
+    assert compare_calls == []
+    assert any(kind == "error" and "No API key found" in msg for kind, msg in fake.messages)
+    assert fake.downloads == []
+    for secret in (marker, preexisting_marker):
+        assert all(secret not in msg for _, msg in fake.messages)
+        assert all(secret not in item.data for item in fake.downloads)
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    ("provider", "raw_key_input", "expected_credential"),
+    [
+        ("openai", "OPENAI_API_KEY", "synthetic-valid-compare-openai-2697"),
+        ("anthropic", "  CLAUDE_API_STRANSKE  ", "synthetic-valid-compare-anthropic-2697"),
+        ("azure_openai", "PA_STREAMLIT_API_KEY", "synthetic-valid-compare-azure-2697"),
+        ("openai", "  sk-literal-compare-2697  ", "sk-literal-compare-2697"),
+    ],
+)
+def test_comparison_valid_env_ref_and_literal_override_work_with_tracing_enabled(
+    monkeypatch, socket_connect_guard, provider, raw_key_input, expected_credential
+):
+    import importlib
+    import os
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import pa_core.llm.provider as provider_module
+    import pa_core.llm.tracing as tracing
+
+    class _FakePrompt:
+        @staticmethod
+        def from_messages(_messages: Any) -> "_FakePrompt":
+            return _FakePrompt()
+
+        def __or__(self, client: Any) -> Any:
+            return client
+
+    tracing_marker = "synthetic-compare-tracing-only-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=_FakePrompt)
+    )
+    env = {
+        "LANGSMITH_API_KEY": tracing_marker,
+        "OPENAI_API_KEY": "synthetic-valid-compare-openai-2697",
+        "CLAUDE_API_STRANSKE": "synthetic-valid-compare-anthropic-2697",
+        "PA_STREAMLIT_API_KEY": "synthetic-valid-compare-azure-2697",
+        "PA_LLM_BASE_URL": "https://configured-azure.example.invalid",
+        "PA_LLM_API_VERSION": "2025-01-01",
+    }
+
+    run_key = f"valid-override-compare-{provider}"
+    fake = FakeStreamlit(button_value=True)
+    fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] = provider
+    fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::{provider}"] = raw_key_input
+    if provider == "azure_openai":
+        fake.session_state[f"{comparison_module._BASE_URL_KEY}::{run_key}"] = (
+            "https://configured-azure.example.invalid"
+        )
+        fake.session_state[f"{comparison_module._API_VERSION_KEY}::{run_key}"] = "2025-01-01"
+    monkeypatch.setattr(comparison_module, "st", fake)
+
+    core = importlib.import_module("pa_core.llm.compare_runs")
+    monkeypatch.setattr(comparison_module, "load_prior_manifest", lambda _: ({"seed": 1}, None))
+    monkeypatch.setattr(
+        comparison_module,
+        "load_prior_summary",
+        lambda *args, **kwargs: (pd.DataFrame({"monthly_TE": [0.01]}), None),
+    )
+    monkeypatch.setattr(core, "langsmith_tracing_context", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
+
+    created_configs: list[Any] = []
+
+    def recording_factory(config: Any) -> Any:
+        created_configs.append(config)
+        return SimpleNamespace(invoke=lambda _prompt: SimpleNamespace(content="Safe comparison"))
+
+    monkeypatch.setattr(provider_module, "create_llm", recording_factory)
+
+    with mock.patch.dict(sys.modules, {"streamlit": SimpleNamespace(secrets={})}):
+        with mock.patch.dict(os.environ, env, clear=True):
+            assert tracing.maybe_enable_langsmith_tracing() is True
+            comparison_module.render_comparison_llm_panel(
+                summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+                manifest_data={"seed": 2},
+                run_key=run_key,
+            )
+
+    assert len(created_configs) == 1
+    assert created_configs[0].provider_name == provider
+    assert created_configs[0].credentials["api_key"] == expected_credential
+    assert len(fake.downloads) == 2
+    assert {item.mime for item in fake.downloads} == {"text/plain", "application/json"}
+    for secret in (tracing_marker, expected_credential):
+        assert all(secret not in msg for _, msg in fake.messages)
+        assert all(secret not in item.data for item in fake.downloads)
+    assert socket_connect_guard[0] == []
+
+
 def test_comparison_fallback_keeps_display_downloads_and_logs_secret_free(monkeypatch, caplog):
     import importlib
     from contextlib import nullcontext
