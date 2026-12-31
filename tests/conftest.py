@@ -6,6 +6,7 @@ tests should use these shared utilities or rely on proper PYTHONPATH setup.
 """
 
 import os
+import re
 import runpy
 import shutil
 import socket
@@ -216,3 +217,30 @@ def fake_langsmith_run(monkeypatch):
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
     return state
+
+
+_LIVE_LLM_MARKER_TOKEN = re.compile(r"\blive_llm\b")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep ``live_llm`` tests opt-in even when callers override ``addopts``.
+
+    ``pyproject.toml`` sets ``addopts = "-m 'not live_llm'"``, so default pytest
+    runs deselect ``live_llm`` tests via marker expressions. Callers that pass
+    ``-o addopts=`` (or a ``-m`` expression that does not mention ``live_llm``)
+    clear that default; enforce the same deselection here unless ``-m``
+    explicitly references ``live_llm``.
+    """
+    markexpr = (getattr(config.option, "markexpr", "") or "").strip()
+    if _LIVE_LLM_MARKER_TOKEN.search(markexpr):
+        return
+    kept: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+    for item in items:
+        if item.get_closest_marker("live_llm") is not None:
+            deselected.append(item)
+        else:
+            kept.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = kept
