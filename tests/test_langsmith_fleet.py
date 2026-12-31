@@ -531,6 +531,39 @@ def test_config_chat_fleet_model_matches_constructor(
     assert _constructor_model_name(captured) == expected_model
 
 
+def test_compare_legacy_openai_default_model_matches_constructor(monkeypatch, tmp_path) -> None:
+    """Legacy compare path: env key only, no provider_config or provider_name."""
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+    from pa_core.llm.provider import effective_model_name
+
+    fleet_path = tmp_path / "fleet.ndjson"
+    prior_manifest = _compare_fixture_paths(tmp_path)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "fleet-test-key")
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **_kwargs: nullcontext()
+    )
+
+    expected_model = effective_model_name("openai", None)
+    captured = _install_offline_provider_recorder(monkeypatch, "openai")
+
+    compare_runs(
+        current_summary=pd.DataFrame(
+            {"Agent": ["Total"], "monthly_TE": [0.04], "monthly_CVaR": [-0.02]}
+        ),
+        current_manifest={"previous_run": str(prior_manifest), "seed": 2},
+        questions="What changed?",
+    )
+
+    record = json.loads(fleet_path.read_text().splitlines()[-1])
+    assert record["provider"] == "openai"
+    assert record["model"] == expected_model
+    assert _constructor_model_name(captured) == expected_model
+
+
 def test_no_secret_without_provider_omits_model(monkeypatch, tmp_path) -> None:
     fleet_path = tmp_path / "fleet.ndjson"
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)

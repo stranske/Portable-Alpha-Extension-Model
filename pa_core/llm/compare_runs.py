@@ -653,7 +653,7 @@ def compare_runs(
     elif provider_name:
         resolved_model = effective_model_name(provider_name, model_name)
     else:
-        resolved_model = model_name
+        resolved_model = effective_model_name(trace_provider, model_name)
 
     requested_combination = _omitted_combination_request(combination)
     requested_prior_override = _omitted_combination_request(prior_combination)
