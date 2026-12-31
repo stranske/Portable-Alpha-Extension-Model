@@ -177,6 +177,34 @@ def verify_default_smoke_selection(tmp_path_factory: pytest.TempPathFactory) -> 
         f"got {collected_lines!r}"
     )
 
+    collected_without_addopts = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-o",
+            "addopts=",
+            "--collect-only",
+            "-q",
+            str(smoke_file),
+        ],
+        cwd=smoke_file.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert collected_without_addopts.returncode == pytest.ExitCode.OK, (
+        collected_without_addopts.stdout + collected_without_addopts.stderr
+    )
+    collected_without_addopts_lines = [
+        line for line in collected_without_addopts.stdout.splitlines() if "::" in line
+    ]
+    assert collected_without_addopts_lines == collected_lines, (
+        "overriding addopts must still deselect live_llm smoke tests by default, "
+        f"got {collected_without_addopts_lines!r}"
+    )
+
     env_with_provider_credentials = {
         **env,
         _DEFAULT_SMOKE_SUBPROCESS_ENV: "1",
