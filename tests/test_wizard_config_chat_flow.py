@@ -1669,3 +1669,94 @@ def test_wizard_plain_string_reply_control_matches_mixed_and_preserves_preview_a
         assert socket_connect_guard[0] == []
     finally:
         st.session_state.clear()
+
+
+def test_config_chat_real_page_thinking_and_plain_replies_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+    socket_connect_guard,
+) -> None:
+    """Exercise mixed, plain-text, and thinking-only AIMessage replies on the real Wizard page."""
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
+    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+
+    reply_state: dict[str, Any] = {"content": deepcopy(_MIXED_THINKING_AND_SMOKE_BLOCKS)}
+    recorded_configs: list[Any] = []
+    recorded_prompts: list[str] = []
+
+    def _recording_create_llm(provider_config: Any) -> Any:
+        recorded_configs.append(provider_config)
+        return RunnableLambda(
+            lambda prompt_value: (
+                recorded_prompts.append(str(prompt_value)),
+                AIMessage(content=deepcopy(reply_state["content"])),
+            )[1]
+        )
+
+    monkeypatch.setattr("pa_core.llm.create_llm", _recording_create_llm)
+
+    non_regex_instruction = "Set the trial count to five thousand"
+    app = _offline_wizard_app(monkeypatch)
+    config_before = deepcopy(app.session_state["wizard_config"])
+    assert config_before.n_simulations == 100
+
+    app = app.selectbox(key="wizard_config_chat_provider").select("anthropic").run(timeout=60)
+    app.text_input(key="wizard_config_chat_api_key::anthropic").input("synthetic-anthropic-key")
+    app.text_area(key="wizard_config_chat_instruction").set_value(non_regex_instruction)
+
+    # 1. Mixed thinking + smoke patch text reply on non-regex wording.
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    mixed_preview = deepcopy(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY])
+    assert mixed_preview["patch"] == {
+        "set": dict(CONFIG_CHAT_SMOKE_EXPECTED_PATCH_SET),
+        "merge": {},
+        "remove": [],
+    }
+    assert mixed_preview["summary"] == _SMOKE_PROVIDER_SUMMARY
+    assert mixed_preview["risk_flags"] == []
+    assert any(_SMOKE_PROVIDER_SUMMARY in item.value for item in app.markdown)
+    assert not any("llm_fallback_heuristic" in item.value for item in app.warning)
+    assert app.session_state["wizard_config"] == config_before
+
+    # Apply and revert still work cleanly on the real page.
+    app = app.button(key="wizard_config_chat_apply_validate").click().run(timeout=60)
+    assert not app.exception
+    assert app.session_state["wizard_config"].n_simulations == 5000
+
+    app = app.button(key="wizard_config_chat_revert").click().run(timeout=60)
+    assert not app.exception
+    assert app.session_state["wizard_config"] == config_before
+
+    # 2. Plain-text reply with identical JSON produces the exact same patch and diff.
+    reply_state["content"] = _SMOKE_PATCH_JSON
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    plain_preview = deepcopy(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY])
+    assert plain_preview["patch"] == mixed_preview["patch"]
+    assert plain_preview["summary"] == mixed_preview["summary"] == _SMOKE_PROVIDER_SUMMARY
+    assert plain_preview["risk_flags"] == mixed_preview["risk_flags"] == []
+    assert plain_preview["unified_diff"] == mixed_preview["unified_diff"]
+    assert app.session_state["wizard_config"] == config_before
+
+    # 3. Thinking-only reply is never reported as a successful provider edit.
+    reply_state["content"] = deepcopy(_THINKING_ONLY_BLOCKS)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert not app.exception
+    thinking_only_preview = deepcopy(app.session_state[_CONFIG_CHAT_PAYLOAD_KEY])
+    assert "llm_fallback_heuristic" in thinking_only_preview["risk_flags"]
+    assert "heuristic_noop" in thinking_only_preview["risk_flags"]
+    assert thinking_only_preview["patch"]["set"] == {}
+    assert thinking_only_preview["summary"] != _SMOKE_PROVIDER_SUMMARY
+    assert any("llm_fallback_heuristic" in item.value for item in app.warning)
+    assert not any(_SMOKE_PROVIDER_SUMMARY in item.value for item in app.markdown)
+    assert app.session_state["wizard_config"] == config_before
+
+    assert len(recorded_configs) == 3
+    assert all(cfg.provider_name == "anthropic" for cfg in recorded_configs)
+    assert all(non_regex_instruction in prompt for prompt in recorded_prompts)
+    assert socket_connect_guard[0] == []

@@ -302,6 +302,10 @@ def extract_llm_answer_text(response: Any) -> str:
                     block_text = block.get("text")
                     if isinstance(block_text, str):
                         parts.append(block_text)
+                elif getattr(block, "type", None) == "text":
+                    block_text = getattr(block, "text", None)
+                    if isinstance(block_text, str):
+                        parts.append(block_text)
             return "".join(parts).strip()
         if content is None:
             return ""
