@@ -125,9 +125,7 @@ def test_sweep_packet_passes_prev_diff(monkeypatch, tmp_path, read_error):
     else:
         assert read_calls == [(str(prev_output), "Summary")]
         assert isinstance(captured["prev_summary_df"], pd.DataFrame)
-        assert captured[
-            "prev_summary_df"
-        ].empty, "unavailable summary must not invent prior metrics"
+        assert captured["prev_summary_df"].empty, "must not invent prior summary metrics"
         assert captured["prev_summary_df"].columns.empty
     assert captured["prev_manifest"] == prev_manifest
 

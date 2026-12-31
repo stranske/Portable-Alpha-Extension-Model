@@ -220,23 +220,48 @@ def extract_row_parameters(
 
 
 def parameter_point_key(params: Mapping[str, Any]) -> tuple[Any, ...]:
-    return tuple((col, params[col]) for col in sorted(params))
+    return tuple(
+        (col, isinstance(params[col], (bool, np.bool_)), params[col]) for col in sorted(params)
+    )
 
 
-_PriorParameterAgentKey = tuple[str | None, tuple[tuple[str, Any], ...]]
+_PriorParameterAgentKey = tuple[str | None, tuple[tuple[str, bool, Any], ...]]
 
 
 def _parameter_point_key_matches_params(
-    point_key: tuple[tuple[str, Any], ...],
+    point_key: tuple[tuple[str, bool, Any], ...],
     params: Mapping[str, Any],
     param_cols: tuple[str, ...],
 ) -> bool:
     if len(point_key) != len(param_cols):
         return False
-    keyed = dict(point_key)
-    return all(
-        col in keyed and _parameter_values_match(params[col], keyed[col]) for col in param_cols
-    )
+    keyed = {col: (is_bool, value) for col, is_bool, value in point_key}
+    for col in param_cols:
+        if col not in keyed:
+            return False
+        is_bool, keyed_val = keyed[col]
+        param_is_bool = isinstance(params[col], (bool, np.bool_))
+        if is_bool != param_is_bool:
+            return False
+        if not _parameter_values_match(params[col], keyed_val):
+            return False
+    return True
+
+
+def _manifest_nonempty_sweep_without_resolved_axes(
+    summary: pd.DataFrame,
+    manifest: Mapping[str, Any] | None,
+) -> bool:
+    if not isinstance(manifest, Mapping):
+        return False
+    cfg = manifest.get("config")
+    if not isinstance(cfg, Mapping):
+        return False
+    sweep_cfg = cfg.get("sweep")
+    if not isinstance(sweep_cfg, Mapping) or not sweep_cfg:
+        return False
+    present, _ = resolve_sweep_parameter_axes(summary, manifest)
+    return not present
 
 
 def _prior_rows_matching_params_from_index(
@@ -294,6 +319,10 @@ def sweep_parameter_alignment_blocked(
         and not current_missing_axes
         and not prior_missing_axes
     ):
+        if _manifest_nonempty_sweep_without_resolved_axes(
+            current_summary, current_manifest
+        ) or _manifest_nonempty_sweep_without_resolved_axes(prior_summary, prior_manifest):
+            return True
         return False
     if current_missing_axes or prior_missing_axes:
         return True

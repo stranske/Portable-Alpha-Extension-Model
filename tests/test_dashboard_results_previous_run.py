@@ -1254,12 +1254,16 @@ def test_render_run_comparison_tables_matches_build_run_diff_sweep_rows(
     )
     assert cfg_shown is not None and metric_shown is not None
     assert len(shown) == 2
-    pd.testing.assert_frame_equal(cfg_shown.reset_index(drop=True), expected_cfg.reset_index(drop=True))
+    pd.testing.assert_frame_equal(
+        cfg_shown.reset_index(drop=True), expected_cfg.reset_index(drop=True)
+    )
     pd.testing.assert_frame_equal(
         metric_shown.reset_index(drop=True), expected_metric.reset_index(drop=True)
     )
     pd.testing.assert_frame_equal(shown[0].reset_index(drop=True), cfg_shown.reset_index(drop=True))
-    pd.testing.assert_frame_equal(shown[1].reset_index(drop=True), metric_shown.reset_index(drop=True))
+    pd.testing.assert_frame_equal(
+        shown[1].reset_index(drop=True), metric_shown.reset_index(drop=True)
+    )
     total_te = metric_shown[
         (metric_shown["Metric"] == "monthly_TE") & (metric_shown["Agent"] == "Total")
     ]

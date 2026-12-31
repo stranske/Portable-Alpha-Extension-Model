@@ -244,9 +244,7 @@ def test_build_run_diff_tolerant_parameter_float_repr() -> None:
     )
     manifest = {
         "seed": 42,
-        "config": {
-            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.3]}}}
-        },
+        "config": {"sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.3]}}}},
     }
     _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
     total_te = metric_diff[
@@ -431,6 +429,90 @@ def test_build_run_diff_mismatched_parameter_axes_skips_spurious_te_delta() -> N
         )
     prior_df = pd.DataFrame(prior_rows)
     _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
+    assert metric_diff.empty
+
+
+def test_build_run_diff_bool_and_int_parameter_points_match_distinctly() -> None:
+    """``True`` and ``1`` must not collapse into one prior-index bucket for the same agent."""
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {"use_hedge": {"values": [True, False, 0, 1]}},
+            }
+        },
+    }
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"use_hedge": True}, 0.010, -0.030),
+            ("Run1", {"use_hedge": 1}, 0.011, -0.031),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"use_hedge": True}, 0.009, -0.029),
+            ("Run1", {"use_hedge": 1}, 0.008, -0.028),
+        ]
+    )
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert set(total_te["Combination"]) == {"Run0", "Run1"}
+    run0 = total_te[total_te["Combination"] == "Run0"].iloc[0]
+    run1 = total_te[total_te["Combination"] == "Run1"].iloc[0]
+    assert run0["Delta"] == pytest.approx(0.001)
+    assert run1["Delta"] == pytest.approx(0.003)
+
+
+def test_build_run_diff_multi_row_without_id_columns_returns_empty_metrics() -> None:
+    current_summary = pd.DataFrame(
+        {
+            "terminal_AnnReturn": [0.05, 0.04],
+            "monthly_AnnVol": [0.1, 0.12],
+        }
+    )
+    previous_summary = pd.DataFrame(
+        {
+            "terminal_AnnReturn": [0.045, 0.035],
+            "monthly_AnnVol": [0.11, 0.115],
+        }
+    )
+
+    _, metric_diff = build_run_diff({}, {}, current_summary, previous_summary)
+
+    assert metric_diff.empty
+
+
+def test_build_run_diff_declared_sweep_without_axes_blocks_combination_fallback() -> None:
+    current_summary = pd.DataFrame(
+        {
+            "Agent": ["Base", "Base"],
+            "Combination": ["Run1", "Run2"],
+            "terminal_AnnReturn": [0.05, 0.04],
+            "monthly_TE": [0.0, 0.0],
+        }
+    )
+    previous_summary = pd.DataFrame(
+        {
+            "Agent": ["Base", "Base"],
+            "Combination": ["Run1", "Run2"],
+            "terminal_AnnReturn": [0.045, 0.035],
+            "monthly_TE": [0.0, 0.0],
+        }
+    )
+    manifest = {
+        "config": {
+            "sweep": {
+                "method": "grid",
+                "parameters": {"missing_param": {"values": [1]}},
+            }
+        }
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_summary, previous_summary)
+
     assert metric_diff.empty
 
 

@@ -122,11 +122,7 @@ def build_run_diff(
     cfg_diff_df = pd.DataFrame(config_records)
 
     def _append_metric_pairs(cur_row: pd.Series, prev_row: pd.Series, metrics: list[str]) -> None:
-        id_cols = [
-            col
-            for col in _ID_COLUMNS
-            if col in cur_row.index and col in prev_row.index
-        ]
+        id_cols = [col for col in _ID_COLUMNS if col in cur_row.index and col in prev_row.index]
         for col in metrics:
             cur_val = _coerce_numeric(cur_row[col])
             prev_val = _coerce_numeric(prev_row[col])
@@ -224,15 +220,9 @@ def build_run_diff(
                 if prev_row is None:
                     continue
                 _append_metric_pairs(cur_row, prev_row, metrics)
-            if (
-                not metric_records
-                and len(current_summary) == 1
-                and len(previous_summary) == 1
-            ):
+            if not metric_records and len(current_summary) == 1 and len(previous_summary) == 1:
                 _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
         elif len(current_summary) == 1 and len(previous_summary) == 1:
-            _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
-        elif not id_cols:
             _append_metric_pairs(current_summary.iloc[0], previous_summary.iloc[0], metrics)
     metric_diff_df = pd.DataFrame(metric_records)
     return cfg_diff_df, metric_diff_df
