@@ -116,10 +116,11 @@ PA_LLM_LIVE=1 PA_LLM_PROVIDER=openai OPENAI_API_KEY=... \
   python -m pytest tests/test_llm_live_smoke.py -m live_llm -v
 ```
 
-Expected output:
+Expected output (covering `test_explain_results_live`, `test_compare_runs_live`,
+and `test_config_chat_live`):
 
 ```text
-2 passed
+3 passed
 ```
 
 Provider environment variables:
