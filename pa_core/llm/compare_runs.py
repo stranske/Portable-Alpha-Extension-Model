@@ -35,12 +35,20 @@ from pa_core.llm.result_explain import _sanitize_error_message
 from pa_core.llm.tracing import langsmith_tracing_context, resolve_trace_reference
 from pa_core.manifest import resolve_prior_output_path
 from pa_core.reporting.sweep_parameter_match import (
+    _row_at_selection,
+)
+from pa_core.reporting.sweep_parameter_match import (
     extract_row_parameters as _extract_row_parameters,
+)
+from pa_core.reporting.sweep_parameter_match import (
     match_prior_selection_by_parameters as _match_prior_selection_by_parameters,
+)
+from pa_core.reporting.sweep_parameter_match import (
     resolve_sweep_parameter_axes as _resolve_sweep_parameter_axes,
+)
+from pa_core.reporting.sweep_parameter_match import (
     sweep_parameter_columns as _sweep_parameter_columns,
 )
-from pa_core.reporting.sweep_parameter_match import _row_at_selection
 
 # Substantive LLM requests use a user/human turn so Anthropic payloads keep
 # nonempty conversational messages (system-only content leaves messages empty).
@@ -315,6 +323,7 @@ _COMPARE_METRIC_COLUMNS: tuple[str, ...] = (
     SUMMARY_CVAR_COLUMN,
     SUMMARY_BREACH_PROB_COLUMN,
 )
+
 
 def build_metric_catalog(
     summary_df: pd.DataFrame,

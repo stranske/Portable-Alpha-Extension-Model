@@ -214,6 +214,8 @@ def test_export_packet_honors_should_build_run_diff_gate(monkeypatch: pytest.Mon
 
 def test_export_packet_diff_appendix():
     summary_df, raw_returns_dict, inputs_dict, fig = create_test_data()
+    summary_df = summary_df.copy()
+    summary_df.insert(0, "Agent", [f"Row{i}" for i in range(len(summary_df))])
 
     prev_summary = summary_df.copy()
     prev_summary["terminal_AnnReturn"] = prev_summary["terminal_AnnReturn"] + 0.01
@@ -343,12 +345,9 @@ def test_no_function_attribute_caching_antipattern():
         function_name._cache = pd.DataFrame()
     """
     # The function should not have any cache attributes attached to it
-    assert not hasattr(
-        test_export_packet_handles_empty_data, "_empty_summary_cache"
-    ), "Function should not have cache attributes attached"
-    assert not hasattr(
-        test_export_packet_handles_empty_data, "_cache"
-    ), "Function should not have generic cache attributes"
+    fn = test_export_packet_handles_empty_data
+    assert not hasattr(fn, "_empty_summary_cache"), "must not attach cache attrs to function"
+    assert not hasattr(fn, "_cache"), "must not attach generic cache attrs to function"
 
     # Instead, we should use the module-level pattern
     assert "_EMPTY_DATAFRAME" in globals(), "Should use module-level cached variable"
