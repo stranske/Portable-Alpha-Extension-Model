@@ -165,10 +165,16 @@ def resolve_trace_url(trace: str | Any | None, *, base_url: str | None = None) -
             continue
         try:
             value = method()
-        except TypeError:
+        except Exception:
             value = None
         if isinstance(value, str) and _is_nonempty(value):
             return value.strip()
+
+    raw_id = getattr(trace, "id", None)
+    if raw_id is not None:
+        run_id = str(raw_id).strip()
+        if run_id:
+            return resolve_trace_url(run_id, base_url=base_url)
     return None
 
 
@@ -183,12 +189,12 @@ def resolve_trace_reference(run: Any | None) -> tuple[str | None, str | None]:
     try:
         raw_id = getattr(run, "id", None)
         run_id = str(raw_id).strip() if raw_id is not None else ""
-        if not run_id:
-            return None, None
-        return run_id, resolve_trace_url(run)
     except Exception:
         logger.warning("Unable to resolve SDK trace reference", exc_info=False)
         return None, None
+    if not run_id:
+        return None, None
+    return run_id, resolve_trace_url(run)
 
 
 __all__ = [

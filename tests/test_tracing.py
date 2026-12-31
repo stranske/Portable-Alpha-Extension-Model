@@ -198,7 +198,10 @@ def test_reference_resolution_failure_is_nonfatal():
         def get_url(self):
             raise RuntimeError("backend unavailable")
 
-    assert resolve_trace_reference(BrokenRun()) == (None, None)
+    assert resolve_trace_reference(BrokenRun()) == (
+        "sdk-run",
+        "https://smith.langchain.com/r/sdk-run",
+    )
 
 
 async def _retrieve_captured_run(client, captured):
@@ -310,9 +313,16 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     from unittest.mock import AsyncMock
 
     import pandas as pd
+    from langsmith import utils as ls_utils
+    from langsmith.client import Client
 
     from pa_core.llm import result_explain
     from pa_core.llm.provider import LLMProviderConfig
+
+    def _offline_langsmith_request(self, method, pathname, **kwargs):
+        raise ls_utils.LangSmithError(f"offline locked-sdk test blocked {method} {pathname}")
+
+    monkeypatch.setattr(Client, "request_with_retries", _offline_langsmith_request)
 
     tracing = importlib.import_module("pa_core.llm.tracing")
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
@@ -328,6 +338,8 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
             active = run_helpers.get_current_run_tree()
             captured["id"] = str(active.id) if active is not None else None
             if active is not None:
+                if active.session_id:
+                    captured["project_id"] = str(active.session_id)
                 captured["project_name"] = active.session_name
                 captured["start_time"] = active.start_time.isoformat()
             return SimpleNamespace(content="Synthetic trace correlation acceptance probe.")
@@ -461,8 +473,7 @@ def test_authorized_synthetic_trace_live_retrieval(monkeypatch, tmp_path):
         url=url,
         payload=payload,
     )
-    if receipt_reason is not None:
-        unknown(receipt_reason)
+    assert receipt_reason is None, receipt_reason
     _write_synthetic_trace_receipt(
         evidence,
         verdict="PASS",
