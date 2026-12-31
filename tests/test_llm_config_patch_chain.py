@@ -334,9 +334,7 @@ def test_run_chain_records_rejections_errors_and_recording_failures(monkeypatch,
         3,
     ],
 )
-def test_run_chain_records_parse_failures(
-    monkeypatch, fake_langsmith_run, raw_output
-) -> None:
+def test_run_chain_records_parse_failures(monkeypatch, fake_langsmith_run, raw_output) -> None:
     recorded = []
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
     instruction = "increase simulations to 5000"
@@ -370,9 +368,7 @@ def test_run_chain_records_parse_failures(
     assert "chain output must be" not in dumped
 
 
-def test_run_chain_parse_failure_still_raises_when_fleet_write_fails(
-    monkeypatch, caplog
-) -> None:
+def test_run_chain_parse_failure_still_raises_when_fleet_write_fails(monkeypatch, caplog) -> None:
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
     monkeypatch.setattr(
         "pa_core.llm.config_patch_chain._langsmith_tracing_context", lambda **_: nullcontext()

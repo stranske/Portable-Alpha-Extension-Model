@@ -1265,7 +1265,9 @@ def test_compare_runs_uses_explicit_prior_manifest_path_without_previous_run(
         "seed": 99,
     }
     prior_manifest_path.write_text(json.dumps(prior_manifest))
-    prior_summary = pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.05], "monthly_CVaR": [-0.06]})
+    prior_summary = pd.DataFrame(
+        {"Agent": ["Total"], "monthly_TE": [0.05], "monthly_CVaR": [-0.06]}
+    )
     current_summary = pd.DataFrame(
         {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
     )
@@ -1415,9 +1417,7 @@ def test_compare_runs_prefers_selected_prior_manifest_path_over_previous_run(
     assert events[0].extra["prior_manifest_path"] == str(prior_b_manifest_path)
 
 
-def test_compare_runs_withheld_reports_selected_prior_manifest_path(
-    monkeypatch, tmp_path
-) -> None:
+def test_compare_runs_withheld_reports_selected_prior_manifest_path(monkeypatch, tmp_path) -> None:
     import pa_core.llm.compare_runs as compare_runs_module
 
     prior_a_dir = tmp_path / "prior_a"
@@ -1600,9 +1600,7 @@ def test_compare_runs_passes_resolved_llm_config_to_invoke(monkeypatch, tmp_path
 
     monkeypatch.setattr(compare_module, "_resolve_comparison_llm_config", counting_resolve)
     monkeypatch.setattr(compare_module, "_invoke_comparison_llm", capture_invoke)
-    monkeypatch.setattr(
-        compare_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
-    )
+    monkeypatch.setattr(compare_module, "langsmith_tracing_context", lambda **kwargs: nullcontext())
     monkeypatch.setattr(compare_module, "record_fleet_event", lambda *args, **kwargs: None)
     monkeypatch.setenv("OPENAI_API_KEY", "resolved-once")
 
