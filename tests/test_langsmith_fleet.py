@@ -147,6 +147,37 @@ def test_config_patch_chain_emits_no_secret_fleet_record(monkeypatch, tmp_path) 
     assert "increase simulations" not in json.dumps(record)
 
 
+def test_config_patch_chain_records_parse_failures_to_ndjson(monkeypatch, tmp_path) -> None:
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
+    instruction = "increase simulations"
+
+    with pytest.raises(ValueError):
+        run_config_patch_chain(
+            current_config={"n_simulations": 1000, "seed": 42},
+            instruction=instruction,
+            provider_name="openai",
+            model_name="gpt-test",
+            invoke_llm=lambda _prompt: "",
+        )
+
+    lines = [line for line in fleet_path.read_text().splitlines() if line]
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["schema_version"] == FLEET_SCHEMA
+    assert record["operation"] == "config-patch"
+    assert record["status"] == "no_secret"
+    assert record["domain"]["validation_status"] == "failed"
+    assert record["domain"]["error_category"] == "ValueError"
+    assert record["domain"].get("output_hash") is None
+    assert "domain" in record and isinstance(record["domain"], dict)
+    dumped = json.dumps(record)
+    assert instruction not in dumped
+    assert "chain output must be" not in dumped
+
+
 def test_config_patch_chain_records_llm_failures_before_reraising(monkeypatch, tmp_path) -> None:
     fleet_path = tmp_path / "fleet.ndjson"
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")

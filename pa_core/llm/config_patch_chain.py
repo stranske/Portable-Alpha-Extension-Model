@@ -262,7 +262,15 @@ def run_config_patch_chain(
             trace_id, trace_url = _resolve_run_trace(run)
         if trace_url is None:
             trace_url = extracted_trace_url
-    result = parse_chain_output(normalized_output)
+    try:
+        result = parse_chain_output(normalized_output)
+    except Exception as exc:
+        emit_fleet_record(
+            record_status="error",
+            record_error_category=type(exc).__name__,
+            validation_status="failed",
+        )
+        raise
     if result.status == "rejected":
         status = "validation_failed"
         error_category = (result.error or {}).get("kind", "validation_error")

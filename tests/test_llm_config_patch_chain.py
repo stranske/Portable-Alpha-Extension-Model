@@ -325,6 +325,75 @@ def test_run_chain_records_rejections_errors_and_recording_failures(monkeypatch,
     assert "Failed to record config-patch-chain fleet event" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "raw_output",
+    [
+        "",
+        "[]",
+        "not-valid-json",
+        3,
+    ],
+)
+def test_run_chain_records_parse_failures(
+    monkeypatch, fake_langsmith_run, raw_output
+) -> None:
+    recorded = []
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", recorded.append)
+    instruction = "increase simulations to 5000"
+    sensitive = "sensitive-provider-payload-marker"
+
+    def invoke_llm(_prompt: str):
+        if raw_output == "not-valid-json":
+            return f"{raw_output}{sensitive}"
+        return raw_output
+
+    with pytest.raises(ValueError):
+        run_config_patch_chain(
+            current_config={"n_simulations": 1000},
+            instruction=instruction,
+            provider_name="openai",
+            model_name="gpt-4o-mini",
+            invoke_llm=invoke_llm,
+        )
+
+    assert len(recorded) == 1
+    event = recorded[0]
+    assert event.validation_status == "failed"
+    assert event.error_category == "ValueError"
+    assert event.status == "error"
+    assert event.trace_id == fake_langsmith_run.run.id
+    assert event.trace_url == fake_langsmith_run.run.url
+    assert event.output_hash is None
+    dumped = json.dumps(event.__dict__, default=str, sort_keys=True)
+    assert instruction not in dumped
+    assert sensitive not in dumped
+    assert "chain output must be" not in dumped
+
+
+def test_run_chain_parse_failure_still_raises_when_fleet_write_fails(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "pa_core.llm.config_patch_chain._langsmith_tracing_context", lambda **_: nullcontext()
+    )
+
+    def fail_record(_event) -> None:
+        raise RuntimeError("telemetry unavailable")
+
+    monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", fail_record)
+
+    with pytest.raises(ValueError, match="mapping"):
+        run_config_patch_chain(
+            current_config={"n_simulations": 1000},
+            instruction="adjust",
+            provider_name="openai",
+            model_name="gpt-4o-mini",
+            invoke_llm=lambda _: "",
+        )
+    assert "Failed to record config-patch-chain fleet event" in caplog.text
+
+
 def test_run_chain_rejects_non_callable_provider() -> None:
     with pytest.raises(TypeError, match="invoke_llm"):
         run_config_patch_chain(current_config={}, instruction="adjust", invoke_llm=None)  # type: ignore[arg-type]
