@@ -127,7 +127,10 @@ def _add_table_slide(prs: Any, df: pd.DataFrame, title: str = "Table") -> None:
             val = head.iat[r, c]
             cell = table.cell(r + 1, c)
             cell.text = f"{val:.3f}" if isinstance(val, float) else str(val)
-            cell.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
+            para = cell.text_frame.paragraphs[0]
+            if not para.runs:
+                para.add_run()
+            para.runs[0].font.size = Pt(10)
 
 
 def create_export_packet(
