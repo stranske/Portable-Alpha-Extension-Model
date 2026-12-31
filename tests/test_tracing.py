@@ -365,6 +365,8 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
 
     tracing = importlib.import_module("pa_core.llm.tracing")
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "offline-locked-sdk")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
 
