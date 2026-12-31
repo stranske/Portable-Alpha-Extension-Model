@@ -309,12 +309,7 @@ def test_build_run_diff_duplicate_prior_parameter_point_skips_spurious_te_delta(
         ]
     )
     _, metric_diff = build_run_diff({"seed": 42}, {"seed": 42}, current_df, prior_df)
-    if metric_diff.empty:
-        return
-    total_te = metric_diff[
-        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
-    ]
-    assert "Run0" not in set(total_te["Combination"])
+    assert metric_diff.empty
 
 
 def test_build_run_diff_mismatched_parameter_axes_skips_spurious_te_delta() -> None:
