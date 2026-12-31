@@ -762,10 +762,11 @@ def test_chosen_compare_with_run_json_download_uses_selected_manifest_paths(
 ) -> None:
     from contextlib import nullcontext
 
+    from test_dashboard_comparison_llm import FakeStreamlit
+
     import dashboard.components.comparison_llm as comparison_module
     import pa_core.llm.compare_runs as backend
     from dashboard.components import llm_settings
-    from test_dashboard_comparison_llm import FakeStreamlit
 
     module = _load_results_module()
     render_comparison_panel = module["_render_comparison_panel"]

@@ -932,7 +932,7 @@ def _offline_wizard_app(monkeypatch, *, step: int = 1):
 
 
 def test_config_chat_real_page_displays_invocation_fallback(monkeypatch, socket_connect_guard):
-    """A failed model invocation leaves the heuristic preview and its warning visible."""
+    """Provider, parse, and telemetry failures keep the heuristic preview visible."""
 
     class OfflinePrompt:
         @staticmethod
@@ -943,19 +943,24 @@ def test_config_chat_real_page_displays_invocation_fallback(monkeypatch, socket_
         def __or__(self, client):
             return client
 
+    def _install_offline_llm(invoke_llm):
+        monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+        monkeypatch.setitem(
+            sys.modules,
+            "langchain_core.prompts",
+            SimpleNamespace(ChatPromptTemplate=OfflinePrompt),
+        )
+        monkeypatch.setattr(
+            "pa_core.llm.create_llm", lambda _config: SimpleNamespace(invoke=invoke_llm)
+        )
+
     invocations = []
 
     def fail_invocation(payload):
         invocations.append(payload)
         raise RuntimeError("Offline provider invocation failed")
 
-    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
-    monkeypatch.setitem(
-        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=OfflinePrompt)
-    )
-    monkeypatch.setattr(
-        "pa_core.llm.create_llm", lambda _config: SimpleNamespace(invoke=fail_invocation)
-    )
+    _install_offline_llm(fail_invocation)
     app = _offline_wizard_app(monkeypatch)
     app.text_input(key="wizard_config_chat_api_key::openai").input("offline-placeholder")
     app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION)
@@ -965,6 +970,48 @@ def test_config_chat_real_page_displays_invocation_fallback(monkeypatch, socket_
     assert len(invocations) == 1
     assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]["patch"]["set"]["n_simulations"] == 5000
     assert any("llm_fallback_heuristic" in warning.value for warning in app.warning)
+    assert socket_connect_guard[0] == []
+
+    parse_invocations = []
+
+    def unparseable_invocation(payload):
+        parse_invocations.append(payload)
+        return ""
+
+    _install_offline_llm(unparseable_invocation)
+    app = _offline_wizard_app(monkeypatch)
+    app.text_input(key="wizard_config_chat_api_key::openai").input("offline-placeholder")
+    app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+
+    assert not app.exception
+    assert len(parse_invocations) == 1
+    assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]["patch"]["set"]["n_simulations"] == 5000
+    assert any("llm_fallback_heuristic" in warning.value for warning in app.warning)
+    assert socket_connect_guard[0] == []
+
+    import pa_core.llm.config_patch_chain as config_patch_chain_module
+
+    original_record_fleet_event = config_patch_chain_module.record_fleet_event
+
+    def fail_fleet_record(context, *, path=None):
+        raise RuntimeError("telemetry unavailable")
+
+    parse_invocations.clear()
+    monkeypatch.setattr(config_patch_chain_module, "record_fleet_event", fail_fleet_record)
+    _install_offline_llm(unparseable_invocation)
+    app = _offline_wizard_app(monkeypatch)
+    app.text_input(key="wizard_config_chat_api_key::openai").input("offline-placeholder")
+    app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION)
+    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+
+    assert not app.exception
+    assert len(parse_invocations) == 1
+    assert app.session_state[_CONFIG_CHAT_PAYLOAD_KEY]["patch"]["set"]["n_simulations"] == 5000
+    assert any("llm_fallback_heuristic" in warning.value for warning in app.warning)
+    monkeypatch.setattr(
+        config_patch_chain_module, "record_fleet_event", original_record_fleet_event
+    )
     assert socket_connect_guard[0] == []
 
 
