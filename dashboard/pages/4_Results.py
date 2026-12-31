@@ -782,6 +782,8 @@ def _render_comparison_panel(
             panel_kwargs["prior_summary_df"] = availability.prior_summary
         if accepts_var_kw or "prior_manifest_data" in params:
             panel_kwargs["prior_manifest_data"] = availability.prior_manifest
+        if accepts_var_kw or "prior_manifest_path" in params:
+            panel_kwargs["prior_manifest_path"] = availability.prior_manifest_path
         if accepts_var_kw or "input_fingerprint" in params:
             panel_kwargs["input_fingerprint"] = f"{current_fingerprint}::{prior_fingerprint}"
         if accepts_var_kw or "combination" in params:
