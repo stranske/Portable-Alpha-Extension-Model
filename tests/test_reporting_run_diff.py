@@ -228,6 +228,34 @@ def test_build_run_diff_parses_percent_strings() -> None:
     assert ann_vol["Delta"] == pytest.approx(-0.02)
 
 
+def test_build_run_diff_tolerant_parameter_float_repr() -> None:
+    """Prior 0.3 vs current linspace-style 0.30000000000000004 must still align."""
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.3}, 0.011, -0.030),
+        ]
+    )
+    current_theta = 0.1 + 0.2
+    assert current_theta == 0.30000000000000004
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": current_theta}, 0.012, -0.030),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.3]}}}
+        },
+    }
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.001)
+
+
 def test_build_run_diff_reversed_real_sweep_grid_zero_te_delta_for_total() -> None:
     current_summary, prior_summary, current_manifest, prior_manifest = (
         _seed42_reversed_theta_extpa_summaries()

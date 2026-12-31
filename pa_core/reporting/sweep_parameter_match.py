@@ -223,6 +223,38 @@ def parameter_point_key(params: Mapping[str, Any]) -> tuple[Any, ...]:
     return tuple((col, params[col]) for col in sorted(params))
 
 
+_PriorParameterAgentKey = tuple[str | None, tuple[tuple[str, Any], ...]]
+
+
+def _parameter_point_key_matches_params(
+    point_key: tuple[tuple[str, Any], ...],
+    params: Mapping[str, Any],
+    param_cols: tuple[str, ...],
+) -> bool:
+    if len(point_key) != len(param_cols):
+        return False
+    keyed = dict(point_key)
+    return all(
+        col in keyed and _parameter_values_match(params[col], keyed[col]) for col in param_cols
+    )
+
+
+def _prior_rows_matching_params_from_index(
+    prior_index: dict[_PriorParameterAgentKey, list[pd.Series]],
+    *,
+    agent_norm: str | None,
+    params: Mapping[str, Any],
+    param_cols: tuple[str, ...],
+) -> list[pd.Series]:
+    matches: list[pd.Series] = []
+    for (idx_agent, idx_point_key), rows in prior_index.items():
+        if idx_agent != agent_norm:
+            continue
+        if _parameter_point_key_matches_params(idx_point_key, params, param_cols):
+            matches.extend(rows)
+    return matches
+
+
 def prior_rows_share_parameter_point(
     prior_summary: pd.DataFrame,
     param_cols: tuple[str, ...],
@@ -272,9 +304,6 @@ def sweep_parameter_alignment_blocked(
     return False
 
 
-_PriorParameterAgentKey = tuple[str | None, tuple[tuple[str, Any], ...]]
-
-
 def build_prior_parameter_agent_index(
     prior_summary: pd.DataFrame,
     param_cols: tuple[str, ...],
@@ -307,9 +336,13 @@ def find_unique_prior_row(
     """Return the sole prior row matching ``params`` and ``agent``, else ``None``."""
 
     agent_norm = agent.strip().lower() if isinstance(agent, str) else None
-    point_key = parameter_point_key(params)
     if prior_index is not None:
-        matches = prior_index.get((agent_norm, point_key), [])
+        matches = _prior_rows_matching_params_from_index(
+            prior_index,
+            agent_norm=agent_norm,
+            params=params,
+            param_cols=param_cols,
+        )
         if len(matches) != 1:
             return None
         return matches[0]
