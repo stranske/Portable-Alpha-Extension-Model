@@ -141,18 +141,31 @@ def _summary_combination_labels(summary_df: pd.DataFrame) -> pd.Series | None:
     return None
 
 
+def _manifest_recorded_cli_sweep_mode(manifest: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(manifest, Mapping):
+        return None
+    cli_args = manifest.get("cli_args")
+    if not isinstance(cli_args, Mapping):
+        return None
+    mode = cli_args.get("mode")
+    if isinstance(mode, str) and mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
+        return mode
+    return None
+
+
 def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(manifest, Mapping):
         return ()
     cfg = manifest.get("config")
     if not isinstance(cfg, Mapping):
         return ()
+    cli_mode = _manifest_recorded_cli_sweep_mode(manifest)
     sweep_cfg = cfg.get("sweep")
-    if isinstance(sweep_cfg, Mapping):
+    if cli_mode is None and isinstance(sweep_cfg, Mapping):
         params = sweep_cfg.get("parameters")
         if isinstance(params, Mapping) and params:
             return tuple(sorted(str(key) for key in params))
-    analysis_mode = cfg.get("analysis_mode")
+    analysis_mode = cli_mode if cli_mode is not None else cfg.get("analysis_mode")
     if isinstance(analysis_mode, str) and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
         return tuple(sorted(_ANALYSIS_MODE_SWEEP_PARAMETERS[analysis_mode]))
     return ()
