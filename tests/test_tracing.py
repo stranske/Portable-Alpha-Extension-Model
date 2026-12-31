@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from tests.conftest import disable_langsmith_sdk_tracing, flush_langsmith_client
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -492,6 +494,8 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
     assert client.runs.retrieve.await_args.kwargs["run_id"] == captured["id"]
     assert socket_connect_guard[0] == []
+    disable_langsmith_sdk_tracing(monkeypatch)
+    flush_langsmith_client()
 
 
 def test_live_trace_writes_unknown_receipt_before_skip_without_sdk(

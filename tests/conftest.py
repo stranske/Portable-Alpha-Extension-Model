@@ -136,6 +136,52 @@ def ensure_pa_core_importable() -> None:
 ensure_pa_core_importable()
 
 
+def disable_langsmith_sdk_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disable process-wide LangSmith/LangChain tracing for network-free tests."""
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    try:
+        from langsmith import utils as ls_utils
+        from langsmith._internal import _context
+
+        _context._GLOBAL_TRACING_ENABLED = False
+        _context._TRACING_ENABLED.set(False)
+        ls_utils.get_env_var.cache_clear()
+    except ImportError:
+        pass
+
+
+def flush_langsmith_client() -> None:
+    """Drain and stop LangSmith background uploads before network-free tests."""
+    try:
+        from langsmith import run_trees
+        from langsmith._internal import _context
+        from langsmith.client import Client
+
+        seen: set[int] = set()
+        clients: list[Any] = []
+        for candidate in (
+            run_trees._CLIENT,
+            _context._GLOBAL_CLIENT,
+            _context._CLIENT.get(),
+            Client(),
+        ):
+            if candidate is None:
+                continue
+            key = id(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            clients.append(candidate)
+        for client in clients:
+            try:
+                client.close(timeout=10)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 @pytest.fixture
 def socket_connect_guard(monkeypatch: pytest.MonkeyPatch):
     """Block all socket.connect calls and track attempts.
