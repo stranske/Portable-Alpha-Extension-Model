@@ -456,6 +456,194 @@ def test_wizard_initial_provider_honors_environment_and_tracing_only_has_no_clie
         st.session_state.clear()
 
 
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "azure_openai"])
+@pytest.mark.parametrize(
+    "raw_key_input",
+    [
+        "LANGSMITH_API_KEY",
+        "  LANGSMITH_API_KEY  ",
+        "LANGCHAIN_API_KEY",
+        "  LANGCHAIN_API_KEY  ",
+    ],
+)
+@pytest.mark.parametrize("env_mode", ["after_tracing_setup", "preexisting_langchain"])
+def test_config_chat_tracing_env_var_input_never_constructs_client_or_leaks_marker(
+    monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
+) -> None:
+    import os
+    from unittest import mock
+
+    import pa_core.llm.tracing as tracing
+
+    marker = "synthetic-config-chat-tracing-marker-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    monkeypatch.setattr(st, "secrets", {})
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=object)
+    )
+
+    env: dict[str, str] = {}
+    if provider == "azure_openai":
+        env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
+        env["PA_LLM_API_VERSION"] = "2025-01-01"
+    if env_mode == "after_tracing_setup":
+        env["LANGSMITH_API_KEY"] = marker
+    else:
+        env["LANGCHAIN_API_KEY"] = marker
+
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        config.n_simulations = 1000
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::{provider}"] = raw_key_input
+        if provider == "azure_openai":
+            st.session_state[module["_CONFIG_CHAT_BASE_URL_KEY"]] = (
+                "https://configured-azure.example.invalid"
+            )
+            st.session_state[module["_CONFIG_CHAT_API_VERSION_KEY"]] = "2025-01-01"
+
+        created_configs: list[Any] = []
+
+        def recording_factory(provider_config: Any) -> Any:
+            created_configs.append(provider_config)
+            return SimpleNamespace(invoke=lambda _prompt: SimpleNamespace(content="{}"))
+
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = recording_factory
+
+        with mock.patch.dict(os.environ, env, clear=True):
+            if env_mode == "after_tracing_setup":
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == marker
+
+            invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
+            assert invoke is None
+            assert resolved_provider == provider
+            assert reason == "missing_key"
+            assert created_configs == []
+
+            preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
+            assert created_configs == []
+            assert "missing_key" in preview["risk_flags"]
+            assert preview["llm_notice"] == module["_CONFIG_CHAT_MISSING_KEY_NOTICE"]
+
+            panel_fake = _ConfigChatPanelFakeStreamlit(
+                button_values={"wizard_config_chat_preview_btn": True},
+                session_state={"wizard_config_chat_instruction": _CONFIG_CHAT_INSTRUCTION},
+            )
+            monkeypatch.setattr(config_chat_module, "st", panel_fake)
+            config_chat_module.render_config_chat_panel(
+                on_preview=module["_preview_config_chat_instruction"],
+                key_prefix="wizard",
+            )
+
+        assert created_configs == []
+        assert marker not in repr(preview)
+        assert marker not in json.dumps(preview, default=str)
+        assert all(marker not in msg for _, msg in panel_fake.messages)
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
+@pytest.mark.parametrize(
+    ("provider", "raw_key_input", "expected_credential"),
+    [
+        ("openai", "OPENAI_API_KEY", "synthetic-valid-wizard-openai-2697"),
+        ("anthropic", "  CLAUDE_API_STRANSKE  ", "synthetic-valid-wizard-anthropic-2697"),
+        ("azure_openai", "PA_STREAMLIT_API_KEY", "synthetic-valid-wizard-azure-2697"),
+        ("openai", "  sk-literal-wizard-2697  ", "sk-literal-wizard-2697"),
+    ],
+)
+def test_config_chat_valid_env_ref_and_literal_override_work_with_tracing_enabled(
+    monkeypatch, socket_connect_guard, provider, raw_key_input, expected_credential
+) -> None:
+    import os
+    from contextlib import nullcontext
+    from unittest import mock
+
+    import pa_core.llm.config_patch_chain as patch_chain
+    import pa_core.llm.tracing as tracing
+
+    class _FakePrompt:
+        @staticmethod
+        def from_messages(_messages: Any) -> "_FakePrompt":
+            return _FakePrompt()
+
+        def __or__(self, client: Any) -> Any:
+            return client
+
+    tracing_marker = "synthetic-wizard-tracing-only-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    monkeypatch.setattr(st, "secrets", {})
+    monkeypatch.setitem(
+        sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=_FakePrompt)
+    )
+    env = {
+        "LANGSMITH_API_KEY": tracing_marker,
+        "OPENAI_API_KEY": "synthetic-valid-wizard-openai-2697",
+        "CLAUDE_API_STRANSKE": "synthetic-valid-wizard-anthropic-2697",
+        "PA_STREAMLIT_API_KEY": "synthetic-valid-wizard-azure-2697",
+        "PA_LLM_BASE_URL": "https://configured-azure.example.invalid",
+        "PA_LLM_API_VERSION": "2025-01-01",
+    }
+
+    st.session_state.clear()
+    try:
+        module = runpy.run_path("dashboard/pages/3_Scenario_Wizard.py")
+        config = get_default_config(AnalysisMode.RETURNS)
+        st.session_state["wizard_config"] = config
+        st.session_state[module["_CONFIG_CHAT_PROVIDER_KEY"]] = provider
+        st.session_state[f"{module['_CONFIG_CHAT_API_KEY_KEY']}::{provider}"] = raw_key_input
+        if provider == "azure_openai":
+            st.session_state[module["_CONFIG_CHAT_BASE_URL_KEY"]] = (
+                "https://configured-azure.example.invalid"
+            )
+            st.session_state[module["_CONFIG_CHAT_API_VERSION_KEY"]] = "2025-01-01"
+
+        created_configs: list[Any] = []
+
+        def recording_factory(provider_config: Any) -> Any:
+            created_configs.append(provider_config)
+            return SimpleNamespace(
+                invoke=lambda _prompt: SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "patch": {"set": {"n_simulations": 5000}},
+                            "summary": "Updated simulations.",
+                            "risk_flags": [],
+                        }
+                    )
+                )
+            )
+
+        module["_build_config_chat_llm_invoke"].__globals__["create_llm"] = recording_factory
+        monkeypatch.setattr(patch_chain, "_langsmith_tracing_context", lambda **_k: nullcontext())
+        monkeypatch.setattr(patch_chain, "record_fleet_event", lambda *a, **k: None)
+
+        with mock.patch.dict(os.environ, env, clear=True):
+            assert tracing.maybe_enable_langsmith_tracing() is True
+            invoke, resolved_provider, _, reason = module["_build_config_chat_llm_invoke"]()
+            assert invoke is not None
+            assert resolved_provider == provider
+            assert reason is None
+            assert len(created_configs) == 1
+            assert created_configs[0].credentials["api_key"] == expected_credential
+            assert created_configs[0].credentials["api_key"] != tracing_marker
+
+            preview = module["_preview_config_chat_instruction"](_CONFIG_CHAT_INSTRUCTION)
+            assert preview["patch"]["set"]["n_simulations"] == 5000
+            for secret in (tracing_marker, expected_credential):
+                assert secret not in repr(preview)
+                assert secret not in json.dumps(preview, default=str)
+
+        assert socket_connect_guard[0] == []
+    finally:
+        st.session_state.clear()
+
+
 def test_config_chat_missing_extra_explains_offline_fallback(monkeypatch) -> None:
     """Missing optional LLM deps keep heuristics and surface the install notice."""
     st.session_state.clear()

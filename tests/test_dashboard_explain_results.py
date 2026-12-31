@@ -454,6 +454,131 @@ def test_tracing_only_never_constructs_explanation_client(monkeypatch, socket_co
     assert socket_connect_guard[0] == []
 
 
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "azure_openai"])
+@pytest.mark.parametrize(
+    "raw_key_input",
+    [
+        "LANGSMITH_API_KEY",
+        "  LANGSMITH_API_KEY  ",
+        "LANGCHAIN_API_KEY",
+        "  LANGCHAIN_API_KEY  ",
+    ],
+)
+@pytest.mark.parametrize("env_mode", ["after_tracing_setup", "preexisting_langchain"])
+def test_explain_tracing_env_var_input_never_constructs_client_or_leaks_marker(
+    monkeypatch, socket_connect_guard, provider, raw_key_input, env_mode
+):
+    import os
+    import sys
+    from unittest import mock
+
+    import pa_core.llm.result_explain as core
+    import pa_core.llm.tracing as tracing
+
+    marker = "synthetic-explain-tracing-marker-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+
+    env: dict[str, str] = {}
+    if provider == "azure_openai":
+        env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
+        env["PA_LLM_API_VERSION"] = "2025-01-01"
+    if env_mode == "after_tracing_setup":
+        env["LANGSMITH_API_KEY"] = marker
+    else:
+        env["LANGCHAIN_API_KEY"] = marker
+
+    fake = FakeStreamlit(button_value=True)
+    fake.session_state[explain_module._PROVIDER_KEY] = provider
+    fake.session_state[f"{explain_module._API_KEY_KEY}::{provider}"] = raw_key_input
+    monkeypatch.setattr(explain_module, "st", fake)
+
+    created_configs: list[Any] = []
+
+    def recording_factory(config: Any) -> Any:
+        created_configs.append(config)
+        return SimpleNamespace(invoke=lambda _prompt: SimpleNamespace(content="Should not run"))
+
+    monkeypatch.setattr(core, "create_llm", recording_factory)
+    monkeypatch.setattr(core, "_is_tracing_enabled", lambda enabled: False)
+    monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
+
+    with mock.patch.dict(sys.modules, {"streamlit": SimpleNamespace(secrets={})}):
+        with mock.patch.dict(os.environ, env, clear=True):
+            if env_mode == "after_tracing_setup":
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == marker
+
+            explain_module.render_explain_results_panel(
+                summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+                manifest={"seed": 7},
+                xlsx_path="/tmp/results.xlsx",
+            )
+
+    assert created_configs == []
+    assert any(kind == "error" and "No API key found" in msg for kind, msg in fake.messages)
+    assert fake.downloads == []
+    assert all(marker not in msg for _, msg in fake.messages)
+    assert all(marker not in item.data for item in fake.downloads)
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    ("raw_key_input", "expected_credential"),
+    [
+        ("OPENAI_API_KEY", "synthetic-valid-openai-2697"),
+        ("  sk-literal-explain-2697  ", "sk-literal-explain-2697"),
+    ],
+)
+def test_explain_valid_env_ref_and_literal_override_work_with_tracing_enabled(
+    monkeypatch, socket_connect_guard, raw_key_input, expected_credential
+):
+    import os
+    import sys
+    from unittest import mock
+
+    import pa_core.llm.result_explain as core
+    import pa_core.llm.tracing as tracing
+
+    tracing_marker = "synthetic-explain-tracing-only-2697"
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+    env = {
+        "LANGSMITH_API_KEY": tracing_marker,
+        "OPENAI_API_KEY": "synthetic-valid-openai-2697",
+    }
+
+    fake = FakeStreamlit(button_value=True)
+    fake.session_state[explain_module._PROVIDER_KEY] = "openai"
+    fake.session_state[f"{explain_module._API_KEY_KEY}::openai"] = raw_key_input
+    monkeypatch.setattr(explain_module, "st", fake)
+
+    created_configs: list[Any] = []
+
+    def recording_factory(config: Any) -> Any:
+        created_configs.append(config)
+        return SimpleNamespace(invoke=lambda _prompt: SimpleNamespace(content="Safe explanation"))
+
+    monkeypatch.setattr(core, "create_llm", recording_factory)
+    monkeypatch.setattr(core, "_is_tracing_enabled", lambda enabled: False)
+    monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
+
+    with mock.patch.dict(sys.modules, {"streamlit": SimpleNamespace(secrets={})}):
+        with mock.patch.dict(os.environ, env, clear=True):
+            assert tracing.maybe_enable_langsmith_tracing() is True
+            explain_module.render_explain_results_panel(
+                summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+                manifest={"seed": 7},
+                xlsx_path="/tmp/results.xlsx",
+            )
+
+    assert len(created_configs) == 1
+    assert created_configs[0].credentials["api_key"] == expected_credential
+    assert len(fake.downloads) == 2
+    for secret in (tracing_marker, expected_credential):
+        assert all(secret not in msg for _, msg in fake.messages)
+        assert all(secret not in item.data for item in fake.downloads)
+    assert socket_connect_guard[0] == []
+
+
 @pytest.mark.parametrize(
     "changed_input",
     [

@@ -303,6 +303,99 @@ class TestResolveApiKeyInput:
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "resolved-value"}, clear=True):
             assert resolve_api_key_input("OPENAI-API-KEY") == "OPENAI-API-KEY"
 
+    def test_tracing_env_var_names_excluded_before_and_after_tracing_setup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pa_core.llm.tracing as tracing
+
+        marker = "synthetic-tracing-marker-2697"
+        names = (
+            "LANGSMITH_API_KEY",
+            "  LANGSMITH_API_KEY  ",
+            "\tLANGSMITH_API_KEY\n",
+            "LANGCHAIN_API_KEY",
+            "  LANGCHAIN_API_KEY  ",
+            "\n LANGCHAIN_API_KEY \t",
+        )
+        monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, {"LANGSMITH_API_KEY": marker}, clear=True):
+                assert "LANGCHAIN_API_KEY" not in os.environ
+                for raw_name in names:
+                    assert resolve_api_key_input(raw_name) is None
+
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert os.environ["LANGCHAIN_API_KEY"] == marker
+
+                for raw_name in names:
+                    assert resolve_api_key_input(raw_name) is None
+
+    @pytest.mark.parametrize(
+        "env",
+        [
+            {"LANGCHAIN_API_KEY": "synthetic-preexisting-langchain-2697"},
+            {
+                "LANGSMITH_API_KEY": "synthetic-langsmith-2697",
+                "LANGCHAIN_API_KEY": "synthetic-preexisting-langchain-2697",
+            },
+        ],
+    )
+    def test_preexisting_langchain_api_key_excluded_with_and_without_whitespace(
+        self, env: dict[str, str]
+    ) -> None:
+        names = (
+            "LANGSMITH_API_KEY",
+            "  LANGSMITH_API_KEY  ",
+            "LANGCHAIN_API_KEY",
+            "  LANGCHAIN_API_KEY  ",
+        )
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                for raw_name in names:
+                    assert resolve_api_key_input(raw_name) is None
+
+    def test_tracing_env_var_names_excluded_when_present_in_streamlit_secrets(self) -> None:
+        fake_streamlit = types.SimpleNamespace(
+            secrets={
+                "LANGSMITH_API_KEY": "synthetic-secrets-langsmith-2697",
+                "LANGCHAIN_API_KEY": "synthetic-secrets-langchain-2697",
+            }
+        )
+        with mock.patch.dict(sys.modules, {"streamlit": fake_streamlit}):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                for raw_name in (
+                    "LANGSMITH_API_KEY",
+                    "  LANGSMITH_API_KEY  ",
+                    "LANGCHAIN_API_KEY",
+                    "  LANGCHAIN_API_KEY  ",
+                ):
+                    assert resolve_api_key_input(raw_name) is None
+
+    def test_valid_env_refs_and_literals_still_resolve_when_tracing_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pa_core.llm.tracing as tracing
+
+        monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+        env = {
+            "LANGSMITH_API_KEY": "synthetic-tracing-marker-2697",
+            "OPENAI_API_KEY": "synthetic-openai-valid",
+            "CLAUDE_API_STRANSKE": "synthetic-anthropic-valid",
+            "PA_STREAMLIT_API_KEY": "synthetic-streamlit-valid",
+        }
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                assert tracing.maybe_enable_langsmith_tracing() is True
+                assert resolve_api_key_input("LANGSMITH_API_KEY") is None
+                assert resolve_api_key_input("LANGCHAIN_API_KEY") is None
+                assert resolve_api_key_input("OPENAI_API_KEY") == "synthetic-openai-valid"
+                assert resolve_api_key_input("  CLAUDE_API_STRANSKE  ") == (
+                    "synthetic-anthropic-valid"
+                )
+                assert resolve_api_key_input("PA_STREAMLIT_API_KEY") == "synthetic-streamlit-valid"
+                assert resolve_api_key_input("  sk-literal-override  ") == "sk-literal-override"
+
 
 # ===================================================================
 # default_api_key
@@ -533,6 +626,107 @@ class TestResolveLlmProviderConfig:
             config = resolve_llm_provider_config(api_key="fallback-key")
             assert config.provider_name == "openai"
             assert config.credentials["api_key"] == "fallback-key"
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic", "azure_openai"])
+    @pytest.mark.parametrize(
+        "api_key_input",
+        [
+            None,
+            "LANGSMITH_API_KEY",
+            "  LANGSMITH_API_KEY  ",
+            "LANGCHAIN_API_KEY",
+            "  LANGCHAIN_API_KEY  ",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "env_mode",
+        ["after_tracing_setup", "preexisting_langchain", "both_preexisting"],
+    )
+    def test_tracing_var_references_rejected_for_all_providers(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        provider: str,
+        api_key_input: str | None,
+        env_mode: str,
+    ) -> None:
+        import pa_core.llm.tracing as tracing
+
+        monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+        langsmith_marker = "synthetic-langsmith-marker-2697"
+        langchain_marker = "synthetic-langchain-marker-2697"
+
+        env: dict[str, str] = {}
+        if provider == "azure_openai":
+            env["PA_LLM_BASE_URL"] = "https://configured-azure.example.invalid"
+            env["PA_LLM_API_VERSION"] = "2025-01-01"
+        if env_mode == "after_tracing_setup":
+            env["LANGSMITH_API_KEY"] = langsmith_marker
+        elif env_mode == "preexisting_langchain":
+            env["LANGCHAIN_API_KEY"] = langchain_marker
+        else:
+            env["LANGSMITH_API_KEY"] = langsmith_marker
+            env["LANGCHAIN_API_KEY"] = langchain_marker
+
+        kwargs: dict[str, object] = {"provider": provider, "api_key": api_key_input}
+        if provider == "azure_openai":
+            kwargs["base_url"] = "https://configured-azure.example.invalid"
+            kwargs["api_version"] = "2025-01-01"
+
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                if env_mode == "after_tracing_setup":
+                    assert tracing.maybe_enable_langsmith_tracing() is True
+                    assert os.environ["LANGCHAIN_API_KEY"] == langsmith_marker
+
+                with pytest.raises(ValueError, match="No API key found") as exc_info:
+                    resolve_llm_provider_config(**kwargs)
+
+        message = str(exc_info.value)
+        assert langsmith_marker not in message
+        assert langchain_marker not in message
+
+    def test_valid_provider_env_refs_and_literals_still_resolve_with_tracing_set(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import pa_core.llm.tracing as tracing
+
+        monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", None)
+        tracing_marker = "synthetic-tracing-only-2697"
+        env = {
+            "LANGSMITH_API_KEY": tracing_marker,
+            "OPENAI_API_KEY": "synthetic-openai-env",
+            "CLAUDE_API_STRANSKE": "synthetic-anthropic-env",
+            "PA_STREAMLIT_API_KEY": "synthetic-azure-env",
+            "PA_LLM_BASE_URL": "https://configured-azure.example.invalid",
+            "PA_LLM_API_VERSION": "2025-01-01",
+        }
+        with mock.patch.dict(sys.modules, {"streamlit": None}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                assert tracing.maybe_enable_langsmith_tracing() is True
+
+                openai_env_cfg = resolve_llm_provider_config(
+                    provider="openai", api_key="OPENAI_API_KEY"
+                )
+                assert openai_env_cfg.credentials["api_key"] == "synthetic-openai-env"
+
+                anthropic_env_cfg = resolve_llm_provider_config(
+                    provider="anthropic", api_key="  CLAUDE_API_STRANSKE  "
+                )
+                assert anthropic_env_cfg.credentials["api_key"] == "synthetic-anthropic-env"
+
+                azure_env_cfg = resolve_llm_provider_config(
+                    provider="azure_openai", api_key="PA_STREAMLIT_API_KEY"
+                )
+                assert azure_env_cfg.credentials["api_key"] == "synthetic-azure-env"
+                assert azure_env_cfg.credentials["azure_endpoint"] == (
+                    "https://configured-azure.example.invalid"
+                )
+                assert azure_env_cfg.credentials["api_version"] == "2025-01-01"
+
+                literal_cfg = resolve_llm_provider_config(
+                    provider="openai", api_key="sk-literal-override-2697"
+                )
+                assert literal_cfg.credentials["api_key"] == "sk-literal-override-2697"
 
 
 # ===================================================================
