@@ -585,19 +585,25 @@ def _invoke_comparison_llm(
     model_name: str | None,
     api_key: str | None,
     provider_credentials: Mapping[str, str] | None = None,
+    llm_config_already_resolved: bool = False,
 ) -> str:
     """Try an actual LLM invocation when langchain providers are installed."""
 
     # Optional dependency path; callers fall back to heuristic text on import/runtime errors.
     from pa_core.llm.provider import create_llm
 
-    provider_config = _resolve_comparison_llm_config(
-        provider_config=provider_config,
-        provider_name=provider_name,
-        model_name=model_name,
-        api_key=api_key,
-        provider_credentials=provider_credentials,
-    )
+    if llm_config_already_resolved:
+        if provider_config is None:
+            provider = (provider_name or "openai").strip().lower()
+            raise ValueError(f"Missing required credential keys for provider '{provider}': api_key")
+    else:
+        provider_config = _resolve_comparison_llm_config(
+            provider_config=provider_config,
+            provider_name=provider_name,
+            model_name=model_name,
+            api_key=api_key,
+            provider_credentials=provider_credentials,
+        )
     if provider_config is None:
         provider = (provider_name or "openai").strip().lower()
         raise ValueError(f"Missing required credential keys for provider '{provider}': api_key")
@@ -907,11 +913,12 @@ def compare_runs(
         try:
             llm_text = _invoke_comparison_llm(
                 prompt,
-                provider_config=provider_config,
+                provider_config=resolved_llm_config,
                 provider_name=provider_name,
                 model_name=model_name,
                 api_key=api_key,
                 provider_credentials=provider_credentials,
+                llm_config_already_resolved=True,
             )
             if llm_text:
                 text = llm_text

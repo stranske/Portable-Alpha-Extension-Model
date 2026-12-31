@@ -1341,6 +1341,81 @@ def test_compare_runs_uses_passed_prior_snapshot_instead_of_disk_reload(
     assert payload.metric_catalog_b["monthly_TE"] == pytest.approx(0.88)
 
 
+def test_compare_runs_passes_resolved_llm_config_to_invoke(monkeypatch, tmp_path) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_module
+
+    current_summary = pd.DataFrame(
+        {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
+    )
+    prior_output = tmp_path / "prior.xlsx"
+    pd.DataFrame({"Agent": ["Total"], "monthly_TE": [0.01], "monthly_CVaR": [-0.04]}).to_excel(
+        prior_output, sheet_name="Summary", index=False
+    )
+    prior_manifest_path = tmp_path / "prior_manifest.json"
+    prior_manifest_path.write_text(
+        json.dumps({"cli_args": {"output": str(prior_output)}, "seed": 1})
+    )
+
+    sentinel = LLMProviderConfig(
+        provider_name="openai",
+        credentials={"api_key": "resolved-once"},
+        model_name="gpt-4o-mini",
+    )
+    resolve_calls: list[int] = []
+    real_resolve = compare_module._resolve_comparison_llm_config
+
+    def counting_resolve(**kwargs):
+        resolve_calls.append(1)
+        return real_resolve(**kwargs)
+
+    invoke_kwargs: dict[str, object] = {}
+
+    def capture_invoke(_prompt: str, **kwargs):
+        invoke_kwargs.update(kwargs)
+        return "llm narrative"
+
+    monkeypatch.setattr(compare_module, "_resolve_comparison_llm_config", counting_resolve)
+    monkeypatch.setattr(compare_module, "_invoke_comparison_llm", capture_invoke)
+    monkeypatch.setattr(
+        compare_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(compare_module, "record_fleet_event", lambda *args, **kwargs: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "resolved-once")
+
+    text, _trace_url, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest={"previous_run": str(prior_manifest_path), "seed": 2},
+        questions="What changed?",
+        provider_name="openai",
+        model_name="gpt-4o-mini",
+    )
+
+    assert text == "llm narrative"
+    assert payload.status == "success"
+    assert resolve_calls == [1]
+    assert invoke_kwargs.get("llm_config_already_resolved") is True
+    passed_config = invoke_kwargs.get("provider_config")
+    assert isinstance(passed_config, LLMProviderConfig)
+    assert passed_config.provider_name == sentinel.provider_name
+    assert passed_config.model_name == sentinel.model_name
+    assert passed_config.credentials.get("api_key") == sentinel.credentials["api_key"]
+
+
+def test_invoke_comparison_llm_already_resolved_none_skips_env_reread(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "env-key-must-not-be-used")
+    with pytest.raises(ValueError, match="api_key"):
+        _invoke_comparison_llm(
+            "prompt",
+            provider_config=None,
+            provider_name="openai",
+            model_name=None,
+            api_key=None,
+            llm_config_already_resolved=True,
+        )
+
+
 def test_compare_runs_threads_provider_config_to_llm(monkeypatch, tmp_path) -> None:
     current_summary = pd.DataFrame(
         {"Agent": ["Total"], "monthly_TE": [0.03], "monthly_CVaR": [-0.05]}
