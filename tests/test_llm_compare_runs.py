@@ -656,44 +656,58 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     import pa_core.llm.compare_runs as compare_runs_module
     from pa_core.cli import main
 
-    config: dict[str, object] = {
+    config = {
         "analysis_mode": "returns",
         "N_SIMULATIONS": 10,
         "N_MONTHS": 12,
         "financing_mode": "broadcast",
-        "external_pa_alpha_min_pct": 25.0,
+        "external_pa_capital": 400.0,
+        "internal_pa_capital": 600.0,
         "external_pa_alpha_max_pct": 25.0,
+        "external_pa_alpha_step_pct": 25.0,
         "active_share_min_pct": 50.0,
         "active_share_max_pct": 50.0,
     }
-    if explicit_sweep:
-        config["sweep"] = {"parameters": {"theta_extpa": {"values": [0.25]}}}
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(yaml.safe_dump(config))
-    output_path = tmp_path / "sweep.xlsx"
     index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
-    main(
-        [
-            "--config",
-            str(config_path),
-            "--index",
-            str(index_path),
-            "--output",
-            str(output_path),
-            "--mode",
-            "alpha_shares",
-            "--seed",
-            "42",
-        ],
-        emit_deprecation_warning=False,
+
+    def run_cli_sweep(run_dir: Path, theta_values: list[float]) -> tuple[pd.DataFrame, dict]:
+        run_dir.mkdir()
+        run_config: dict[str, object] = dict(config)
+        run_config["external_pa_alpha_min_pct"] = theta_values[0] * 100
+        if explicit_sweep:
+            run_config["sweep"] = {"parameters": {"theta_extpa": {"values": theta_values}}}
+        config_path = run_dir / "config.yaml"
+        config_path.write_text(yaml.safe_dump(run_config))
+        output_path = run_dir / "sweep.xlsx"
+        main(
+            [
+                "--config",
+                str(config_path),
+                "--index",
+                str(index_path),
+                "--output",
+                str(output_path),
+                "--mode",
+                "alpha_shares",
+                "--seed",
+                "42",
+            ],
+            emit_deprecation_warning=False,
+        )
+        manifest = json.loads((run_dir / "manifest.json").read_text())
+        summary = pd.read_excel(output_path, sheet_name="Summary")
+        assert manifest["config"]["analysis_mode"] == "returns"
+        assert manifest["cli_args"]["mode"] == "alpha_shares"
+        assert summary["theta_extpa"].drop_duplicates().tolist() == theta_values
+        assert ("active_share" in summary.columns) is (not explicit_sweep)
+        assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
+        return summary, manifest
+
+    current_summary, current_manifest = run_cli_sweep(tmp_path / "current", [0.25])
+    prior_summary, prior_manifest = run_cli_sweep(tmp_path / "prior", [0.0, 0.25])
+    assert build_metric_catalog(prior_summary, combination="Run0") != pytest.approx(
+        build_metric_catalog(prior_summary, combination="Run1")
     )
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
-    summary = pd.read_excel(output_path, sheet_name="Summary")
-    assert manifest["config"]["analysis_mode"] == "returns"
-    assert manifest["cli_args"]["mode"] == "alpha_shares"
-    assert "theta_extpa" in summary.columns
-    assert ("active_share" in summary.columns) is (not explicit_sweep)
-    assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
 
     monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
     monkeypatch.setattr(
@@ -705,15 +719,15 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
         lambda *args, **kwargs: "Matched CLI sweep comparison",
     )
     _, _, payload = compare_runs(
-        current_summary=summary,
-        current_manifest=manifest,
-        prior_summary=summary,
-        prior_manifest=manifest,
+        current_summary=current_summary,
+        current_manifest=current_manifest,
+        prior_summary=prior_summary,
+        prior_manifest=prior_manifest,
         combination="Run0",
         questions="Did tracking error change?",
     )
     assert payload.status == "success", payload.withheld_reason
-    assert payload.prior_combination == "Run0"
+    assert payload.prior_combination == "Run1"
     assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
 
 
