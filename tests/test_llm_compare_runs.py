@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -655,7 +656,7 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
     ],
 )
 def test_compare_runs_uses_effective_cli_sweep_axes(
-    tmp_path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     explicit_sweep: bool,
     current_override: bool,
@@ -663,7 +664,6 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     same_run: bool,
 ) -> None:
     from contextlib import nullcontext
-    from pathlib import Path
 
     import yaml
 
@@ -675,22 +675,28 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
         "N_MONTHS": 12,
         "financing_mode": "broadcast",
         "external_pa_capital": 400.0,
-        "internal_pa_capital": 600.0,
+        "internal_pa_capital": 500.0,
+        "active_ext_capital": 100.0,
         "external_pa_alpha_max_pct": 25.0,
         "external_pa_alpha_step_pct": 25.0,
-        "active_share_min_pct": 50.0,
         "active_share_max_pct": 50.0,
+        "active_share_step_pct": 25.0,
     }
     index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
 
     def run_cli_sweep(
-        run_dir: Path, theta_values: list[float], *, override_mode: bool
+        run_dir: Path,
+        theta_values: list[float],
+        active_shares: list[float],
+        *,
+        override_mode: bool,
     ) -> tuple[pd.DataFrame, dict]:
         run_dir.mkdir()
         run_config: dict[str, object] = dict(config)
         config_mode = "returns" if override_mode else "alpha_shares"
         run_config["analysis_mode"] = config_mode
         run_config["external_pa_alpha_min_pct"] = theta_values[0] * 100
+        run_config["active_share_min_pct"] = active_shares[0] * 100
         if explicit_sweep:
             run_config["sweep"] = {"parameters": {"theta_extpa": {"values": theta_values}}}
         config_path = run_dir / "config.yaml"
@@ -716,24 +722,38 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
         assert manifest["config"]["analysis_mode"] == config_mode
         assert manifest["cli_args"]["mode"] == ("alpha_shares" if override_mode else None)
         assert summary["theta_extpa"].drop_duplicates().tolist() == theta_values
-        assert ("active_share" in summary.columns) is (not explicit_sweep)
+        if explicit_sweep:
+            assert "active_share" not in summary.columns
+        else:
+            assert summary["active_share"].drop_duplicates().tolist() == active_shares
         assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
         return summary, manifest
 
     current_dir = tmp_path / "current"
     current_points = [0.0, 0.25] if same_run else [0.25]
+    prior_active_shares = [0.25, 0.5]
     current_summary, current_manifest = run_cli_sweep(
-        current_dir, current_points, override_mode=current_override
+        current_dir,
+        current_points,
+        prior_active_shares if same_run else [0.5],
+        override_mode=current_override,
     )
+    expected_prior = "Run1" if explicit_sweep else "Run3"
     if same_run:
         prior_dir = current_dir
-        current_combination = "Run1"
+        current_combination = expected_prior
     else:
         prior_dir = tmp_path / "prior"
-        prior_summary, _ = run_cli_sweep(prior_dir, [0.0, 0.25], override_mode=prior_override)
-        assert build_metric_catalog(prior_summary, combination="Run0") != pytest.approx(
-            build_metric_catalog(prior_summary, combination="Run1")
+        prior_summary, _ = run_cli_sweep(
+            prior_dir, [0.0, 0.25], prior_active_shares, override_mode=prior_override
         )
+        expected_metrics = build_metric_catalog(prior_summary, combination=expected_prior)
+        # Each of these points agrees on only one axis in the built-in grid.
+        other_points = ("Run0",) if explicit_sweep else ("Run1", "Run2")
+        for other_point in other_points:
+            assert build_metric_catalog(prior_summary, combination=other_point) != pytest.approx(
+                expected_metrics
+            )
         current_combination = "Run0"
 
     monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
@@ -754,7 +774,7 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     )
     assert payload.status == "success", payload.withheld_reason
     assert payload.combination == current_combination
-    assert payload.prior_combination == "Run1"
+    assert payload.prior_combination == expected_prior
     assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
 
 
