@@ -1084,8 +1084,12 @@ def test_compare_runs_duplicate_index_rows_extract_selected_combination_paramete
         ({}, ("active_share", "theta_extpa")),
     ],
 )
+@pytest.mark.parametrize("axis_source", ["explicit-config", "cli-override", "cli-only"])
 def test_compare_runs_missing_declared_sweep_axis_withholds_comparison(
-    monkeypatch, current_cols: dict[str, float], expected_missing: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch,
+    current_cols: dict[str, float],
+    expected_missing: tuple[str, ...],
+    axis_source: str,
 ) -> None:
     import pa_core.llm.compare_runs as compare_runs_module
 
@@ -1106,9 +1110,9 @@ def test_compare_runs_missing_declared_sweep_axis_withholds_comparison(
             ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
         ]
     )
-    current_manifest = {
-        "seed": 42,
-        "config": {
+    current_manifest: dict[str, object] = {"seed": 42}
+    if axis_source == "explicit-config":
+        current_manifest["config"] = {
             "sweep": {
                 "method": "grid",
                 "parameters": {
@@ -1116,8 +1120,11 @@ def test_compare_runs_missing_declared_sweep_axis_withholds_comparison(
                     "active_share": {"values": [0.2, 0.8]},
                 },
             }
-        },
-    }
+        }
+    else:
+        current_manifest["cli_args"] = {"mode": "alpha_shares"}
+        if axis_source == "cli-override":
+            current_manifest["config"] = {"analysis_mode": "returns"}
     prior_manifest = {
         "seed": 42,
         "config": {
@@ -1159,9 +1166,12 @@ def test_compare_runs_missing_declared_sweep_axis_withholds_comparison(
     )
     assert recorded_prompts == []
     assert text.startswith("Comparison withheld:")
-    for axis in expected_missing:
-        assert axis in text
-        assert payload.withheld_reason is not None and axis in payload.withheld_reason
+    missing_columns = ", ".join(expected_missing)
+    expected_reason = (
+        f"current summary is missing declared sweep parameter column(s) ({missing_columns})"
+    )
+    assert expected_reason in text
+    assert payload.withheld_reason is not None and expected_reason in payload.withheld_reason
     assert payload.status == "withheld"
     assert payload.error_category == "missing_prior_combination"
     assert fleet_events[-1].metric_delta is None
