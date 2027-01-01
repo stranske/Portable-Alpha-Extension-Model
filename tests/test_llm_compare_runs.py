@@ -571,6 +571,152 @@ def test_compare_runs_reversed_real_sweep_grid_matches_by_parameter_point(
     assert fleet_events[-1].metric_delta == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize(
+    ("prior_theta", "expected_match"),
+    [(1.9999999999, False), (0.02, True)],
+    ids=["different-effective-shares", "equivalent-effective-shares"],
+)
+def test_compare_runs_matches_real_sweeps_by_effective_share(
+    monkeypatch: pytest.MonkeyPatch, prior_theta: float, expected_match: bool
+) -> None:
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    import pa_core.llm.compare_runs as compare_runs_module
+    from pa_core.config import ModelConfig, SweepConfig, SweepParameter
+    from pa_core.data import load_index_returns
+    from pa_core.reporting.sweep_excel import consolidate_sweep_summary
+    from pa_core.sweep import SweepRunner
+
+    index = load_index_returns(
+        str(Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv")
+    )
+
+    def run_sweep(theta: float) -> tuple[pd.DataFrame, dict]:
+        config = ModelConfig(
+            N_SIMULATIONS=100,
+            N_MONTHS=24,
+            financing_mode="broadcast",
+            external_pa_capital=400.0,
+            internal_pa_capital=600.0,
+            active_ext_capital=0.0,
+            sweep=SweepConfig(parameters={"theta_extpa": SweepParameter(values=[theta])}),
+        )
+        summary = consolidate_sweep_summary(SweepRunner(config, index, seed=42).run())
+        assert summary["theta_extpa"].eq(theta).all()
+        return summary, {"seed": 42, "config": config.model_dump()}
+
+    current_summary, current_manifest = run_sweep(2.0)
+    prior_summary, prior_manifest = run_sweep(prior_theta)
+    current_te = build_metric_catalog(current_summary, combination="Run0")["monthly_TE"]
+    prior_te = build_metric_catalog(prior_summary, combination="Run0")["monthly_TE"]
+    assert (current_te == pytest.approx(prior_te)) is expected_match
+
+    prompts: list[str] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: prompts.append(prompt) or "Matched share comparison",
+    )
+
+    _, _, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest=current_manifest,
+        prior_summary=prior_summary,
+        prior_manifest=prior_manifest,
+        combination="Run0",
+        questions="Did tracking error change?",
+    )
+    if expected_match:
+        assert payload.status == "success"
+        assert payload.prior_combination == "Run0"
+        assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+        assert len(prompts) == 1
+    else:
+        assert payload.status == "withheld"
+        assert payload.error_category == "missing_prior_combination"
+        assert payload.withheld_reason and "matching parameter point" in payload.withheld_reason
+        assert payload.metric_catalog_b == {}
+        assert prompts == []
+
+
+@pytest.mark.parametrize("explicit_sweep", [False, True], ids=["mode-axes", "explicit-axes"])
+def test_compare_runs_uses_effective_cli_sweep_axes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, explicit_sweep: bool
+) -> None:
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    import yaml
+
+    import pa_core.llm.compare_runs as compare_runs_module
+    from pa_core.cli import main
+
+    config: dict[str, object] = {
+        "analysis_mode": "returns",
+        "N_SIMULATIONS": 10,
+        "N_MONTHS": 12,
+        "financing_mode": "broadcast",
+        "external_pa_alpha_min_pct": 25.0,
+        "external_pa_alpha_max_pct": 25.0,
+        "active_share_min_pct": 50.0,
+        "active_share_max_pct": 50.0,
+    }
+    if explicit_sweep:
+        config["sweep"] = {"parameters": {"theta_extpa": {"values": [0.25]}}}
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    output_path = tmp_path / "sweep.xlsx"
+    index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
+    main(
+        [
+            "--config",
+            str(config_path),
+            "--index",
+            str(index_path),
+            "--output",
+            str(output_path),
+            "--mode",
+            "alpha_shares",
+            "--seed",
+            "42",
+        ],
+        emit_deprecation_warning=False,
+    )
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    summary = pd.read_excel(output_path, sheet_name="Summary")
+    assert manifest["config"]["analysis_mode"] == "returns"
+    assert manifest["cli_args"]["mode"] == "alpha_shares"
+    assert "theta_extpa" in summary.columns
+    assert ("active_share" in summary.columns) is (not explicit_sweep)
+    assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
+
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda *args, **kwargs: "Matched CLI sweep comparison",
+    )
+    _, _, payload = compare_runs(
+        current_summary=summary,
+        current_manifest=manifest,
+        prior_summary=summary,
+        prior_manifest=manifest,
+        combination="Run0",
+        questions="Did tracking error change?",
+    )
+    assert payload.status == "success", payload.withheld_reason
+    assert payload.prior_combination == "Run0"
+    assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+
+
 def _parameterized_sweep_summary(
     points: list[tuple[str, dict[str, object], float, float]],
     *,
