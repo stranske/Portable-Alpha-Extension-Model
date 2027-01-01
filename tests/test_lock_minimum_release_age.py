@@ -857,25 +857,33 @@ class TestFailClosedEdgeCases:
     """Malformed metadata, lookup failures and missing data must not pass."""
 
     @pytest.mark.parametrize(
-        ("error", "distributions"),
+        ("error", "response"),
         [
-            pytest.param(TimeoutError(), [], id="timeout"),
+            pytest.param(TimeoutError(), None, id="timeout"),
             pytest.param(
-                HTTPError("https://pypi.org", 503, "Unavailable", None, None), [], id="http"
+                HTTPError("https://pypi.org", 503, "Unavailable", None, None), None, id="http"
             ),
-            pytest.param(None, [], id="no-distributions"),
-            pytest.param(None, [{"filename": "pkg-2.0.0.tar.gz"}], id="missing-timestamp"),
-            pytest.param(None, [{"upload_time_iso_8601": "invalid"}], id="malformed-timestamp"),
+            pytest.param(None, [], id="invalid-response"),
+            pytest.param(None, {"urls": None}, id="invalid-distributions"),
+            pytest.param(None, {"urls": []}, id="no-distributions"),
+            pytest.param(None, {"urls": [None]}, id="invalid-distribution"),
+            pytest.param(
+                None, {"urls": [{"filename": "pkg-2.0.0.tar.gz"}]}, id="missing-timestamp"
+            ),
+            pytest.param(
+                None, {"urls": [{"upload_time_iso_8601": 123}]}, id="non-string-timestamp"
+            ),
+            pytest.param(
+                None, {"urls": [{"upload_time_iso_8601": "invalid"}]}, id="malformed-timestamp"
+            ),
             pytest.param(
                 None,
-                [{"upload_time_iso_8601": "2026-12-01T12:00:00"}],
+                {"urls": [{"upload_time_iso_8601": "2026-12-01T12:00:00"}]},
                 id="timezone-less-timestamp",
             ),
         ],
     )
-    def test_matching_pins_require_pypi_timestamp(
-        self, repo, monkeypatch, capsys, error, distributions
-    ):
+    def test_matching_pins_require_pypi_timestamp(self, repo, monkeypatch, capsys, error, response):
         for version in ("1.0.0", "2.0.0"):
             _commit_files(
                 repo,
@@ -886,7 +894,6 @@ class TestFailClosedEdgeCases:
                 f"Pin {version}",
             )
 
-        response = {"urls": distributions}
         with patch(
             "urllib.request.urlopen",
             side_effect=error,
@@ -904,23 +911,42 @@ class TestFailClosedEdgeCases:
     @pytest.mark.parametrize(
         "matching_requirements_pin", [False, True], ids=["uv-only", "both-locks"]
     )
+    @pytest.mark.parametrize(
+        ("filename", "artifact_entry"),
+        [
+            pytest.param("pkg-2.0.0.tar.gz", "sdist = {artifact}\n", id="sdist"),
+            pytest.param("pkg-2.0.0-py3-none-any.whl", "wheels = [{artifact}]\n", id="wheel"),
+        ],
+    )
     @pytest.mark.parametrize("locked_hours", [71, 72])
     def test_older_pypi_distribution_cannot_shorten_locked_artifact_wait(
-        self, repo, monkeypatch, capsys, locked_hours, matching_requirements_pin
+        self,
+        repo,
+        monkeypatch,
+        capsys,
+        locked_hours,
+        filename,
+        artifact_entry,
+        matching_requirements_pin,
     ):
         locked_time = (NOW - timedelta(hours=locked_hours)).isoformat()
-        for version, upload_time in (("1.0.0", None), ("2.0.0", locked_time)):
-            files = {"uv.lock": _uv_lock(version, upload_time)}
+        artifact = (
+            f'{{ url = "https://example.invalid/{filename}", upload-time = "{locked_time}" }}'
+        )
+        for version in ("1.0.0", "2.0.0"):
+            files = {"uv.lock": _uv_lock(version, None)}
+            if version == "2.0.0":
+                files["uv.lock"] += artifact_entry.format(artifact=artifact)
             if matching_requirements_pin:
                 files["requirements.lock"] = f"pkg=={version}\n"
             _commit_files(repo, files, f"Pin {version}")
         response = {
             "urls": [
-                {"filename": "pkg-2.0.0.tar.gz", "upload_time_iso_8601": locked_time},
                 {
-                    "filename": "pkg-2.0.0-py3-none-any.whl",
+                    "filename": "pkg-2.0.0-1-py3-none-any.whl",
                     "upload_time_iso_8601": (NOW - timedelta(days=10)).isoformat(),
                 },
+                {"filename": filename, "upload_time_iso_8601": locked_time},
             ]
         }
 

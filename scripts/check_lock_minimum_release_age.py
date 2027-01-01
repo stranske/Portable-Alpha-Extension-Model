@@ -261,10 +261,18 @@ def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
     except (urllib.error.URLError, TimeoutError, ValueError):
         return None
 
+    if not isinstance(data, dict):
+        return None
+    distributions = data.get("urls")
+    if not isinstance(distributions, list):
+        return None
+
     timestamps = []
-    for distribution in data.get("urls", []):
+    for distribution in distributions:
+        if not isinstance(distribution, dict):
+            continue
         upload_time = distribution.get("upload_time_iso_8601")
-        if not upload_time:
+        if not isinstance(upload_time, str):
             continue
         try:
             timestamp = datetime.fromisoformat(upload_time.replace("Z", "+00:00"))
