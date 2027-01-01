@@ -9,7 +9,7 @@ the 3-day minimumReleaseAge policy from .github/renovate.json.
 When both lockfiles bump the same package version, ``get_changed_packages`` keeps
 the uv.lock entry (including upload-time) and skips the duplicate requirements.lock
 pin. ``check_minimum_release_age`` requires a usable PyPI release timestamp for
-each changed pin and also checks the locked upload timestamp when present.
+each changed pin and also checks the newest locked upload timestamp when present.
 
 Exits 0 if all newly bumped packages meet the minimum age.
 Exits 1 if any newly bumped package is under 3 days old or its age cannot be verified.
@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -34,7 +35,7 @@ class GitError(RuntimeError):
 
 
 def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
-    """Parse uv.lock file content and extract package info with upload times."""
+    """Parse uv.lock and retain the newest upload time for each package pin."""
     packages = {}
 
     # Parse the TOML-like structure manually
@@ -63,35 +64,26 @@ def parse_uv_lock(lock_content: str) -> Dict[str, Any]:
         if "source = { editable =" in section_content or "source = { virtual =" in section_content:
             continue
 
-        upload_time_match = upload_time_pattern.search(section_content)
+        pkg_info: dict[str, Any] = {
+            "name": pkg_name,
+            "version": pkg_version,
+            "upload_time": None,
+        }
+        timestamps = []
 
-        if upload_time_match:
-            upload_time_str = upload_time_match.group(1)
+        for upload_time_str in upload_time_pattern.findall(section_content):
             try:
                 upload_time = datetime.fromisoformat(upload_time_str.replace("Z", "+00:00"))
                 if upload_time.tzinfo is None:
                     raise ValueError("upload-time has no timezone")
-                packages[f"{pkg_name}=={pkg_version}"] = {
-                    "name": pkg_name,
-                    "version": pkg_version,
-                    "upload_time": upload_time,
-                }
             except ValueError:
-                # Keep the package but flag the malformed metadata so a changed
-                # package with an unverifiable timestamp fails closed.
-                packages[f"{pkg_name}=={pkg_version}"] = {
-                    "name": pkg_name,
-                    "version": pkg_version,
-                    "upload_time": None,
-                    "invalid_upload_time": upload_time_str,
-                }
+                pkg_info["invalid_upload_time"] = upload_time_str
+                break
+            timestamps.append(upload_time)
         else:
-            # No upload time found, still track the package
-            packages[f"{pkg_name}=={pkg_version}"] = {
-                "name": pkg_name,
-                "version": pkg_version,
-                "upload_time": None,
-            }
+            pkg_info["upload_time"] = max(timestamps, default=None)
+
+        packages[f"{pkg_name}=={pkg_version}"] = pkg_info
 
     return packages
 
@@ -258,7 +250,7 @@ def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
 
         with urllib.request.urlopen(req, timeout=10) as response:
             data = json.load(response)
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (urllib.error.URLError, TimeoutError, IncompleteRead, ValueError):
         return None
 
     if not isinstance(data, dict):

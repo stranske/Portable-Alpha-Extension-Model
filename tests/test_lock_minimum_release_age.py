@@ -42,6 +42,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -861,6 +862,7 @@ class TestFailClosedEdgeCases:
         [
             pytest.param(TimeoutError(), None, id="timeout"),
             pytest.param(URLError(TimeoutError()), None, id="wrapped-timeout"),
+            pytest.param(IncompleteRead(b""), None, id="incomplete-response"),
             pytest.param(
                 HTTPError("https://pypi.org", 503, "Unavailable", None, None), None, id="http"
             ),
@@ -919,6 +921,11 @@ class TestFailClosedEdgeCases:
         [
             pytest.param("pkg-2.0.0.tar.gz", "sdist = {artifact}\n", id="sdist"),
             pytest.param("pkg-2.0.0-py3-none-any.whl", "wheels = [{artifact}]\n", id="wheel"),
+            pytest.param(
+                "pkg-2.0.0-py3-none-any.whl",
+                "wheels = [{older_artifact}, {artifact}]\n",
+                id="two-wheels",
+            ),
         ],
     )
     @pytest.mark.parametrize("locked_hours", [71, 72])
@@ -933,22 +940,26 @@ class TestFailClosedEdgeCases:
         matching_requirements_pin,
     ):
         locked_time = (NOW - timedelta(hours=locked_hours)).isoformat()
+        older_time = (NOW - timedelta(days=10)).isoformat()
+        older_filename = "pkg-2.0.0-1-py3-none-any.whl"
+        older_artifact = (
+            f'{{ url = "https://example.invalid/{older_filename}", upload-time = "{older_time}" }}'
+        )
         artifact = (
             f'{{ url = "https://example.invalid/{filename}", upload-time = "{locked_time}" }}'
         )
         for version in ("1.0.0", "2.0.0"):
             files = {"uv.lock": _uv_lock(version, None)}
             if version == "2.0.0":
-                files["uv.lock"] += artifact_entry.format(artifact=artifact)
+                files["uv.lock"] += artifact_entry.format(
+                    artifact=artifact, older_artifact=older_artifact
+                )
             if matching_requirements_pin:
                 files["requirements.lock"] = f"pkg=={version}\n"
             _commit_files(repo, files, f"Pin {version}")
         response = {
             "urls": [
-                {
-                    "filename": "pkg-2.0.0-1-py3-none-any.whl",
-                    "upload_time_iso_8601": (NOW - timedelta(days=10)).isoformat(),
-                },
+                {"filename": older_filename, "upload_time_iso_8601": older_time},
                 {"filename": filename, "upload_time_iso_8601": locked_time},
             ]
         }
