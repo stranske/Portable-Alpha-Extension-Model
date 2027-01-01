@@ -810,8 +810,9 @@ def _parameterized_sweep_summary(
     return pd.DataFrame(rows)
 
 
+@pytest.mark.parametrize("cli_mode_override", [False, True], ids=["inferred-axes", "cli-mode"])
 def test_compare_runs_sweep_parameter_point_missing_withholds_without_ordinal_fallback(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch, cli_mode_override: bool
 ) -> None:
     from contextlib import nullcontext
 
@@ -819,16 +820,19 @@ def test_compare_runs_sweep_parameter_point_missing_withholds_without_ordinal_fa
 
     current_df = _parameterized_sweep_summary(
         [
-            ("Run0", {"theta_extpa": 0.5}, 0.012, -0.032),
-            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.5}, 0.012, -0.032),
+            ("Run1", {"theta_extpa": 1.0, "active_share": 0.2}, 0.015, -0.035),
         ]
     )
     prior_df = _parameterized_sweep_summary(
         [
-            ("Run0", {"theta_extpa": 0.0}, 0.010, -0.030),
-            ("Run1", {"theta_extpa": 1.0}, 0.015, -0.035),
+            ("Run0", {"theta_extpa": 0.5, "active_share": 0.2}, 0.010, -0.030),
+            ("Run1", {"theta_extpa": 1.0, "active_share": 0.2}, 0.015, -0.035),
         ]
     )
+    manifest: dict[str, object] = {"seed": 42}
+    if cli_mode_override:
+        manifest.update(config={"analysis_mode": "returns"}, cli_args={"mode": "alpha_shares"})
 
     recorded_prompts: list[str] = []
     fleet_events: list[object] = []
@@ -842,18 +846,20 @@ def test_compare_runs_sweep_parameter_point_missing_withholds_without_ordinal_fa
         lambda prompt, **kwargs: recorded_prompts.append(prompt) or "Explicit override comparison",
     )
 
-    # Run0 exists on both sides by ordinal, but theta_extpa=0.5 is absent in prior.
+    # Both Run0 rows share theta_extpa, but only the current row has active_share=0.5.
     text, trace_url, payload = compare_runs_module.compare_runs(
         current_summary=current_df,
-        current_manifest={"seed": 42},
+        current_manifest=manifest,
         prior_summary=prior_df,
-        prior_manifest={"seed": 42},
+        prior_manifest=manifest,
         combination="Run0",
         questions="Did risk change?",
     )
     assert recorded_prompts == []
     assert trace_url is None
     assert text.startswith("Comparison withheld:")
+    assert "matching parameter point" in text
+    assert "active_share=0.5" in text
     assert "theta_extpa=0.5" in text
     guidance = text.split("Guidance:")[-1]
     assert "Run1" in guidance
@@ -867,9 +873,9 @@ def test_compare_runs_sweep_parameter_point_missing_withholds_without_ordinal_fa
     # Explicit prior_combination override is still honored when requested directly.
     override_text, _, override_payload = compare_runs_module.compare_runs(
         current_summary=current_df,
-        current_manifest={"seed": 42},
+        current_manifest=manifest,
         prior_summary=prior_df,
-        prior_manifest={"seed": 42},
+        prior_manifest=manifest,
         combination="Run0",
         prior_combination="Run0",
         questions="Compare different points explicitly?",
