@@ -915,6 +915,37 @@ class TestFailClosedEdgeCases:
             in capsys.readouterr().err
         )
 
+    def test_each_changed_pin_needs_its_own_pypi_timestamp(self, repo, monkeypatch, capsys):
+        old_time = (NOW - timedelta(days=10)).isoformat()
+        for version in ("1.0.0", "2.0.0"):
+            _commit_files(
+                repo,
+                {
+                    "uv.lock": _uv_lock(version, old_time),
+                    "requirements.lock": f"pkg=={version}\nverified-pkg=={version}\n",
+                },
+                f"Pin {version}",
+            )
+
+        releases = {
+            "/pypi/pkg/2.0.0/json": {"urls": [{"filename": "pkg-2.0.0.tar.gz"}]},
+            "/pypi/verified-pkg/2.0.0/json": {"urls": [{"upload_time_iso_8601": old_time}]},
+        }
+
+        def pypi_response(request, *, timeout):
+            return BytesIO(json.dumps(releases[request.selector]).encode())
+
+        with patch("urllib.request.urlopen", side_effect=pypi_response) as lookup:
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == 1
+        assert lookup.call_count == len(releases)
+        assert {call.args[0].selector for call in lookup.call_args_list} == releases.keys()
+        errors = capsys.readouterr().err
+        assert "pkg==2.0.0 from uv.lock: release time could not be determined" in errors
+        assert "verified-pkg==2.0.0" not in errors
+        assert "Found 1 package(s)" in errors
+
     @pytest.mark.parametrize(
         "matching_requirements_pin", [False, True], ids=["uv-only", "both-locks"]
     )
@@ -947,19 +978,26 @@ class TestFailClosedEdgeCases:
             ),
         ],
     )
-    @pytest.mark.parametrize("locked_hours", [71, 72])
+    @pytest.mark.parametrize(
+        ("locked_age", "expected_exit"),
+        [
+            pytest.param(timedelta(hours=71, minutes=59, seconds=59), 1, id="one-second-young"),
+            pytest.param(timedelta(hours=72), 0, id="exactly-72-hours"),
+        ],
+    )
     def test_older_pypi_distribution_cannot_shorten_locked_artifact_wait(
         self,
         repo,
         monkeypatch,
         capsys,
-        locked_hours,
+        locked_age,
+        expected_exit,
         filename,
         older_filename,
         artifact_entry,
         matching_requirements_pin,
     ):
-        locked_time = (NOW - timedelta(hours=locked_hours)).isoformat()
+        locked_time = (NOW - locked_age).isoformat()
         older_time = (NOW - timedelta(days=10)).isoformat()
         older_artifact = (
             f'{{ url = "https://example.invalid/{older_filename}", upload-time = "{older_time}" }}'
@@ -988,12 +1026,10 @@ class TestFailClosedEdgeCases:
         ) as lookup:
             code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
+        assert code == expected_exit
         lookup.assert_called_once()
-        if locked_hours == 71:
-            assert code == 1
+        if expected_exit == 1:
             assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in capsys.readouterr().err
-        else:
-            assert code == 0
 
     @pytest.mark.parametrize("bad", ["not-a-date", "2026-12-20T10:00:00"])
     def test_invalid_uv_lock_upload_time_is_retained_and_flagged(self, bad):
