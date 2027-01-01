@@ -645,12 +645,13 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
 
 
 @pytest.mark.parametrize(
-    ("explicit_sweep", "current_override", "prior_override"),
+    ("explicit_sweep", "current_override", "prior_override", "same_run"),
     [
-        pytest.param(False, True, True, id="mode-axes"),
-        pytest.param(False, True, False, id="current-mode-override"),
-        pytest.param(False, False, True, id="prior-mode-override"),
-        pytest.param(True, True, True, id="explicit-axes"),
+        pytest.param(False, True, True, False, id="mode-axes"),
+        pytest.param(False, True, False, False, id="current-mode-override"),
+        pytest.param(False, False, True, False, id="prior-mode-override"),
+        pytest.param(True, True, True, False, id="explicit-axes"),
+        pytest.param(False, True, True, True, id="compare-override-run-to-itself"),
     ],
 )
 def test_compare_runs_uses_effective_cli_sweep_axes(
@@ -659,6 +660,7 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     explicit_sweep: bool,
     current_override: bool,
     prior_override: bool,
+    same_run: bool,
 ) -> None:
     from contextlib import nullcontext
     from pathlib import Path
@@ -718,15 +720,21 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
         assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
         return summary, manifest
 
+    current_dir = tmp_path / "current"
+    current_points = [0.0, 0.25] if same_run else [0.25]
     current_summary, current_manifest = run_cli_sweep(
-        tmp_path / "current", [0.25], override_mode=current_override
+        current_dir, current_points, override_mode=current_override
     )
-    prior_summary, prior_manifest = run_cli_sweep(
-        tmp_path / "prior", [0.0, 0.25], override_mode=prior_override
-    )
-    assert build_metric_catalog(prior_summary, combination="Run0") != pytest.approx(
-        build_metric_catalog(prior_summary, combination="Run1")
-    )
+    if same_run:
+        prior_dir = current_dir
+        current_combination = "Run1"
+    else:
+        prior_dir = tmp_path / "prior"
+        prior_summary, _ = run_cli_sweep(prior_dir, [0.0, 0.25], override_mode=prior_override)
+        assert build_metric_catalog(prior_summary, combination="Run0") != pytest.approx(
+            build_metric_catalog(prior_summary, combination="Run1")
+        )
+        current_combination = "Run0"
 
     monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
     monkeypatch.setattr(
@@ -740,12 +748,12 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     _, _, payload = compare_runs(
         current_summary=current_summary,
         current_manifest=current_manifest,
-        prior_summary=prior_summary,
-        prior_manifest=prior_manifest,
-        combination="Run0",
+        prior_manifest_path=prior_dir / "manifest.json",
+        combination=current_combination,
         questions="Did tracking error change?",
     )
     assert payload.status == "success", payload.withheld_reason
+    assert payload.combination == current_combination
     assert payload.prior_combination == "Run1"
     assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
 
