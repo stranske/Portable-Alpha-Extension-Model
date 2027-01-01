@@ -866,6 +866,7 @@ class TestFailClosedEdgeCases:
             pytest.param(
                 HTTPError("https://pypi.org", 503, "Unavailable", None, None), None, id="http"
             ),
+            pytest.param(None, b'{"urls":', id="invalid-json"),
             pytest.param(None, [], id="invalid-response"),
             pytest.param(None, {}, id="missing-distributions"),
             pytest.param(None, {"urls": None}, id="invalid-distributions"),
@@ -898,10 +899,11 @@ class TestFailClosedEdgeCases:
                 f"Pin {version}",
             )
 
+        response_body = response if isinstance(response, bytes) else json.dumps(response).encode()
         with patch(
             "urllib.request.urlopen",
             side_effect=error,
-            return_value=BytesIO(json.dumps(response).encode()),
+            return_value=BytesIO(response_body),
         ) as lookup:
             code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
@@ -917,12 +919,29 @@ class TestFailClosedEdgeCases:
         "matching_requirements_pin", [False, True], ids=["uv-only", "both-locks"]
     )
     @pytest.mark.parametrize(
-        ("filename", "artifact_entry"),
+        ("filename", "older_filename", "artifact_entry"),
         [
-            pytest.param("pkg-2.0.0.tar.gz", "sdist = {artifact}\n", id="sdist"),
-            pytest.param("pkg-2.0.0-py3-none-any.whl", "wheels = [{artifact}]\n", id="wheel"),
+            pytest.param(
+                "pkg-2.0.0.tar.gz",
+                "pkg-2.0.0-1-py3-none-any.whl",
+                "sdist = {artifact}\n",
+                id="sdist",
+            ),
             pytest.param(
                 "pkg-2.0.0-py3-none-any.whl",
+                "pkg-2.0.0.tar.gz",
+                "wheels = [{artifact}]\n",
+                id="wheel",
+            ),
+            pytest.param(
+                "pkg-2.0.0-py3-none-any.whl",
+                "pkg-2.0.0.tar.gz",
+                "sdist = {older_artifact}\nwheels = [{artifact}]\n",
+                id="sdist-and-wheel",
+            ),
+            pytest.param(
+                "pkg-2.0.0-py3-none-any.whl",
+                "pkg-2.0.0-1-py3-none-any.whl",
                 "wheels = [{older_artifact}, {artifact}]\n",
                 id="two-wheels",
             ),
@@ -936,12 +955,12 @@ class TestFailClosedEdgeCases:
         capsys,
         locked_hours,
         filename,
+        older_filename,
         artifact_entry,
         matching_requirements_pin,
     ):
         locked_time = (NOW - timedelta(hours=locked_hours)).isoformat()
         older_time = (NOW - timedelta(days=10)).isoformat()
-        older_filename = "pkg-2.0.0-1-py3-none-any.whl"
         older_artifact = (
             f'{{ url = "https://example.invalid/{older_filename}", upload-time = "{older_time}" }}'
         )
