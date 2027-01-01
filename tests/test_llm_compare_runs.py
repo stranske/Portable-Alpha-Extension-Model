@@ -644,9 +644,21 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
         assert prompts == []
 
 
-@pytest.mark.parametrize("explicit_sweep", [False, True], ids=["mode-axes", "explicit-axes"])
+@pytest.mark.parametrize(
+    ("explicit_sweep", "current_override", "prior_override"),
+    [
+        pytest.param(False, True, True, id="mode-axes"),
+        pytest.param(False, True, False, id="current-mode-override"),
+        pytest.param(False, False, True, id="prior-mode-override"),
+        pytest.param(True, True, True, id="explicit-axes"),
+    ],
+)
 def test_compare_runs_uses_effective_cli_sweep_axes(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, explicit_sweep: bool
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit_sweep: bool,
+    current_override: bool,
+    prior_override: bool,
 ) -> None:
     from contextlib import nullcontext
     from pathlib import Path
@@ -657,7 +669,6 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     from pa_core.cli import main
 
     config = {
-        "analysis_mode": "returns",
         "N_SIMULATIONS": 10,
         "N_MONTHS": 12,
         "financing_mode": "broadcast",
@@ -670,15 +681,20 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     }
     index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
 
-    def run_cli_sweep(run_dir: Path, theta_values: list[float]) -> tuple[pd.DataFrame, dict]:
+    def run_cli_sweep(
+        run_dir: Path, theta_values: list[float], *, override_mode: bool
+    ) -> tuple[pd.DataFrame, dict]:
         run_dir.mkdir()
         run_config: dict[str, object] = dict(config)
+        config_mode = "returns" if override_mode else "alpha_shares"
+        run_config["analysis_mode"] = config_mode
         run_config["external_pa_alpha_min_pct"] = theta_values[0] * 100
         if explicit_sweep:
             run_config["sweep"] = {"parameters": {"theta_extpa": {"values": theta_values}}}
         config_path = run_dir / "config.yaml"
         config_path.write_text(yaml.safe_dump(run_config))
         output_path = run_dir / "sweep.xlsx"
+        mode_args = ["--mode", "alpha_shares"] if override_mode else []
         main(
             [
                 "--config",
@@ -687,8 +703,7 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
                 str(index_path),
                 "--output",
                 str(output_path),
-                "--mode",
-                "alpha_shares",
+                *mode_args,
                 "--seed",
                 "42",
             ],
@@ -696,15 +711,19 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
         )
         manifest = json.loads((run_dir / "manifest.json").read_text())
         summary = pd.read_excel(output_path, sheet_name="Summary")
-        assert manifest["config"]["analysis_mode"] == "returns"
-        assert manifest["cli_args"]["mode"] == "alpha_shares"
+        assert manifest["config"]["analysis_mode"] == config_mode
+        assert manifest["cli_args"]["mode"] == ("alpha_shares" if override_mode else None)
         assert summary["theta_extpa"].drop_duplicates().tolist() == theta_values
         assert ("active_share" in summary.columns) is (not explicit_sweep)
         assert {"mu_H", "sigma_H", "mu_E", "sigma_E"}.isdisjoint(summary.columns)
         return summary, manifest
 
-    current_summary, current_manifest = run_cli_sweep(tmp_path / "current", [0.25])
-    prior_summary, prior_manifest = run_cli_sweep(tmp_path / "prior", [0.0, 0.25])
+    current_summary, current_manifest = run_cli_sweep(
+        tmp_path / "current", [0.25], override_mode=current_override
+    )
+    prior_summary, prior_manifest = run_cli_sweep(
+        tmp_path / "prior", [0.0, 0.25], override_mode=prior_override
+    )
     assert build_metric_catalog(prior_summary, combination="Run0") != pytest.approx(
         build_metric_catalog(prior_summary, combination="Run1")
     )
