@@ -857,14 +857,25 @@ class TestFailClosedEdgeCases:
     """Malformed metadata, lookup failures and missing data must not pass."""
 
     @pytest.mark.parametrize(
-        "error",
+        ("error", "distributions"),
         [
-            pytest.param(TimeoutError(), id="timeout"),
-            pytest.param(HTTPError("https://pypi.org", 503, "Unavailable", None, None), id="http"),
-            pytest.param(None, id="no-usable-timestamp"),
+            pytest.param(TimeoutError(), [], id="timeout"),
+            pytest.param(
+                HTTPError("https://pypi.org", 503, "Unavailable", None, None), [], id="http"
+            ),
+            pytest.param(None, [], id="no-distributions"),
+            pytest.param(None, [{"filename": "pkg-2.0.0.tar.gz"}], id="missing-timestamp"),
+            pytest.param(None, [{"upload_time_iso_8601": "invalid"}], id="malformed-timestamp"),
+            pytest.param(
+                None,
+                [{"upload_time_iso_8601": "2026-12-01T12:00:00"}],
+                id="timezone-less-timestamp",
+            ),
         ],
     )
-    def test_matching_pins_require_pypi_timestamp(self, repo, monkeypatch, capsys, error):
+    def test_matching_pins_require_pypi_timestamp(
+        self, repo, monkeypatch, capsys, error, distributions
+    ):
         for version in ("1.0.0", "2.0.0"):
             _commit_files(
                 repo,
@@ -875,7 +886,7 @@ class TestFailClosedEdgeCases:
                 f"Pin {version}",
             )
 
-        response = {"urls": [{"upload_time_iso_8601": "2026-12-01T12:00:00"}]}
+        response = {"urls": distributions}
         with patch(
             "urllib.request.urlopen",
             side_effect=error,
@@ -890,13 +901,19 @@ class TestFailClosedEdgeCases:
             in capsys.readouterr().err
         )
 
+    @pytest.mark.parametrize(
+        "matching_requirements_pin", [False, True], ids=["uv-only", "both-locks"]
+    )
     @pytest.mark.parametrize("locked_hours", [71, 72])
     def test_older_pypi_distribution_cannot_shorten_locked_artifact_wait(
-        self, repo, monkeypatch, capsys, locked_hours
+        self, repo, monkeypatch, capsys, locked_hours, matching_requirements_pin
     ):
         locked_time = (NOW - timedelta(hours=locked_hours)).isoformat()
-        _commit_files(repo, {"uv.lock": _uv_lock("1.0.0", None)}, "base")
-        _commit_files(repo, {"uv.lock": _uv_lock("2.0.0", locked_time)}, "bump")
+        for version, upload_time in (("1.0.0", None), ("2.0.0", locked_time)):
+            files = {"uv.lock": _uv_lock(version, upload_time)}
+            if matching_requirements_pin:
+                files["requirements.lock"] = f"pkg=={version}\n"
+            _commit_files(repo, files, f"Pin {version}")
         response = {
             "urls": [
                 {"filename": "pkg-2.0.0.tar.gz", "upload_time_iso_8601": locked_time},
@@ -907,9 +924,12 @@ class TestFailClosedEdgeCases:
             ]
         }
 
-        with patch("urllib.request.urlopen", return_value=BytesIO(json.dumps(response).encode())):
+        with patch(
+            "urllib.request.urlopen", return_value=BytesIO(json.dumps(response).encode())
+        ) as lookup:
             code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
+        lookup.assert_called_once()
         if locked_hours == 71:
             assert code == 1
             assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in capsys.readouterr().err
