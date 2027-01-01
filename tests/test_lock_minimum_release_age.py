@@ -45,7 +45,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 import yaml
@@ -860,10 +860,12 @@ class TestFailClosedEdgeCases:
         ("error", "response"),
         [
             pytest.param(TimeoutError(), None, id="timeout"),
+            pytest.param(URLError(TimeoutError()), None, id="wrapped-timeout"),
             pytest.param(
                 HTTPError("https://pypi.org", 503, "Unavailable", None, None), None, id="http"
             ),
             pytest.param(None, [], id="invalid-response"),
+            pytest.param(None, {}, id="missing-distributions"),
             pytest.param(None, {"urls": None}, id="invalid-distributions"),
             pytest.param(None, {"urls": []}, id="no-distributions"),
             pytest.param(None, {"urls": [None]}, id="invalid-distribution"),
@@ -902,6 +904,7 @@ class TestFailClosedEdgeCases:
             code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
         lookup.assert_called_once()
+        assert lookup.call_args.args[0].full_url == "https://pypi.org/pypi/pkg/2.0.0/json"
         assert code == 1
         assert (
             "pkg==2.0.0 from uv.lock: release time could not be determined"
