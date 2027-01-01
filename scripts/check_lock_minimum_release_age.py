@@ -8,12 +8,11 @@ the 3-day minimumReleaseAge policy from .github/renovate.json.
 
 When both lockfiles bump the same package version, ``get_changed_packages`` keeps
 the uv.lock entry (including upload-time) and skips the duplicate requirements.lock
-pin. ``check_minimum_release_age`` still prefers PyPI release timestamps over
-lockfile upload-time when PyPI responds, so forged uv.lock metadata cannot satisfy
-the Gate alone (issue #2673).
+pin. ``check_minimum_release_age`` requires a usable PyPI release timestamp for
+each changed pin and also checks the locked upload timestamp when present.
 
 Exits 0 if all newly bumped packages meet the minimum age.
-Exits 1 if any newly bumped package is under 3 days old.
+Exits 1 if any newly bumped package is under 3 days old or its age cannot be verified.
 """
 
 import argparse
@@ -293,7 +292,6 @@ def check_minimum_release_age(
     for pkg_key, pkg_info in changed_packages.items():
         pkg_name = pkg_info["name"]
         pkg_version = pkg_info["version"]
-        upload_time = pkg_info.get("upload_time")
         source = pkg_info.get("source", "unknown")
 
         invalid_upload_time = pkg_info.get("invalid_upload_time")
@@ -306,17 +304,18 @@ def check_minimum_release_age(
             continue
 
         # Prefer PyPI so lockfile upload-time metadata cannot bypass the policy alone.
-        pypi_upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
-        if pypi_upload_time is not None:
-            upload_time = pypi_upload_time
-
+        upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
         if upload_time is None:
-            # Can't determine age: fail closed.
             violations.append(
-                f"{pkg_key} from {source}: release time could not be determined; "
+                f"{pkg_key} from {source}: release time could not be determined from PyPI; "
                 f"cannot verify {MINIMUM_RELEASE_AGE_DAYS}-day minimum release age"
             )
             continue
+
+        # A newer locked distribution must also meet the minimum age.
+        locked_upload_time = pkg_info.get("upload_time")
+        if locked_upload_time is not None:
+            upload_time = max(upload_time, locked_upload_time)
 
         age = now - upload_time
 
