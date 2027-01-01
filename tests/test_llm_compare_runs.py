@@ -741,10 +741,11 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     expected_prior = "Run1" if explicit_sweep else "Run3"
     if same_run:
         prior_dir = current_dir
+        prior_summary, prior_manifest = current_summary, current_manifest
         current_combination = expected_prior
     else:
         prior_dir = tmp_path / "prior"
-        prior_summary, _ = run_cli_sweep(
+        prior_summary, prior_manifest = run_cli_sweep(
             prior_dir, [0.0, 0.25], prior_active_shares, override_mode=prior_override
         )
         expected_metrics = build_metric_catalog(prior_summary, combination=expected_prior)
@@ -776,6 +777,15 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     assert payload.combination == current_combination
     assert payload.prior_combination == expected_prior
     assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+
+    # Results uses these labels to fingerprint each side of the cached comparison.
+    assert compare_runs_module.resolve_comparison_combination_requests(
+        current_summary,
+        combination=current_combination,
+        prior_summary=prior_summary,
+        current_manifest=current_manifest,
+        prior_manifest=prior_manifest,
+    ) == (current_combination, expected_prior)
 
 
 def _parameterized_sweep_summary(
