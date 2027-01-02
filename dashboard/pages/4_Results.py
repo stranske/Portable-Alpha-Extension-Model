@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -52,6 +53,8 @@ from pa_core.llm.compare_runs import (
 )
 from pa_core.manifest import resolve_prior_output_path
 from pa_core.reporting.run_diff import build_run_diff
+
+logger = logging.getLogger(__name__)
 
 _COMPARE_WITH_NONE_LABEL = "None"
 _COMPARE_WITH_SESSION_PREFIX = "results_compare_with_manifest"
@@ -697,8 +700,10 @@ def _render_explain_results(
         render_explain_results_panel(**panel_kwargs)
     except ModuleNotFoundError:
         st.info("LLM features unavailable. Install .[llm] to enable Explain Results.")
-    except Exception:
-        st.info("LLM features unavailable. Install .[llm] to enable Explain Results.")
+    except Exception as exc:
+        exc_type = type(exc).__name__
+        logger.warning("Explain Results panel failed (%s).", exc_type)
+        st.warning(f"Explain Results panel unavailable ({exc_type}).")
 
 
 def _render_comparison_panel(

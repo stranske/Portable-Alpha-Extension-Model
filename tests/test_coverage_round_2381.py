@@ -750,9 +750,18 @@ def test_render_explain_results_handles_panel_failures(exception_type: type[Exce
 
     render_explain.__globals__["render_explain_results_panel"] = _boom
     render_explain(summary=pd.DataFrame({"monthly_TE": [0.01]}), manifest_data=None, xlsx="x.xlsx")
-    assert fake_st.infos == ["LLM features unavailable. Install .[llm] to enable Explain Results."]
+    if exception_type is ModuleNotFoundError:
+        assert fake_st.infos == [
+            "LLM features unavailable. Install .[llm] to enable Explain Results."
+        ]
+        assert fake_st.warnings == []
+    else:
+        assert fake_st.infos == []
+        assert fake_st.warnings == [
+            f"Explain Results panel unavailable ({exception_type.__name__})."
+        ]
+        assert all("panel failed" not in message for message in fake_st.warnings)
     assert fake_st.errors == []
-    assert fake_st.warnings == []
 
 
 def test_check_previous_run_availability_rejects_non_mapping_manifest() -> None:

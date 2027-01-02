@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import runpy
 import sys
@@ -326,6 +327,62 @@ def test_main_renders_data_and_export_controls(tmp_path) -> None:
     assert fake_st.titles == ["Results"]
     assert fake_st.plot_count == 1
     assert fake_st.downloads == ["Download XLSX"]
+
+
+def test_main_reaches_comparison_panel_after_explain_panel_keyerror(tmp_path, caplog) -> None:
+    """An escaping KeyError in Explain Results must not block _render_comparison_panel."""
+    module = _load_results_module()
+    main = module["main"]
+    fixture = _comparison_fixture(tmp_path)
+    current_output = fixture["current_output"]
+    current_manifest = fixture["current_manifest"]
+    prior_a_manifest = fixture["prior_a_manifest"]
+    summary = fixture["summary"]
+    current_output.write_bytes(b"placeholder")
+
+    fake_st = _ResultsStreamlit()
+    marker = "synthetic-results-page-explain-keyerror-2720"
+    comparison_calls: list[dict[str, object]] = []
+    panel_render_calls: list[dict[str, object]] = []
+    render_comparison = module["_render_comparison_panel"]
+
+    def _capture_panel(**panel_kwargs: object) -> None:
+        panel_render_calls.append(panel_kwargs)
+
+    def _comparison_wrapper(**kwargs: object) -> object:
+        comparison_calls.append(kwargs)
+        return render_comparison(**{**kwargs, "render_panel": _capture_panel})
+
+    def _raise_explain_keyerror(**_kwargs: object) -> None:
+        raise KeyError(marker)
+
+    _bind_main_globals(
+        main,
+        fake_st=fake_st,
+        current_output=current_output,
+        current_manifest=current_manifest,
+        summary=summary,
+        render_comparison_panel=_comparison_wrapper,
+    )
+    main.__globals__["_render_explain_results"] = module["_render_explain_results"]
+    main.__globals__["render_explain_results_panel"] = _raise_explain_keyerror
+
+    with caplog.at_level(logging.WARNING):
+        main()
+
+    assert len(comparison_calls) == 1
+    assert comparison_calls[0]["chosen_prior"].manifest_path == prior_a_manifest.resolve()
+    assert len(panel_render_calls) == 1
+    assert "LLM Comparison" in fake_st.subheaders
+    assert fake_st.plot_count == 1
+    assert fake_st.downloads == ["Download XLSX"]
+    assert any("KeyError" in warning for warning in fake_st.warnings)
+    assert all("install" not in msg.lower() for msg in fake_st.warnings + fake_st.infos)
+    assert all(marker not in msg for msg in fake_st.warnings + fake_st.infos)
+    assert len(caplog.records) == 1
+    assert caplog.records[0].exc_info is None
+    assert "KeyError" in caplog.records[0].getMessage()
+    assert marker not in caplog.text
 
 
 def test_main_binds_cards_and_panels_to_selected_combination_in_both_row_orders(tmp_path) -> None:
