@@ -29,8 +29,22 @@ def _langsmith_tracing_allowed() -> bool:
 
 
 def langsmith_tracing_configured() -> bool:
-    """Read the app's LangSmith tracing configuration without starting tracing."""
-    return _langsmith_tracing_allowed() and _is_nonempty(os.getenv("LANGSMITH_API_KEY"))
+    """Read whether the app or SDK is configured to trace via the environment."""
+    if _langsmith_tracing_allowed() and _is_nonempty(os.getenv("LANGSMITH_API_KEY")):
+        return True
+
+    # LangChain can enable tracing independently. The SDK checks V2 flags
+    # before legacy flags and skips blank values in either namespace.
+    for flag in (
+        "LANGSMITH_TRACING_V2",
+        "LANGCHAIN_TRACING_V2",
+        "LANGSMITH_TRACING",
+        "LANGCHAIN_TRACING",
+    ):
+        value = os.getenv(flag)
+        if _is_nonempty(value):
+            return value == "true"
+    return False
 
 
 def maybe_enable_langsmith_tracing() -> bool:

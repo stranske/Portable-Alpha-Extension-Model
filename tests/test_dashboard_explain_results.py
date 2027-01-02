@@ -582,7 +582,15 @@ def test_tracing_only_never_constructs_explanation_client(
     assert socket_connect_guard[0] == []
 
 
-def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_guard):
+@pytest.mark.parametrize(
+    "tracing_env",
+    [
+        {"LANGSMITH_API_KEY": "synthetic-trace-key"},
+        {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "synthetic-legacy-trace-key"},
+    ],
+    ids=["app-tracing", "sdk-tracing"],
+)
+def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_guard, tracing_env):
     import sys
 
     import pa_core.llm.result_explain as core
@@ -597,10 +605,18 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
     monkeypatch.setenv("PA_LLM_MODEL", "ambient-model")
     monkeypatch.setenv("PA_STREAMLIT_API_KEY", ambient_key)
     monkeypatch.setenv("PA_LLM_BASE_URL", ambient_endpoint)
-    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-trace-key")
-    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
-    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
-    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    tracing_vars = (
+        "LANGSMITH_API_KEY",
+        "LANGSMITH_TRACING_V2",
+        "LANGSMITH_TRACING",
+        "LANGCHAIN_API_KEY",
+        "LANGCHAIN_TRACING_V2",
+        "LANGCHAIN_TRACING",
+    )
+    for name in tracing_vars:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in tracing_env.items():
+        monkeypatch.setenv(name, value)
     fake = FakeStreamlit(button_value=False)
     monkeypatch.setattr(explain_module, "st", fake)
     configs = []
@@ -620,12 +636,6 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
 
     def render(provider, model, endpoint):
         fake.messages.clear()
-        tracing_vars = (
-            "LANGSMITH_API_KEY",
-            "LANGSMITH_TRACING",
-            "LANGCHAIN_API_KEY",
-            "LANGCHAIN_TRACING_V2",
-        )
         tracing_before = {name: os.environ.get(name) for name in tracing_vars}
         explain_module.render_explain_results_panel(
             summary_df=pd.DataFrame({"monthly_TE": [0.02]}),

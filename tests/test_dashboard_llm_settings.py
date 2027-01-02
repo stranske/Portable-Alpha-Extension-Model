@@ -196,8 +196,11 @@ def test_anthropic_display_endpoint_uses_sdk_precedence(
     "tracing_env,expected",
     [
         ({}, False),
-        ({"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "synthetic-legacy"}, False),
-        ({"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "  "}, False),
+        ({"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "synthetic-legacy"}, True),
+        ({"LANGSMITH_TRACING_V2": "true"}, True),
+        ({"LANGCHAIN_TRACING": "true"}, True),
+        ({"LANGSMITH_TRACING_V2": "false", "LANGCHAIN_TRACING_V2": "true"}, False),
+        ({"LANGSMITH_API_KEY": "  "}, False),
         ({"LANGSMITH_API_KEY": "synthetic-tracing"}, True),
         ({"LANGSMITH_API_KEY": "synthetic-tracing", "LANGCHAIN_TRACING_V2": "false"}, False),
         (
@@ -206,7 +209,7 @@ def test_anthropic_display_endpoint_uses_sdk_precedence(
                 "LANGSMITH_TRACING": "false",
                 "LANGCHAIN_TRACING_V2": "true",
             },
-            False,
+            True,
         ),
         (
             {
