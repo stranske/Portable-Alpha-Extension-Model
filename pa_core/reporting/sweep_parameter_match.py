@@ -324,22 +324,38 @@ def _prior_rows_matching_params_from_index(
     return matches
 
 
+def _preferred_match_index(
+    matches: list[pd.Series], params: Mapping[str, Any], param_cols: tuple[str, ...]
+) -> int | None:
+    """Choose a sole effective match or a sole exact raw match within an effective tie."""
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return 0
+    point_key = parameter_point_key({col: params[col] for col in param_cols})
+    exact = [
+        index
+        for index, row in enumerate(matches)
+        if parameter_point_key(extract_row_parameters(row, param_cols)) == point_key
+    ]
+    return exact[0] if len(exact) == 1 else None
+
+
 def prior_rows_share_parameter_point(
     prior_summary: pd.DataFrame,
     param_cols: tuple[str, ...],
     params: Mapping[str, Any],
 ) -> bool:
-    """Return whether more than one row in ``prior_summary`` shares ``params``."""
+    """Return whether multiple prior rows match without a unique exact raw point."""
 
     if not param_cols:
         return False
-    matches = 0
-    for _, row in prior_summary.iterrows():
-        if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols):
-            matches += 1
-            if matches > 1:
-                return True
-    return False
+    matches = [
+        row
+        for _, row in prior_summary.iterrows()
+        if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols)
+    ]
+    return len(matches) > 1 and _preferred_match_index(matches, params, param_cols) is None
 
 
 def sweep_parameter_alignment_blocked(
@@ -406,7 +422,7 @@ def find_unique_prior_row(
     agent: str | None,
     prior_index: dict[_PriorParameterAgentKey, list[pd.Series]] | None = None,
 ) -> pd.Series | None:
-    """Return the sole prior row matching ``params`` and ``agent``, else ``None``."""
+    """Return the unambiguous prior row matching ``params`` and ``agent``, else ``None``."""
 
     agent_norm = agent.strip().lower() if isinstance(agent, str) else None
     if prior_index is not None:
@@ -416,21 +432,17 @@ def find_unique_prior_row(
             params=params,
             param_cols=param_cols,
         )
-        if len(matches) != 1:
-            return None
-        return matches[0]
-
-    matches: list[pd.Series] = []
-    for _, row in prior_summary.iterrows():
-        if agent_norm is not None and SUMMARY_AGENT_COLUMN in row.index:
-            row_agent = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()
-            if row_agent != agent_norm:
-                continue
-        if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols):
-            matches.append(row)
-    if len(matches) != 1:
-        return None
-    return matches[0]
+    else:
+        matches = []
+        for _, row in prior_summary.iterrows():
+            if agent_norm is not None and SUMMARY_AGENT_COLUMN in row.index:
+                row_agent = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()
+                if row_agent != agent_norm:
+                    continue
+            if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols):
+                matches.append(row)
+    preferred = _preferred_match_index(matches, params, param_cols)
+    return matches[preferred] if preferred is not None else None
 
 
 def _row_at_selection(summary_df: pd.DataFrame, selection: PortfolioTotalSelection) -> pd.Series:
@@ -628,7 +640,10 @@ def match_prior_selection_by_parameters(
             None,
         )
 
-    if len(matched_positions) > 1:
+    preferred = _preferred_match_index(
+        [prior_totals.iloc[pos] for pos in matched_positions], current_params, current_param_cols
+    )
+    if preferred is None:
         matched_labels = [
             str(prior_labels.iloc[pos])
             for pos in matched_positions
@@ -652,7 +667,7 @@ def match_prior_selection_by_parameters(
             None,
         )
 
-    matched_pos = matched_positions[0]
+    matched_pos = matched_positions[preferred]
     matched_row = prior_totals.iloc[matched_pos]
     matched_label = (
         str(prior_labels.iloc[matched_pos])
