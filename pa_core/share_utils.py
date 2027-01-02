@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+from typing import overload
+
 SHARE_MIN = 0.0
 SHARE_MAX = 1.0
 SHARE_SUM_TOLERANCE = 1e-6
+
+
+@overload
+def normalize_share(value: float) -> float: ...
+
+
+@overload
+def normalize_share(value: None) -> None: ...
 
 
 def normalize_share(value: float | None) -> float | None:

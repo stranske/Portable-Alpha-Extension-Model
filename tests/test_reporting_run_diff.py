@@ -527,3 +527,212 @@ def test_build_run_diff_handles_numeric_string_config() -> None:
     beta_row = cfg_diff[cfg_diff["Parameter"] == "beta"].iloc[0]
     assert alpha_row["Delta"] == pytest.approx(3.0)
     assert beta_row["Delta"] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize(
+    ("prior_theta", "expect_match"),
+    [(1.9999999999, False), (0.02, True)],
+    ids=["different-effective-shares", "equivalent-effective-shares"],
+)
+def test_build_run_diff_matches_normalized_share_parameters(
+    prior_theta: float, expect_match: bool
+) -> None:
+    current_df = _parameterized_sweep_summary([("Run0", {"theta_extpa": 2.0}, 0.01103, -0.030)])
+    prior_df = _parameterized_sweep_summary(
+        [("Run0", {"theta_extpa": prior_theta}, 0.01922, -0.035)]
+    )
+    current_manifest = {
+        "seed": 42,
+        "config": {"sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [2.0]}}}},
+    }
+    prior_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [prior_theta]}}}
+        },
+    }
+
+    _, metric_diff = build_run_diff(current_manifest, prior_manifest, current_df, prior_df)
+
+    if expect_match:
+        total_te = metric_diff[
+            (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+        ]
+        assert len(total_te) == 1
+        assert total_te.iloc[0]["Delta"] == pytest.approx(0.01103 - 0.01922)
+    else:
+        assert metric_diff.empty
+
+
+def test_build_run_diff_uses_cli_mode_override_for_sweep_axes() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.25, "active_share": 0.5}, 0.012, -0.032),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0, "active_share": 0.25}, 0.008, -0.025),
+            ("Run1", {"theta_extpa": 0.25, "active_share": 0.5}, 0.010, -0.030),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"analysis_mode": "returns"},
+        "cli_args": {"mode": "alpha_shares"},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize(
+    ("current_theta", "first_prior_theta", "expected_prior"),
+    [
+        pytest.param(2.0, 0.02, "Run1", id="unique-exact-point"),
+        pytest.param(2.0, 2.0, None, id="duplicate-exact-point"),
+        pytest.param(2.0000000001, 0.02, None, id="normalized-tie"),
+    ],
+)
+def test_build_run_diff_resolves_equivalent_normalized_share_points(
+    current_theta: float, first_prior_theta: float, expected_prior: str | None
+) -> None:
+    from pa_core.reporting.sweep_parameter_match import (
+        find_unique_prior_row,
+        prior_rows_share_parameter_point,
+    )
+
+    params = {"theta_extpa": current_theta}
+    current_df = _parameterized_sweep_summary([("Run0", params, 0.011, -0.030)])
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": first_prior_theta}, 0.010, -0.029),
+            ("Run1", {"theta_extpa": 2.0}, 0.012, -0.031),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"sweep": {"parameters": {"theta_extpa": {"values": [0.02, 2.0]}}}},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    cols = ("theta_extpa",)
+    prior_totals = prior_df[prior_df["Agent"] == "Total"]
+    assert prior_rows_share_parameter_point(prior_totals, cols, params) is (expected_prior is None)
+    row = find_unique_prior_row(prior_df, param_cols=cols, params=params, agent="Total")
+    if expected_prior is None:
+        assert row is None
+        assert metric_diff.empty
+    else:
+        assert row is not None
+        assert row["Combination"] == expected_prior
+        total_te = metric_diff[
+            (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+        ]
+        assert len(total_te) == 1
+        assert total_te.iloc[0]["Delta"] == pytest.approx(0.011 - 0.012)
+
+
+def test_build_run_diff_matches_each_raw_share_point_in_self_comparison() -> None:
+    summary = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 1.0}, 0.011, -0.030),
+            ("Run1", {"theta_extpa": 100.0}, 0.012, -0.031),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"sweep": {"parameters": {"theta_extpa": {"values": [1.0, 100.0]}}}},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, summary, summary)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert total_te["Previous"].tolist() == pytest.approx([0.011, 0.012])
+    assert total_te["Delta"].tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_build_run_diff_allows_single_run_sensitivity_when_config_has_sweep() -> None:
+    current_df = pd.DataFrame([{"Agent": "Total", "monthly_TE": 0.015, "monthly_CVaR": -0.03}])
+    prior_df = pd.DataFrame([{"Agent": "Total", "monthly_TE": 0.012, "monthly_CVaR": -0.028}])
+    manifest = {
+        "seed": 42,
+        "config": {
+            "analysis_mode": "returns",
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.25, 0.5]}}},
+        },
+        "cli_args": {"mode": "alpha_shares", "sensitivity": True},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.003)
+
+
+def test_build_run_diff_allows_cli_single_with_sensitivity_mode_when_config_has_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import yaml
+
+    from pa_core.cli import main
+
+    repo_root = Path(__file__).resolve().parents[1]
+    index_path = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 10,
+                "N_MONTHS": 12,
+                "financing_mode": "broadcast",
+                "analysis_mode": "single_with_sensitivity",
+                "sweep": {
+                    "method": "grid",
+                    "parameters": {"theta_extpa": {"values": [0.25, 0.5]}},
+                },
+            }
+        )
+    )
+    out_path = tmp_path / "single.xlsx"
+    monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(index_path),
+            "--output",
+            str(out_path),
+            "--seed",
+            "42",
+        ],
+        emit_deprecation_warning=False,
+    )
+
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    summary = pd.read_excel(out_path, sheet_name="Summary")
+    assert "Combination" not in summary.columns
+    assert manifest["cli_args"]["mode"] is None
+    assert manifest["cli_args"]["sensitivity"] is False
+
+    _, metric_diff = build_run_diff(manifest, manifest, summary, summary)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.0)

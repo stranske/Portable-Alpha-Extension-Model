@@ -24,6 +24,7 @@ from pa_core.contracts import (
     select_portfolio_total,
     sweep_combination_label,
 )
+from pa_core.share_utils import normalize_share
 
 _COMPARE_METRIC_COLUMNS: tuple[str, ...] = (
     SUMMARY_TE_COLUMN,
@@ -68,6 +69,8 @@ _ANALYSIS_MODE_SWEEP_PARAMETERS: Mapping[str, tuple[str, ...]] = {
     "vol_mult": ("sigma_H", "sigma_E", "sigma_M"),
 }
 
+_NORMALIZED_SHARE_PARAMETERS = frozenset({"theta_extpa", "active_share", "w_beta_H", "w_alpha_H"})
+
 _PARAMETER_MATCH_REASON_PREFIX = "sweep parameter match:"
 
 
@@ -99,7 +102,7 @@ def _normalize_parameter_scalar(value: Any) -> Any:
     return value
 
 
-def _parameter_values_match(left: Any, right: Any) -> bool:
+def _parameter_values_match(column: str, left: Any, right: Any) -> bool:
     if _is_missing_scalar(left) or _is_missing_scalar(right):
         return False
     left_is_bool = isinstance(left, (bool, np.bool_))
@@ -107,7 +110,12 @@ def _parameter_values_match(left: Any, right: Any) -> bool:
     if left_is_bool or right_is_bool:
         return left_is_bool and right_is_bool and bool(left) == bool(right)
     if isinstance(left, (Real, np.number)) and isinstance(right, (Real, np.number)):
-        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
+        left_value, right_value = float(left), float(right)
+        if column in _NORMALIZED_SHARE_PARAMETERS:
+            # Summary columns can hold raw inputs, while the model uses normalized shares.
+            left_value = normalize_share(left_value)
+            right_value = normalize_share(right_value)
+        return math.isclose(left_value, right_value, rel_tol=1e-9, abs_tol=1e-12)
     return bool(left == right)
 
 
@@ -141,19 +149,53 @@ def _summary_combination_labels(summary_df: pd.DataFrame) -> pd.Series | None:
     return None
 
 
+def _manifest_effective_analysis_mode(manifest: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(manifest, Mapping):
+        return None
+    cli_args = manifest.get("cli_args")
+    # The CLI records overrides separately from the original config snapshot.
+    raw_cli_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
+    cli_mode = raw_cli_mode.strip() if isinstance(raw_cli_mode, str) else None
+    if cli_mode:
+        return cli_mode
+    config = manifest.get("config")
+    cfg = config if isinstance(config, Mapping) else {}
+    raw_cfg_mode = cfg.get("analysis_mode")
+    if not (isinstance(raw_cfg_mode, str) and raw_cfg_mode.strip()):
+        raw_cfg_mode = cfg.get("Analysis mode")
+    cfg_mode = raw_cfg_mode.strip() if isinstance(raw_cfg_mode, str) else None
+    return cfg_mode or None
+
+
+def _cli_forces_single_run(manifest: Mapping[str, Any] | None) -> bool:
+    """Return whether CLI flags or effective mode routed this run to single-run mode."""
+    if not isinstance(manifest, Mapping):
+        return False
+    cli_args = manifest.get("cli_args")
+    if not isinstance(cli_args, Mapping):
+        return False
+    # `--sensitivity` always routes the CLI through single-run mode, never a sweep.
+    if bool(cli_args.get("sensitivity")):
+        return True
+    effective_mode = _manifest_effective_analysis_mode(manifest)
+    return effective_mode is not None and effective_mode not in _ANALYSIS_MODE_SWEEP_PARAMETERS
+
+
 def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(manifest, Mapping):
         return ()
-    cfg = manifest.get("config")
-    if not isinstance(cfg, Mapping):
+    if _cli_forces_single_run(manifest):
         return ()
+    config = manifest.get("config")
+    cfg = config if isinstance(config, Mapping) else {}
     sweep_cfg = cfg.get("sweep")
     if isinstance(sweep_cfg, Mapping):
         params = sweep_cfg.get("parameters")
         if isinstance(params, Mapping) and params:
             return tuple(sorted(str(key) for key in params))
-    analysis_mode = cfg.get("analysis_mode")
-    if isinstance(analysis_mode, str) and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
+
+    analysis_mode = _manifest_effective_analysis_mode(manifest)
+    if analysis_mode is not None and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
         return tuple(sorted(_ANALYSIS_MODE_SWEEP_PARAMETERS[analysis_mode]))
     return ()
 
@@ -169,7 +211,7 @@ def _column_constant_within_combinations(
             grouped_values[label] = value
         elif _is_missing_scalar(grouped_values[label]) and _is_missing_scalar(value):
             continue
-        elif not _parameter_values_match(grouped_values[label], value):
+        elif not _parameter_values_match(column, grouped_values[label], value):
             return False
     return bool(grouped_values)
 
@@ -243,7 +285,7 @@ def _parameter_point_key_matches_params(
         param_is_bool = isinstance(params[col], (bool, np.bool_))
         if is_bool != param_is_bool:
             return False
-        if not _parameter_values_match(params[col], keyed_val):
+        if not _parameter_values_match(col, params[col], keyed_val):
             return False
     return True
 
@@ -253,6 +295,8 @@ def _manifest_nonempty_sweep_without_resolved_axes(
     manifest: Mapping[str, Any] | None,
 ) -> bool:
     if not isinstance(manifest, Mapping):
+        return False
+    if _cli_forces_single_run(manifest):
         return False
     cfg = manifest.get("config")
     if not isinstance(cfg, Mapping):
@@ -280,22 +324,38 @@ def _prior_rows_matching_params_from_index(
     return matches
 
 
+def _preferred_match_index(
+    matches: list[pd.Series], params: Mapping[str, Any], param_cols: tuple[str, ...]
+) -> int | None:
+    """Choose a sole effective match or a sole exact raw match within an effective tie."""
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return 0
+    point_key = parameter_point_key({col: params[col] for col in param_cols})
+    exact = [
+        index
+        for index, row in enumerate(matches)
+        if parameter_point_key(extract_row_parameters(row, param_cols)) == point_key
+    ]
+    return exact[0] if len(exact) == 1 else None
+
+
 def prior_rows_share_parameter_point(
     prior_summary: pd.DataFrame,
     param_cols: tuple[str, ...],
     params: Mapping[str, Any],
 ) -> bool:
-    """Return whether more than one row in ``prior_summary`` shares ``params``."""
+    """Return whether multiple prior rows match without a unique exact raw point."""
 
     if not param_cols:
         return False
-    matches = 0
-    for _, row in prior_summary.iterrows():
-        if all(_parameter_values_match(params[col], row[col]) for col in param_cols):
-            matches += 1
-            if matches > 1:
-                return True
-    return False
+    matches = [
+        row
+        for _, row in prior_summary.iterrows()
+        if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols)
+    ]
+    return len(matches) > 1 and _preferred_match_index(matches, params, param_cols) is None
 
 
 def sweep_parameter_alignment_blocked(
@@ -362,7 +422,7 @@ def find_unique_prior_row(
     agent: str | None,
     prior_index: dict[_PriorParameterAgentKey, list[pd.Series]] | None = None,
 ) -> pd.Series | None:
-    """Return the sole prior row matching ``params`` and ``agent``, else ``None``."""
+    """Return the unambiguous prior row matching ``params`` and ``agent``, else ``None``."""
 
     agent_norm = agent.strip().lower() if isinstance(agent, str) else None
     if prior_index is not None:
@@ -372,21 +432,17 @@ def find_unique_prior_row(
             params=params,
             param_cols=param_cols,
         )
-        if len(matches) != 1:
-            return None
-        return matches[0]
-
-    matches: list[pd.Series] = []
-    for _, row in prior_summary.iterrows():
-        if agent_norm is not None and SUMMARY_AGENT_COLUMN in row.index:
-            row_agent = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()
-            if row_agent != agent_norm:
-                continue
-        if all(_parameter_values_match(params[col], row[col]) for col in param_cols):
-            matches.append(row)
-    if len(matches) != 1:
-        return None
-    return matches[0]
+    else:
+        matches = []
+        for _, row in prior_summary.iterrows():
+            if agent_norm is not None and SUMMARY_AGENT_COLUMN in row.index:
+                row_agent = str(row[SUMMARY_AGENT_COLUMN]).strip().lower()
+                if row_agent != agent_norm:
+                    continue
+            if all(_parameter_values_match(col, params[col], row[col]) for col in param_cols):
+                matches.append(row)
+    preferred = _preferred_match_index(matches, params, param_cols)
+    return matches[preferred] if preferred is not None else None
 
 
 def _row_at_selection(summary_df: pd.DataFrame, selection: PortfolioTotalSelection) -> pd.Series:
@@ -556,7 +612,7 @@ def match_prior_selection_by_parameters(
     for pos in range(len(prior_totals)):
         prior_row = prior_totals.iloc[pos]
         if all(
-            _parameter_values_match(current_params[col], prior_row[col])
+            _parameter_values_match(col, current_params[col], prior_row[col])
             for col in current_param_cols
         ):
             matched_positions.append(pos)
@@ -584,7 +640,10 @@ def match_prior_selection_by_parameters(
             None,
         )
 
-    if len(matched_positions) > 1:
+    preferred = _preferred_match_index(
+        [prior_totals.iloc[pos] for pos in matched_positions], current_params, current_param_cols
+    )
+    if preferred is None:
         matched_labels = [
             str(prior_labels.iloc[pos])
             for pos in matched_positions
@@ -608,7 +667,7 @@ def match_prior_selection_by_parameters(
             None,
         )
 
-    matched_pos = matched_positions[0]
+    matched_pos = matched_positions[preferred]
     matched_row = prior_totals.iloc[matched_pos]
     matched_label = (
         str(prior_labels.iloc[matched_pos])
