@@ -886,6 +886,17 @@ class TestFailClosedEdgeCases:
                 {"urls": [{"upload_time_iso_8601": "2026-12-01T12:00:00"}]},
                 id="timezone-less-timestamp",
             ),
+            pytest.param(
+                None,
+                {
+                    "urls": [
+                        {"filename": "pkg-2.0.0.tar.gz"},
+                        {"upload_time_iso_8601": "invalid"},
+                        {"upload_time_iso_8601": "2026-12-01T12:00:00"},
+                    ]
+                },
+                id="multiple-unusable-timestamps",
+            ),
         ],
     )
     def test_matching_pins_require_pypi_timestamp(self, repo, monkeypatch, capsys, error, response):
@@ -910,10 +921,9 @@ class TestFailClosedEdgeCases:
         lookup.assert_called_once()
         assert lookup.call_args.args[0].full_url == "https://pypi.org/pypi/pkg/2.0.0/json"
         assert code == 1
-        assert (
-            "pkg==2.0.0 from uv.lock: release time could not be determined"
-            in capsys.readouterr().err
-        )
+        errors = capsys.readouterr().err
+        assert "pkg==2.0.0 from uv.lock: release time could not be determined from PyPI" in errors
+        assert "Found 1 package(s)" in errors
 
     def test_matching_pins_pass_after_pypi_recovers(self, repo, monkeypatch, capsys):
         old_time = (NOW - timedelta(days=10)).isoformat()
@@ -1048,8 +1058,12 @@ class TestFailClosedEdgeCases:
             _commit_files(repo, files, f"Pin {version}")
         response = {
             "urls": [
-                {"filename": older_filename, "upload_time_iso_8601": older_time},
+                {
+                    "filename": "pkg-2.0.0-cp314-cp314-win_amd64.whl",
+                    "upload_time_iso_8601": NOW.isoformat(),
+                },
                 {"filename": filename, "upload_time_iso_8601": locked_time},
+                {"filename": older_filename, "upload_time_iso_8601": older_time},
             ]
         }
 
@@ -1060,8 +1074,11 @@ class TestFailClosedEdgeCases:
 
         assert code == expected_exit
         lookup.assert_called_once()
+        errors = capsys.readouterr().err
         if expected_exit == 1:
-            assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in capsys.readouterr().err
+            assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in errors
+        else:
+            assert errors == ""
 
     @pytest.mark.parametrize("bad", ["not-a-date", "2026-12-20T10:00:00"])
     def test_invalid_uv_lock_upload_time_is_retained_and_flagged(self, bad):
