@@ -21,6 +21,7 @@ from dashboard.components.llm_settings import (
     default_base_url,
     default_model,
     default_provider,
+    render_llm_destination_notice,
     resolve_api_key_input,
     resolve_llm_provider_config,
 )
@@ -495,6 +496,16 @@ def render_comparison_llm_panel(
         else None
     )
 
+    model = str(st.session_state.get(model_key, "")).strip() or None
+    azure_base_url = None
+    azure_api_version = None
+    if provider == "azure_openai":
+        azure_base_url = str(st.session_state.get(base_url_key, "")).strip() or None
+        azure_api_version = str(st.session_state.get(api_version_key, "")).strip() or None
+    render_llm_destination_notice(
+        provider=provider, model=model, base_url=azure_base_url, st_module=st
+    )
+
     if st.button("Compare Runs", key=f"compare_runs_btn::{run_key}"):
         with st.spinner("Generating run comparison..."):
             if cached is None or payload is None or payload.status != "success":
@@ -508,23 +519,8 @@ def render_comparison_llm_panel(
                     prior_manifest = prior_manifest_resolved
                     prior_summary = prior_summary_resolved
                     questions_key = f"{_QUESTIONS_KEY}::{run_key}"
-                    provider_key = f"{_PROVIDER_KEY}::{run_key}"
-                    base_url_key = f"{_BASE_URL_KEY}::{run_key}"
-                    api_version_key = f"{_API_VERSION_KEY}::{run_key}"
-                    model_key = f"{_MODEL_KEY}::{run_key}"
-
-                    provider = str(st.session_state.get(provider_key, default_provider())).lower()
-                    api_key_key = f"{_API_KEY_KEY}::{run_key}::{provider}"
-                    model = str(st.session_state.get(model_key, "")).strip() or None
                     raw_key = st.session_state.get(api_key_key)
                     resolved_key = resolve_api_key_input(raw_key) or default_api_key(provider)
-                    azure_base_url = None
-                    azure_api_version = None
-                    if provider == "azure_openai":
-                        azure_base_url = str(st.session_state.get(base_url_key, "")).strip() or None
-                        azure_api_version = (
-                            str(st.session_state.get(api_version_key, "")).strip() or None
-                        )
                     provider_config = resolve_llm_provider_config(
                         provider=provider,
                         model=model,

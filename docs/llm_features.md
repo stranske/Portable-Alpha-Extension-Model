@@ -18,6 +18,14 @@ endpoint with redaction is explicitly configured. This descriptor is a static
 declaration for tooling and backplane discovery; it does not enable provider
 calls or enforce sandboxing by itself.
 
+Before selecting **Explain Results**, **Compare Runs**, or **Preview** in
+Config Chat, review the provider, model, endpoint, and LangSmith tracing state
+shown in the panel. These settings can come from your environment, even when
+the API key field is blank. For proprietary data, submit only after you have
+verified that your organization authorizes the endpoint for no-train use and
+that redaction is configured for both the provider request and any enabled
+tracing.
+
 ## Install
 
 Install the optional LLM extra before using provider-backed dashboard features:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -42,6 +44,12 @@ class FakeStreamlit:
     def caption(self, message: str) -> None:
         self.messages.append(("caption", message))
 
+    def text(self, message: str) -> None:
+        self.messages.append(("text", message))
+
+    def warning(self, message: str) -> None:
+        self.messages.append(("warning", message))
+
     def info(self, message: str) -> None:
         self.messages.append(("info", message))
 
@@ -67,6 +75,7 @@ class FakeStreamlit:
         return str(self.session_state[key])
 
     def button(self, label: str, key: str | None = None) -> bool:
+        self.messages.append(("button", label))
         return self.button_value
 
     def spinner(self, text: str) -> _FakeContext:
@@ -1190,7 +1199,6 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     from types import SimpleNamespace
 
     import pa_core.llm.provider as provider_module
-    from dashboard.components import llm_settings
 
     class Prompt:
         @staticmethod
@@ -1206,14 +1214,23 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     core = importlib.import_module("pa_core.llm.compare_runs")
     env = {
         "PA_LLM_PROVIDER": "anthropic",
+        "PA_LLM_MODEL": "ambient-model",
         "OPENAI_API_KEY": "synthetic-openai",
         "CLAUDE_API_STRANSKE": "synthetic-anthropic",
         "AZURE_OPENAI_API_KEY": "synthetic-azure",
-        "PA_LLM_BASE_URL": "https://example.openai.azure.com",
+        "PA_LLM_BASE_URL": (
+            "https://synthetic-user@ambient.example.invalid/synthetic-path?q=synthetic-query"
+        ),
         "PA_LLM_API_VERSION": "2025-01-01",
     }
-    monkeypatch.setattr(llm_settings, "read_secret", env.get)
-    fake = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(comparison_module.st, "secrets", {})
+    monkeypatch.delenv("PA_STREAMLIT_API_KEY", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing-key")
+    for name in ("LANGSMITH_TRACING", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2"):
+        monkeypatch.delenv(name, raising=False)
+    fake = FakeStreamlit(button_value=False)
     run_key = "credential-switch"
     fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}"] = "synthetic-legacy-openai"
     monkeypatch.setattr(comparison_module, "st", fake)
@@ -1237,20 +1254,59 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
     captured = []
 
+    def invoke(_prompt):
+        fake.messages.append(("invoke", "comparison"))
+        return SimpleNamespace(content="Safe comparison")
+
     def factory(config):
+        fake.messages.append(("client", config.provider_name))
         captured.append(config)
-        return SimpleNamespace(invoke=lambda prompt: SimpleNamespace(content="Safe comparison"))
+        return SimpleNamespace(invoke=invoke)
 
     monkeypatch.setattr(provider_module, "create_llm", factory)
 
-    def render():
+    def render(provider, endpoint="https://ambient.example.invalid", *, invokes_client=True):
+        fake.messages.clear()
+        tracing_env = {
+            name: os.environ.get(name)
+            for name in (
+                "LANGSMITH_API_KEY",
+                "LANGSMITH_TRACING",
+                "LANGCHAIN_API_KEY",
+                "LANGCHAIN_TRACING_V2",
+            )
+        }
         comparison_module.render_comparison_llm_panel(
             summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
             manifest_data={"seed": 1},
             run_key=run_key,
         )
+        button = ("button", "Compare Runs")
+        button_index = fake.messages.index(button)
+        text = [message for kind, message in fake.messages[:button_index] if kind == "text"]
+        assert len(text) == 1
+        assert text[0].splitlines() == [
+            f"Provider: {provider}",
+            "Model: ambient-model",
+            f"Endpoint: {endpoint}",
+            "LangSmith tracing: configured",
+        ]
+        warnings = [message for kind, message in fake.messages[:button_index] if kind == "warning"]
+        assert any("no-train" in message and "redaction" in message for message in warnings)
+        assert all("synthetic-" not in message for message in text + warnings)
+        assert all(os.environ.get(name) == value for name, value in tracing_env.items())
+        expected_events = [button]
+        if invokes_client:
+            expected_events.extend([("client", provider), ("invoke", "comparison")])
+        assert [
+            event for event in fake.messages if event[0] in {"button", "client", "invoke"}
+        ] == expected_events
 
-    render()
+    render("anthropic", invokes_client=False)
+    assert captured == []
+    assert fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::anthropic"] == ""
+    fake.button_value = True
+    render("anthropic")
     assert fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] == "anthropic"
     assert captured[-1].credentials["api_key"] == "synthetic-anthropic"
     assert f"{comparison_module._API_KEY_KEY}::{run_key}" not in fake.session_state
@@ -1258,34 +1314,45 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::openai"] = (
         "synthetic-typed-openai"
     )
-    render()
+    render("openai")
     assert captured[-1].credentials["api_key"] == "synthetic-typed-openai"
     fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] = destination
+    expected_origin = "https://ambient.example.invalid"
     if destination == "azure_openai":
         # Azure has no automatic provider key in this dashboard's contract.
-        render()
+        render(destination, invokes_client=False)
         assert len(captured) == 2
+        azure_endpoint = "https://azure.example.invalid/synthetic-azure-path#synthetic-fragment"
+        expected_origin = "https://azure.example.invalid"
+        fake.session_state[f"{comparison_module._BASE_URL_KEY}::{run_key}"] = azure_endpoint
         fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::azure_openai"] = (
             "synthetic-azure"
         )
-    render()
+        fake.button_value = False
+        render(destination, expected_origin, invokes_client=False)
+        assert len(captured) == 2
+        fake.button_value = True
+    render(destination, expected_origin)
     assert captured[-1].provider_name == destination
     assert (
         captured[-1].credentials["api_key"]
         == env["CLAUDE_API_STRANSKE" if destination == "anthropic" else "AZURE_OPENAI_API_KEY"]
     )
     if destination == "azure_openai":
-        assert captured[-1].credentials["azure_endpoint"] == env["PA_LLM_BASE_URL"]
+        assert captured[-1].credentials["azure_endpoint"] == azure_endpoint
         assert captured[-1].credentials["api_version"] == env["PA_LLM_API_VERSION"]
     assert all("synthetic" not in item.data for item in fake.downloads)
     assert socket_connect_guard[0] == []
 
 
-def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_connect_guard):
+@pytest.mark.parametrize("submitted", [False, True])
+def test_tracing_only_never_constructs_comparison_client(
+    monkeypatch, socket_connect_guard, submitted
+):
     from dashboard.components import llm_settings
 
-    monkeypatch.setattr(llm_settings, "read_secret", {"LANGSMITH_API_KEY": "synthetic-tracing"}.get)
-    fake = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(llm_settings, "read_secret", os.environ.get)
+    fake = FakeStreamlit(button_value=submitted)
     monkeypatch.setattr(comparison_module, "st", fake)
     monkeypatch.setattr(comparison_module, "load_prior_manifest", lambda manifest: ({}, None))
     monkeypatch.setattr(
@@ -1295,11 +1362,21 @@ def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_con
     )
     calls = []
     monkeypatch.setattr(comparison_module, "compare_runs", lambda **kwargs: calls.append(kwargs))
-    comparison_module.render_comparison_llm_panel(
-        summary_df=pd.DataFrame({"monthly_TE": [0.02]}), manifest_data={}, run_key="tracing-only"
+    tracing_env = {"LANGSMITH_API_KEY": "synthetic-tracing"}
+    with patch.dict(os.environ, tracing_env, clear=True):
+        comparison_module.render_comparison_llm_panel(
+            summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+            manifest_data={},
+            run_key="tracing-only",
+        )
+        assert dict(os.environ) == tracing_env
+    button_index = fake.messages.index(("button", "Compare Runs"))
+    assert any(
+        kind == "text" and "LangSmith tracing: configured" in message
+        for kind, message in fake.messages[:button_index]
     )
     assert calls == []
-    assert any("No API key found" in message for _, message in fake.messages)
+    assert any("No API key found" in message for _, message in fake.messages) is submitted
     assert fake.downloads == []
     assert socket_connect_guard[0] == []
 

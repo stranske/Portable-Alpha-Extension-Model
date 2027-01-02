@@ -18,17 +18,40 @@ def _is_nonempty(value: str | None) -> bool:
     return bool(value and value.strip())
 
 
-def maybe_enable_langsmith_tracing() -> bool:
-    """Enable LangSmith-related env defaults when API key is present."""
-
+def _langsmith_tracing_allowed() -> bool:
     # The SDK can create a local RunTree while remote tracing is disabled.
     # Such an object must not become a dashboard link to an unpublished run.
     for flag in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
         value = os.getenv(flag)
         if value is not None:
-            if value.strip().lower() not in {"true", "1"}:
-                return False
-            break
+            return value.strip().lower() in {"true", "1"}
+    return True
+
+
+def langsmith_tracing_configured() -> bool:
+    """Read whether the app or SDK is configured to trace via the environment."""
+    if _langsmith_tracing_allowed() and _is_nonempty(os.getenv("LANGSMITH_API_KEY")):
+        return True
+
+    # LangChain can enable tracing independently. The SDK checks V2 flags
+    # before legacy flags and skips blank values in either namespace.
+    for flag in (
+        "LANGSMITH_TRACING_V2",
+        "LANGCHAIN_TRACING_V2",
+        "LANGSMITH_TRACING",
+        "LANGCHAIN_TRACING",
+    ):
+        value = os.getenv(flag)
+        if _is_nonempty(value):
+            return value == "true"
+    return False
+
+
+def maybe_enable_langsmith_tracing() -> bool:
+    """Enable LangSmith-related env defaults when API key is present."""
+
+    if not _langsmith_tracing_allowed():
+        return False
     global _LANGSMITH_ENABLED
     api_key = os.getenv("LANGSMITH_API_KEY")
     if not _is_nonempty(api_key):
@@ -208,6 +231,7 @@ def resolve_trace_reference(run: Any | None) -> tuple[str | None, str | None]:
 
 
 __all__ = [
+    "langsmith_tracing_configured",
     "langsmith_tracing_context",
     "maybe_enable_langsmith_tracing",
     "resolve_trace_url",

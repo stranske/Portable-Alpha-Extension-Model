@@ -35,9 +35,12 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.provider import LLMProviderConfig, effective_model_name
+from pa_core.llm.tracing import langsmith_tracing_configured
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +236,102 @@ def default_api_key(provider: str | None = None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class LLMProviderDestination:
+    """Resolved request settings shared by provider configuration and the dashboard."""
+
+    provider: str
+    model: str | None
+    base_url: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class LLMDisplayMetadata:
+    """Provider destination details suitable for the dashboard notice."""
+
+    provider: str
+    model: str
+    endpoint: str
+    langsmith_tracing_configured: bool
+
+
+def resolve_llm_destination(
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> LLMProviderDestination:
+    """Apply the dashboard's provider, model, and endpoint defaults."""
+    return LLMProviderDestination(
+        provider=(provider or default_provider()).strip().lower(),
+        model=model or default_model(),
+        base_url=base_url or default_base_url(),
+    )
+
+
+def _endpoint_origin(base_url: str) -> str:
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "Invalid endpoint URL"
+
+    if parts.scheme not in {"http", "https"} or not host or "\\" in parts.netloc:
+        return "Invalid endpoint URL"
+    if any(char.isspace() or not char.isprintable() for char in host):
+        return "Invalid endpoint URL"
+
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return f"{parts.scheme}://{authority}"
+
+
+def _langsmith_gateway_base_url() -> str | None:
+    gateway = os.getenv("LANGSMITH_GATEWAY", "")
+    if gateway.lower() in {"true", "1", "yes"}:
+        return "https://gateway.smith.langchain.com"
+    if gateway and gateway.lower() not in {"false", "0", "no"}:
+        return gateway
+    return None
+
+
+def _provider_sdk_base_url(provider: str) -> str | None:
+    # Match the provider wrappers' endpoint precedence without constructing a client.
+    if provider == "openai":
+        return (
+            os.getenv("OPENAI_API_BASE")
+            or _langsmith_gateway_base_url()
+            or os.getenv("OPENAI_BASE_URL")
+        )
+    if provider == "anthropic":
+        return (
+            os.getenv("ANTHROPIC_API_URL")
+            or os.getenv("ANTHROPIC_BASE_URL")
+            or _langsmith_gateway_base_url()
+        )
+    return None
+
+
+def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDisplayMetadata:
+    """Build display metadata without resolving a provider key or starting tracing."""
+    base_url = destination.base_url or _provider_sdk_base_url(destination.provider)
+
+    if base_url:
+        endpoint = _endpoint_origin(base_url)
+    elif destination.provider == "azure_openai":
+        endpoint = "Azure endpoint required"
+    else:
+        endpoint = "Provider SDK default endpoint"
+    return LLMDisplayMetadata(
+        provider=destination.provider,
+        model=effective_model_name(destination.provider, destination.model),
+        endpoint=endpoint,
+        langsmith_tracing_configured=langsmith_tracing_configured(),
+    )
+
+
 def resolve_llm_provider_config(
     *,
     provider: str | None = None,
@@ -277,9 +376,8 @@ def resolve_llm_provider_config(
         guidance on which env var to set but **never** includes the key
         value itself.
     """
-    resolved_provider = (provider or default_provider()).strip().lower()
-
-    resolved_model = model or default_model()
+    destination = resolve_llm_destination(provider=provider, model=model, base_url=base_url)
+    resolved_provider = destination.provider
 
     # Key resolution: explicit → resolve input → default
     resolved_key = resolve_api_key_input(api_key) or default_api_key(resolved_provider)
@@ -292,7 +390,7 @@ def resolve_llm_provider_config(
             f"in the dashboard settings."
         )
 
-    resolved_base_url = base_url or default_base_url()
+    resolved_base_url = destination.base_url
     resolved_api_version = api_version or default_api_version()
     resolved_org = org or default_org()
 
@@ -330,14 +428,39 @@ def resolve_llm_provider_config(
     return LLMProviderConfig(
         provider_name=resolved_provider,
         credentials=credentials,
-        model_name=resolved_model,
+        model_name=destination.model,
         client_kwargs=client_kwargs,
     )
 
 
 # ---------------------------------------------------------------------------
-# Shared Streamlit expander widget helper
+# Shared Streamlit controls
 # ---------------------------------------------------------------------------
+
+
+def render_llm_destination_notice(
+    *,
+    provider: str,
+    model: str | None = None,
+    base_url: str | None = None,
+    st_module: Any,
+) -> None:
+    """Show the effective destination and data-handling requirements before submission."""
+    destination = resolve_llm_destination(provider=provider, model=model, base_url=base_url)
+    metadata = build_llm_display_metadata(destination)
+    tracing = "configured" if metadata.langsmith_tracing_configured else "not configured"
+    st_module.warning(
+        "This action can send data to the configured provider. Before submitting proprietary "
+        "data, verify that the endpoint is authorized for no-train use and that redaction is "
+        "configured."
+    )
+    # Render configured values as plain text so Markdown in a model or hostname is inert.
+    st_module.text(
+        f"Provider: {metadata.provider}\n"
+        f"Model: {metadata.model}\n"
+        f"Endpoint: {metadata.endpoint}\n"
+        f"LangSmith tracing: {tracing}"
+    )
 
 
 def render_llm_settings_expander(
@@ -468,6 +591,9 @@ __all__ = [
     "ENV_PROVIDER",
     "ENV_STREAMLIT_API_KEY",
     "DEFAULT_PROVIDER",
+    "LLMDisplayMetadata",
+    "LLMProviderDestination",
+    "build_llm_display_metadata",
     "default_api_key",
     "default_api_version",
     "default_base_url",
@@ -476,8 +602,10 @@ __all__ = [
     "default_provider",
     "default_streamlit_api_key",
     "read_secret",
+    "render_llm_destination_notice",
     "render_llm_settings_expander",
     "resolve_api_key_input",
+    "resolve_llm_destination",
     "resolve_llm_provider_config",
     "sanitize_api_key",
 ]

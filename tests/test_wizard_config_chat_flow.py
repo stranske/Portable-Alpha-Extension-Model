@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 from copy import deepcopy
@@ -1271,18 +1272,57 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
 
     fleet_path = tmp_path / "fleet.ndjson"
     monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
-    monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
+    ambient_key = "synthetic-wizard-ambient-key"
+    env = {
+        "PA_LLM_PROVIDER": "openai",
+        "OPENAI_API_KEY": ambient_key,
+        "PA_LLM_MODEL": "ambient-wizard-model",
+        "PA_LLM_BASE_URL": (
+            "https://synthetic-user@wizard.example.invalid/synthetic-path?q=synthetic-query"
+        ),
+    }
+    monkeypatch.setattr(st, "secrets", {})
+    for name in ("PA_STREAMLIT_API_KEY", "CLAUDE_API_STRANSKE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing-key")
+    for name in ("LANGSMITH_TRACING", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setitem(
         sys.modules, "langchain_core.prompts", SimpleNamespace(ChatPromptTemplate=_FakePrompt)
     )
 
     captured_configs: list[Any] = []
     downloads: list[str] = []
+    events: list[str] = []
+    original_text = st.text
+    original_warning = st.warning
+    original_button = st.button
+
+    def _record_notice(body, *args, **kwargs):
+        if "LangSmith tracing:" in body:
+            events.append("notice")
+        return original_text(body, *args, **kwargs)
+
+    def _record_policy_warning(body, *args, **kwargs):
+        if "no-train" in body and "redaction" in body:
+            events.append("policy warning")
+        return original_warning(body, *args, **kwargs)
+
+    def _record_preview_button(label, *args, **kwargs):
+        if kwargs.get("key") == "wizard_config_chat_preview_btn":
+            events.append("preview button")
+        return original_button(label, *args, **kwargs)
 
     def _recording_create_llm(provider_config: Any) -> Any:
+        events.append("client")
         captured_configs.append(provider_config)
-        return SimpleNamespace(
-            invoke=lambda _prompt: SimpleNamespace(
+
+        def invoke(_prompt):
+            events.append("invoke")
+            return SimpleNamespace(
                 content=json.dumps(
                     {
                         "patch": {"set": {"n_simulations": 5000}},
@@ -1291,7 +1331,8 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
                     }
                 )
             )
-        )
+
+        return SimpleNamespace(invoke=invoke)
 
     def _capture_download_button(label: str, data: Any, *args: Any, **kwargs: Any) -> bool:
         downloads.append(str(data))
@@ -1299,32 +1340,80 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
 
     monkeypatch.setattr(pa_llm, "create_llm", _recording_create_llm)
     monkeypatch.setattr(st, "download_button", _capture_download_button)
+    monkeypatch.setattr(st, "text", _record_notice)
+    monkeypatch.setattr(st, "warning", _record_policy_warning)
+    monkeypatch.setattr(st, "button", _record_preview_button)
 
     openai_key = "synthetic-wizard-openai-key"
     anthropic_key = "synthetic-wizard-anthropic-key"
     azure_key = "synthetic-wizard-azure-key"
-    all_keys = (openai_key, anthropic_key, azure_key)
+    all_keys = (ambient_key, openai_key, anthropic_key, azure_key)
 
     app = AppTest.from_file(_WIZARD_PAGE_PATH)
     app.session_state["wizard_step"] = 5
     app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
     app = app.run(timeout=60)
     assert not app.exception
+    notice_events = ["notice", "policy warning"]
+    assert sorted(events[:-1]) == notice_events
+    assert events[-1] == "preview button"
+    assert captured_configs == []
+    assert (
+        not {"LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING"} & os.environ.keys()
+    )
+    assert os.environ.get("LANGSMITH_API_KEY") == "synthetic-tracing-key"
 
-    # Enter OpenAI key & model through rendered Config Chat widgets and preview.
-    app.text_input(key="wizard_config_chat_api_key::openai").input(openai_key).run(timeout=60)
-    app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
+    def assert_notice(provider, model, endpoint):
+        notice = next(item for item in app.sidebar.text if "LangSmith tracing:" in item.value)
+        warning = next(
+            item
+            for item in app.sidebar.warning
+            if "no-train" in item.value and "redaction" in item.value
+        )
+        preview_button = app.sidebar.button(key="wizard_config_chat_preview_btn")
+        sidebar_order = list(app.sidebar)
+        assert sidebar_order.index(notice) < sidebar_order.index(preview_button)
+        assert sidebar_order.index(warning) < sidebar_order.index(preview_button)
+        assert "synthetic-" not in notice.value
+        assert "synthetic-" not in warning.value
+        assert notice.value.splitlines() == [
+            f"Provider: {provider}",
+            f"Model: {model}",
+            f"Endpoint: {endpoint}",
+            "LangSmith tracing: configured",
+        ]
+
+    assert_notice("openai", "ambient-wizard-model", "https://wizard.example.invalid")
+
+    def submit_preview(*, invokes_client=True):
+        events.clear()
+        result = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+        assert not result.exception
+        shown, calls = events[: len(notice_events)], events[len(notice_events) :]
+        assert sorted(shown) == notice_events
+        assert calls == (
+            ["preview button", "client", "invoke"] if invokes_client else ["preview button"]
+        )
+        return result
+
+    # Submit with the ambient key and model while both widgets are empty.
+    assert app.text_input(key="wizard_config_chat_api_key::openai").value == ""
+    assert app.text_input(key="wizard_config_chat_model").value == ""
     app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION).run(
         timeout=60
     )
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
+    assert_notice("openai", "ambient-wizard-model", "https://wizard.example.invalid")
     assert len(captured_configs) == 1
     assert captured_configs[-1].provider_name == "openai"
-    assert captured_configs[-1].model_name == "gpt-4o-mini"
-    assert captured_configs[-1].credentials["api_key"] == openai_key
+    assert captured_configs[-1].model_name == env["PA_LLM_MODEL"]
+    assert captured_configs[-1].credentials["api_key"] == ambient_key
+    assert captured_configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
+    monkeypatch.delenv("PA_LLM_BASE_URL")
     assert "azure_endpoint" not in captured_configs[-1].credentials
     assert "api_version" not in captured_configs[-1].credentials
+    app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
+    app.text_input(key="wizard_config_chat_api_key::openai").input(openai_key).run(timeout=60)
 
     # Apply preview so a history snapshot is recorded.
     app = app.button(key="wizard_config_chat_apply").click().run(timeout=60)
@@ -1332,22 +1421,41 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert len(app.session_state["wizard_config_chat_history"]) == 1
 
     # Switch to Anthropic: OpenAI key must not carry over or reach create_llm.
+    monkeypatch.delenv("ANTHROPIC_API_URL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://anthropic.example.invalid/synthetic-path")
     app = app.selectbox(key="wizard_config_chat_provider").select("anthropic").run(timeout=60)
     assert not app.exception
+    assert_notice("anthropic", "gpt-4o-mini", "https://anthropic.example.invalid")
     assert app.text_input(key="wizard_config_chat_api_key::anthropic").value == ""
 
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    env_before_preview = dict(os.environ)
+    app = submit_preview(invokes_client=False)
+    changed_tracing_vars = [
+        name
+        for name in sorted(env_before_preview.keys() | os.environ.keys())
+        if name.startswith(("LANGSMITH_", "LANGCHAIN_"))
+        and env_before_preview.get(name) != os.environ.get(name)
+    ]
+    assert not changed_tracing_vars
     assert len(captured_configs) == 1
     missing_key_preview = app.session_state["wizard_config_chat_preview"]
     assert "missing_key" in missing_key_preview["risk_flags"]
     assert missing_key_preview["llm_notice"]
+    assert missing_key_preview["patch"]["set"]["n_simulations"] == 5000
     assert any("API key" in item.value for item in app.info)
 
-    # Enter an Anthropic key through the rendered widget and verify it reaches create_llm.
-    app.text_input(key="wizard_config_chat_api_key::anthropic").input(anthropic_key).run(timeout=60)
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    # Changing the SDK endpoint is visible before the next preview is submitted.
+    monkeypatch.setenv(
+        "ANTHROPIC_BASE_URL", "https://updated-anthropic.example.invalid/synthetic-path"
+    )
+    app = (
+        app.text_input(key="wizard_config_chat_api_key::anthropic")
+        .input(anthropic_key)
+        .run(timeout=60)
+    )
+    assert_notice("anthropic", "gpt-4o-mini", "https://updated-anthropic.example.invalid")
+    assert len(captured_configs) == 1
+    app = submit_preview()
     assert len(captured_configs) == 2
     assert captured_configs[-1].provider_name == "anthropic"
     assert captured_configs[-1].credentials["api_key"] == anthropic_key
@@ -1357,18 +1465,25 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app = app.selectbox(key="wizard_config_chat_provider").select("azure_openai").run(timeout=60)
     assert not app.exception
     app.text_input(key="wizard_config_chat_api_key::azure_openai").input(azure_key).run(timeout=60)
-    app.text_input(key="wizard_config_chat_base_url").input(
-        "https://wizard-azure.example.invalid"
-    ).run(timeout=60)
+    azure_endpoint = "https://wizard-azure.example.invalid/synthetic-path#synthetic-fragment"
+    app.text_input(key="wizard_config_chat_base_url").input(azure_endpoint).run(timeout=60)
     app.text_input(key="wizard_config_chat_api_version").input("2025-01-01").run(timeout=60)
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+    assert_notice("azure_openai", "gpt-4o-mini", "https://wizard-azure.example.invalid")
+    azure_endpoint = (
+        "https://synthetic-user@updated-azure.example.invalid/synthetic-path?q=synthetic-query"
+    )
+    events.clear()
+    app = app.text_input(key="wizard_config_chat_base_url").input(azure_endpoint).run(timeout=60)
     assert not app.exception
+    assert_notice("azure_openai", "gpt-4o-mini", "https://updated-azure.example.invalid")
+    assert sorted(events[:-1]) == notice_events
+    assert events[-1] == "preview button"
+    assert len(captured_configs) == 2
+    app = submit_preview()
     assert len(captured_configs) == 3
     assert captured_configs[-1].provider_name == "azure_openai"
     assert captured_configs[-1].credentials["api_key"] == azure_key
-    assert captured_configs[-1].credentials["azure_endpoint"] == (
-        "https://wizard-azure.example.invalid"
-    )
+    assert captured_configs[-1].credentials["azure_endpoint"] == azure_endpoint
     assert captured_configs[-1].credentials["api_version"] == "2025-01-01"
 
     # Switch back to OpenAI: saved OpenAI override returns, Azure fields disappear and are not sent.
@@ -1377,8 +1492,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert app.text_input(key="wizard_config_chat_api_key::openai").value == openai_key
     assert not any(widget.key == "wizard_config_chat_base_url" for widget in app.text_input)
     assert not any(widget.key == "wizard_config_chat_api_version" for widget in app.text_input)
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 4
     assert captured_configs[-1].provider_name == "openai"
     assert captured_configs[-1].credentials["api_key"] == openai_key
@@ -1391,19 +1505,13 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app = app.selectbox(key="wizard_config_chat_provider").select("azure_openai").run(timeout=60)
     assert not app.exception
     assert app.text_input(key="wizard_config_chat_api_key::azure_openai").value == azure_key
-    assert (
-        app.text_input(key="wizard_config_chat_base_url").value
-        == "https://wizard-azure.example.invalid"
-    )
+    assert app.text_input(key="wizard_config_chat_base_url").value == azure_endpoint
     assert app.text_input(key="wizard_config_chat_api_version").value == "2025-01-01"
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 5
     assert captured_configs[-1].provider_name == "azure_openai"
     assert captured_configs[-1].credentials["api_key"] == azure_key
-    assert captured_configs[-1].credentials["azure_endpoint"] == (
-        "https://wizard-azure.example.invalid"
-    )
+    assert captured_configs[-1].credentials["azure_endpoint"] == azure_endpoint
     assert captured_configs[-1].credentials["api_version"] == "2025-01-01"
 
     # Trigger Wizard YAML download and assert no entered key appears in any persisted/exported sink.
@@ -1418,7 +1526,15 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     history_text = repr(app.session_state["wizard_config_chat_history"])
     rendered_text = "\n".join(
         item.value
-        for group in (app.info, app.warning, app.error, app.markdown, app.code, app.caption)
+        for group in (
+            app.info,
+            app.warning,
+            app.error,
+            app.markdown,
+            app.code,
+            app.caption,
+            app.text,
+        )
         for item in group
     )
     download_text = "\n".join(downloads)
