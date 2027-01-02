@@ -14,6 +14,7 @@ import subprocess
 import sys
 import venv
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict
 
@@ -169,7 +170,14 @@ def _has_cached_langsmith_client() -> bool:
             try:
                 if getter() is not None:
                     return True
+            except LookupError:
+                return False
             except Exception:
+                warnings.warn(
+                    "_has_cached_langsmith_client could not inspect LangSmith context client",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return False
     return False
 
@@ -249,18 +257,9 @@ def flush_langsmith_client() -> None:
         _context._CLIENT.set(None)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_langsmith_tracing_state(request: pytest.FixtureRequest):
-    """Prevent LangSmith env vars, caches, and background clients leaking across tests.
-
-    Tests calling ``maybe_enable_langsmith_tracing()`` write ``LANGCHAIN_API_KEY`` and
-    ``LANGCHAIN_TRACING_V2`` directly into ``os.environ``, which ``monkeypatch.delenv``
-    does not remove on teardown when those variables were initially absent. Similarly,
-    ``langsmith.utils.get_env_var`` caches env lookups across tests. If either leaks into
-    a later test that invokes real ``langchain_core`` runnables, LangChain constructs a
-    cached ``langsmith.Client`` whose background thread attempts outbound HTTPS calls to
-    ``api.smith.langchain.com`` and trips ``socket_connect_guard``.
-    """
+@contextmanager
+def _isolate_langsmith_tracing_state_ctx(request: pytest.FixtureRequest):
+    """Core isolation lifecycle for ``_isolate_langsmith_tracing_state``."""
     is_live_llm = request.node.get_closest_marker("live_llm") is not None
     saved_env = {name: os.environ.get(name) for name in _LANGSMITH_ISOLATED_ENV_VARS}
     tracing_mod = sys.modules.get("pa_core.llm.tracing")
@@ -286,6 +285,22 @@ def _isolate_langsmith_tracing_state(request: pytest.FixtureRequest):
         if tracing_mod is not None and hasattr(tracing_mod, "_LANGSMITH_ENABLED"):
             tracing_mod._LANGSMITH_ENABLED = saved_tracing_flag if had_tracing_flag else None
         _clear_langsmith_env_cache()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_langsmith_tracing_state(request: pytest.FixtureRequest):
+    """Prevent LangSmith env vars, caches, and background clients leaking across tests.
+
+    Tests calling ``maybe_enable_langsmith_tracing()`` write ``LANGCHAIN_API_KEY`` and
+    ``LANGCHAIN_TRACING_V2`` directly into ``os.environ``, which ``monkeypatch.delenv``
+    does not remove on teardown when those variables were initially absent. Similarly,
+    ``langsmith.utils.get_env_var`` caches env lookups across tests. If either leaks into
+    a later test that invokes real ``langchain_core`` runnables, LangChain constructs a
+    cached ``langsmith.Client`` whose background thread attempts outbound HTTPS calls to
+    ``api.smith.langchain.com`` and trips ``socket_connect_guard``.
+    """
+    with _isolate_langsmith_tracing_state_ctx(request):
+        yield
 
 
 @pytest.fixture

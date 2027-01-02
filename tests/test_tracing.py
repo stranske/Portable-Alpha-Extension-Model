@@ -7,6 +7,7 @@ import importlib
 import importlib.metadata
 import json
 import os
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,12 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import disable_langsmith_sdk_tracing, flush_langsmith_client
+from tests.conftest import (
+    _has_cached_langsmith_client,
+    _isolate_langsmith_tracing_state_ctx,
+    disable_langsmith_sdk_tracing,
+    flush_langsmith_client,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -254,6 +260,119 @@ def test_flush_langsmith_client_warns_on_close_failure(monkeypatch: pytest.Monke
 
     with pytest.warns(UserWarning, match="failed to close a LangSmith client"):
         flush_langsmith_client()
+
+
+def test_has_cached_langsmith_client_warns_on_unexpected_context_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_run_trees = SimpleNamespace(_CLIENT=None)
+    fake_context = SimpleNamespace(
+        _GLOBAL_CLIENT=None,
+        _CLIENT=SimpleNamespace(get=lambda: (_ for _ in ()).throw(LookupError("unset"))),
+    )
+    monkeypatch.setitem(sys.modules, "langsmith.run_trees", fake_run_trees)
+    monkeypatch.setitem(sys.modules, "langsmith._internal._context", fake_context)
+    assert _has_cached_langsmith_client() is False
+
+    fake_context._CLIENT = SimpleNamespace(get=lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.warns(UserWarning, match="could not inspect LangSmith context client"):
+        assert _has_cached_langsmith_client() is False
+
+    fake_context._CLIENT = SimpleNamespace(get=lambda: object())
+    assert _has_cached_langsmith_client() is True
+
+
+def test_isolate_langsmith_tracing_state_clears_and_restores_for_unmarked_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa_core.llm.tracing as tracing
+
+    closed: list[str] = []
+    cached = SimpleNamespace(close=lambda **kwargs: closed.append("cached"))
+    fake_run_trees = SimpleNamespace(_CLIENT=None)
+    fake_context = SimpleNamespace(
+        _GLOBAL_CLIENT=None,
+        _CLIENT=SimpleNamespace(get=lambda: None, set=lambda _v: None),
+    )
+    fake_internal = SimpleNamespace(_context=fake_context)
+    fake_langsmith = SimpleNamespace(run_trees=fake_run_trees, _internal=fake_internal)
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "preexisting-key")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", False)
+    monkeypatch.setitem(sys.modules, "langsmith", fake_langsmith)
+    monkeypatch.setitem(sys.modules, "langsmith.run_trees", fake_run_trees)
+    monkeypatch.setitem(sys.modules, "langsmith._internal", fake_internal)
+    monkeypatch.setitem(sys.modules, "langsmith._internal._context", fake_context)
+
+    unmarked_request = SimpleNamespace(node=SimpleNamespace(get_closest_marker=lambda _name: None))
+    with _isolate_langsmith_tracing_state_ctx(unmarked_request):
+        assert "LANGSMITH_API_KEY" not in os.environ
+        assert "LANGSMITH_TRACING" not in os.environ
+        assert "LANGCHAIN_API_KEY" not in os.environ
+        assert "LANGCHAIN_TRACING_V2" not in os.environ
+
+        os.environ["LANGSMITH_API_KEY"] = "mutated-during-test"
+        os.environ["LANGCHAIN_API_KEY"] = "leaked-during-test"
+        os.environ["LANGCHAIN_TRACING_V2"] = "true"
+        tracing._LANGSMITH_ENABLED = True
+        fake_run_trees._CLIENT = cached
+
+    assert os.environ.get("LANGSMITH_API_KEY") == "preexisting-key"
+    assert os.environ.get("LANGSMITH_TRACING") == "true"
+    assert "LANGCHAIN_API_KEY" not in os.environ
+    assert "LANGCHAIN_TRACING_V2" not in os.environ
+    assert tracing._LANGSMITH_ENABLED is False
+    assert closed == ["cached"]
+    assert fake_run_trees._CLIENT is None
+
+
+def test_isolate_langsmith_tracing_state_preserves_env_for_live_llm_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pa_core.llm.tracing as tracing
+
+    closed: list[str] = []
+    cached = SimpleNamespace(close=lambda **kwargs: closed.append("cached"))
+    fake_run_trees = SimpleNamespace(_CLIENT=cached)
+    fake_context = SimpleNamespace(
+        _GLOBAL_CLIENT=None,
+        _CLIENT=SimpleNamespace(get=lambda: None, set=lambda _v: None),
+    )
+    fake_internal = SimpleNamespace(_context=fake_context)
+    fake_langsmith = SimpleNamespace(run_trees=fake_run_trees, _internal=fake_internal)
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "live-key")
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", False)
+    monkeypatch.setitem(sys.modules, "langsmith", fake_langsmith)
+    monkeypatch.setitem(sys.modules, "langsmith.run_trees", fake_run_trees)
+    monkeypatch.setitem(sys.modules, "langsmith._internal", fake_internal)
+    monkeypatch.setitem(sys.modules, "langsmith._internal._context", fake_context)
+
+    live_request = SimpleNamespace(
+        node=SimpleNamespace(
+            get_closest_marker=lambda name: (
+                SimpleNamespace(name=name) if name == "live_llm" else None
+            )
+        )
+    )
+    with _isolate_langsmith_tracing_state_ctx(live_request):
+        assert os.environ.get("LANGSMITH_API_KEY") == "live-key"
+        assert os.environ.get("LANGSMITH_TRACING") == "true"
+        os.environ["LANGCHAIN_API_KEY"] = "live-session-key"
+        tracing._LANGSMITH_ENABLED = True
+
+    assert os.environ.get("LANGSMITH_API_KEY") == "live-key"
+    assert os.environ.get("LANGSMITH_TRACING") == "true"
+    assert "LANGCHAIN_API_KEY" not in os.environ
+    assert tracing._LANGSMITH_ENABLED is False
+    assert closed == []
+    assert fake_run_trees._CLIENT is cached
 
 
 def test_capture_sdk_run_identity_records_session_id() -> None:
