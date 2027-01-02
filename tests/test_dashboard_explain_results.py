@@ -202,7 +202,7 @@ def test_results_page_explain_panel_error_reports_type_and_logs_without_marker(c
     module["_render_explain_results"].__globals__["render_explain_results_panel"] = _raise
     module["_render_explain_results"].__globals__["st"] = fake_st
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         module["_render_explain_results"](
             summary=pd.DataFrame({"x": [1.0]}),
             manifest_data={"seed": 1},
@@ -220,6 +220,7 @@ def test_results_page_explain_panel_error_reports_type_and_logs_without_marker(c
     assert len(caplog.records) == 1
     record = caplog.records[0]
     assert record.name == module["logger"].name
+    assert record.levelno == logging.WARNING
     assert record.exc_info is None
     assert record.exc_text is None
     assert record.stack_info is None
@@ -247,7 +248,7 @@ def test_results_page_catches_escaping_keyerror_from_explain_panel_component(
     ] = explain_module.render_explain_results_panel
     module["_render_explain_results"].__globals__["st"] = fake_st
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         module["_render_explain_results"](
             summary=pd.DataFrame({"monthly_TE": [0.01]}),
             manifest_data={"seed": 1},
@@ -270,6 +271,7 @@ def test_results_page_catches_escaping_keyerror_from_explain_panel_component(
     assert len(caplog.records) == 1
     record = caplog.records[0]
     assert record.name == module["logger"].name
+    assert record.levelno == logging.WARNING
     assert record.exc_info is None
     assert record.exc_text is None
     assert record.stack_info is None

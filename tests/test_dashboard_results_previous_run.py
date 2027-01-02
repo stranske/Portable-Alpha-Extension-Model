@@ -342,6 +342,7 @@ def test_main_reaches_comparison_panel_after_explain_panel_keyerror(tmp_path, ca
 
     fake_st = _ResultsStreamlit()
     marker = "synthetic-results-page-explain-keyerror-2720"
+    exc_str = str(KeyError(marker))
     comparison_calls: list[dict[str, object]] = []
     panel_render_calls: list[dict[str, object]] = []
     render_comparison = module["_render_comparison_panel"]
@@ -367,7 +368,7 @@ def test_main_reaches_comparison_panel_after_explain_panel_keyerror(tmp_path, ca
     main.__globals__["_render_explain_results"] = module["_render_explain_results"]
     main.__globals__["render_explain_results_panel"] = _raise_explain_keyerror
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG, logger=module["logger"].name):
         main()
 
     assert len(comparison_calls) == 1
@@ -378,11 +379,18 @@ def test_main_reaches_comparison_panel_after_explain_panel_keyerror(tmp_path, ca
     assert fake_st.downloads == ["Download XLSX"]
     assert any("KeyError" in warning for warning in fake_st.warnings)
     assert all("install" not in msg.lower() for msg in fake_st.warnings + fake_st.infos)
-    assert all(marker not in msg for msg in fake_st.warnings + fake_st.infos)
+    assert all(marker not in msg and exc_str not in msg for msg in fake_st.warnings + fake_st.infos)
     assert len(caplog.records) == 1
-    assert caplog.records[0].exc_info is None
-    assert "KeyError" in caplog.records[0].getMessage()
-    assert marker not in caplog.text
+    record = caplog.records[0]
+    assert record.name == module["logger"].name
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert record.exc_text is None
+    assert record.stack_info is None
+    assert "KeyError" in record.getMessage()
+    for log_field in (record.getMessage(), str(record.msg), repr(record.args), caplog.text):
+        assert marker not in log_field
+        assert exc_str not in log_field
 
 
 def test_main_binds_cards_and_panels_to_selected_combination_in_both_row_orders(tmp_path) -> None:
