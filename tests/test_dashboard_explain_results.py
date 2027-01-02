@@ -68,6 +68,9 @@ class FakeStreamlit:
     def info(self, message: str) -> None:
         self.messages.append(("info", message))
 
+    def warning(self, message: str) -> None:
+        self.messages.append(("warning", message))
+
     def error(self, message: str) -> None:
         self.messages.append(("error", message))
 
@@ -176,6 +179,7 @@ def test_results_page_llm_fallback_message(monkeypatch) -> None:
 def test_results_page_explain_panel_error_reports_type_and_logs_without_marker(caplog) -> None:
     module = runpy.run_path(str(Path("dashboard/pages/4_Results.py")))
     marker = "synthetic-explain-panel-keyerror-marker-2720"
+    exc_str = str(KeyError(marker))
 
     class _PageFakeSt:
         def __init__(self) -> None:
@@ -205,21 +209,74 @@ def test_results_page_explain_panel_error_reports_type_and_logs_without_marker(c
             xlsx="Outputs.xlsx",
         )
 
+    assert [kind for kind, _ in fake_st.messages] == ["warning"]
     rendered = [message for _, message in fake_st.messages]
-    assert rendered
     assert all("install" not in message.lower() for message in rendered)
     assert all(".[llm]" not in message.lower() for message in rendered)
+    assert all("llm features unavailable" not in message.lower() for message in rendered)
     assert any("KeyError" in message for message in rendered)
-    assert all(marker not in message for message in rendered)
+    assert all(marker not in message and exc_str not in message for message in rendered)
 
     assert len(caplog.records) == 1
     record = caplog.records[0]
     assert record.name == module["logger"].name
     assert record.exc_info is None
     assert record.exc_text is None
+    assert record.stack_info is None
     assert "KeyError" in record.getMessage()
-    assert marker not in record.getMessage()
-    assert marker not in caplog.text
+    for log_field in (record.getMessage(), str(record.msg), repr(record.args), caplog.text):
+        assert marker not in log_field
+        assert exc_str not in log_field
+
+
+def test_results_page_catches_escaping_keyerror_from_explain_panel_component(
+    monkeypatch, caplog
+) -> None:
+    module = runpy.run_path(str(Path("dashboard/pages/4_Results.py")))
+    marker = "synthetic-explain-component-escape-marker-2720"
+    exc_str = str(KeyError(marker))
+    fake_st = FakeStreamlit(button_value=False)
+
+    def _raise_fingerprint(*args: Any, **kwargs: Any) -> str:
+        raise KeyError(marker)
+
+    monkeypatch.setattr(explain_module, "st", fake_st)
+    monkeypatch.setattr(explain_module, "_payload_fingerprint", _raise_fingerprint)
+    module["_render_explain_results"].__globals__[
+        "render_explain_results_panel"
+    ] = explain_module.render_explain_results_panel
+    module["_render_explain_results"].__globals__["st"] = fake_st
+
+    with caplog.at_level(logging.WARNING):
+        module["_render_explain_results"](
+            summary=pd.DataFrame({"monthly_TE": [0.01]}),
+            manifest_data={"seed": 1},
+            xlsx="Outputs.xlsx",
+        )
+
+    warnings = [message for kind, message in fake_st.messages if kind == "warning"]
+    infos = [message for kind, message in fake_st.messages if kind == "info"]
+    assert warnings
+    assert infos == []
+    assert any("KeyError" in message for message in warnings)
+    assert all(
+        "install" not in message.lower()
+        and ".[llm]" not in message.lower()
+        and marker not in message
+        and exc_str not in message
+        for _, message in fake_st.messages
+    )
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.name == module["logger"].name
+    assert record.exc_info is None
+    assert record.exc_text is None
+    assert record.stack_info is None
+    assert "KeyError" in record.getMessage()
+    for log_field in (record.getMessage(), str(record.msg), repr(record.args), caplog.text):
+        assert marker not in log_field
+        assert exc_str not in log_field
 
 
 def test_render_explain_results_panel_reports_missing_llm_extra(monkeypatch) -> None:
