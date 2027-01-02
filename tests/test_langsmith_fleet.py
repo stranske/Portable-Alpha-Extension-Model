@@ -61,16 +61,54 @@ def test_build_fleet_record_hashes_domain_metadata() -> None:
     assert "output text" not in json.dumps(record)
 
 
-def test_build_fleet_record_contains_required_contract_fields_when_context_sparse() -> None:
-    record = build_fleet_record(FleetContext(operation="config-patch", status="no_secret"))
+@pytest.mark.parametrize(
+    ("context", "expected_delta"),
+    [
+        pytest.param(
+            FleetContext(operation="config-patch", status="no_secret"),
+            0.0,
+            id="sparse-config-chat",
+        ),
+        pytest.param(
+            FleetContext(
+                operation="run-comparison", metric_delta=0.0, validation_status="generated"
+            ),
+            0.0,
+            id="unchanged-comparison",
+        ),
+        pytest.param(
+            FleetContext(
+                operation="run-comparison", status="withheld", validation_status="withheld"
+            ),
+            None,
+            id="withheld-comparison",
+        ),
+        pytest.param(
+            FleetContext(
+                operation="result-explanation", status="no_secret", validation_status="withheld"
+            ),
+            None,
+            id="withheld-explanation-no-secret",
+        ),
+    ],
+)
+def test_build_fleet_record_contains_required_contract_fields(
+    context: FleetContext, expected_delta: float | None
+) -> None:
+    record = build_fleet_record(context)
 
     assert record["schema_version"] == "langsmith-fleet/v1"
     assert record["surface"] == "scenario-analysis"
     assert record["run_id"]
     assert record["github_issue"] == "stranske/Portable-Alpha-Extension-Model#1802"
-    assert set(["scenario_id", "config_hash", "seed", "metric_delta"]).issubset(record["domain"])
-    assert record["domain"]["scenario_id"]
-    assert record["domain"]["config_hash"]
+    domain = record["domain"]
+    assert {"scenario_id", "config_hash", "seed", "metric_delta"}.issubset(domain)
+    assert domain["scenario_id"]
+    assert domain["config_hash"]
+    assert domain["seed"] == "unknown"
+    assert domain.get("validation_status") == context.validation_status
+    assert domain["metric_delta"] == expected_delta
+    assert type(domain["metric_delta"]) is type(expected_delta)
 
 
 def test_append_fleet_records_retains_recent_records(tmp_path) -> None:
