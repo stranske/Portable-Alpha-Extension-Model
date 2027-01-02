@@ -23,6 +23,7 @@ from dashboard.components.config_chat import render_config_chat_panel
 from dashboard.components.llm_settings import (
     default_api_key,
     default_provider,
+    render_llm_destination_notice,
     render_llm_settings_expander,
     resolve_api_key_input,
     resolve_llm_provider_config,
@@ -595,9 +596,15 @@ def _revert_config_chat_change() -> tuple[bool, str]:
 
 
 def _render_config_chat_sidebar() -> None:
-    render_llm_settings_expander(
+    settings = render_llm_settings_expander(
         key_prefix="wizard_config_chat",
         include_azure_fields=True,
+        st_module=st,
+    )
+    render_llm_destination_notice(
+        provider=settings["provider"],
+        model=settings["model"],
+        base_url=settings["base_url"],
         st_module=st,
     )
     render_config_chat_panel(
