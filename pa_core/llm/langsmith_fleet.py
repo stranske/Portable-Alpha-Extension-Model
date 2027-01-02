@@ -100,6 +100,10 @@ def build_fleet_record(context: FleetContext) -> dict[str, Any]:
         "error_category": context.error_category,
         **dict(context.extra),
     }
+    filtered_domain = _drop_none(domain)
+    if context.validation_status == "withheld":
+        filtered_domain["metric_delta"] = None
+
     return _drop_none(
         {
             "schema_version": FLEET_SCHEMA,
@@ -115,7 +119,7 @@ def build_fleet_record(context: FleetContext) -> dict[str, Any]:
             "trace_id": context.trace_id,
             "trace_url": context.trace_url,
             "latency_ms": context.latency_ms,
-            "domain": _drop_none(domain),
+            "domain": filtered_domain,
         }
     )
 
