@@ -915,6 +915,38 @@ class TestFailClosedEdgeCases:
             in capsys.readouterr().err
         )
 
+    def test_matching_pins_pass_after_pypi_recovers(self, repo, monkeypatch, capsys):
+        old_time = (NOW - timedelta(days=10)).isoformat()
+        for version in ("1.0.0", "2.0.0"):
+            _commit_files(
+                repo,
+                {
+                    "uv.lock": _uv_lock(version, old_time),
+                    "requirements.lock": f"pkg=={version}\n",
+                },
+                f"Pin {version}",
+            )
+
+        args = ("--base-commit", "HEAD^", "--head-commit", "HEAD", "--verbose")
+        release = {"urls": [{"upload_time_iso_8601": old_time}]}
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=[TimeoutError(), BytesIO(json.dumps(release).encode())],
+        ) as lookup:
+            unavailable_exit = _run_main(monkeypatch, *args)
+            unavailable_output = capsys.readouterr()
+            recovered_exit = _run_main(monkeypatch, *args)
+            recovered_output = capsys.readouterr()
+
+        assert unavailable_exit == 1
+        assert (
+            "pkg==2.0.0 from uv.lock: release time could not be determined"
+            in unavailable_output.err
+        )
+        assert recovered_exit == 0
+        assert "All packages meet minimum release age requirement" in recovered_output.out
+        assert lookup.call_count == 2
+
     def test_each_changed_pin_needs_its_own_pypi_timestamp(self, repo, monkeypatch, capsys):
         old_time = (NOW - timedelta(days=10)).isoformat()
         for version in ("1.0.0", "2.0.0"):
