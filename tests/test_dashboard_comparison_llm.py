@@ -471,8 +471,8 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
         {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-key"}.get,
     )
     monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
-    fleet_events: list[Any] = []
-    monkeypatch.setattr(backend, "record_fleet_event", fleet_events.append)
+    fleet_path = tmp_path / "fleet.ndjson"
+    monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
 
     prompts: list[str] = []
     monkeypatch.setattr(
@@ -537,9 +537,11 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
     assert run1_json["prior_combination"] == "Run1"
     assert run1_json["metric_catalog_a"] == run1_json["metric_catalog_b"]
     assert run1_json["metric_catalog_a"]["monthly_TE"] == pytest.approx(0.006346)
-    assert len(fleet_events) == 1
-    assert fleet_events[0].metric_delta == pytest.approx(0.0)
-    assert fleet_events[0].extra["combination"] == "Run1"
+    (run1_line,) = fleet_path.read_text(encoding="utf-8").splitlines()
+    run1_domain = json.loads(run1_line)["domain"]
+    assert run1_domain["metric_delta"] == 0.0
+    assert isinstance(run1_domain["metric_delta"], float)
+    assert run1_domain["combination"] == "Run1"
 
     # Switching selection invalidates cache and regenerates exports for Run0 with zero delta.
     _render("Run0", button=False)
@@ -560,12 +562,17 @@ def test_comparison_panel_reordered_two_combination_summaries_zero_delta_and_sel
     assert run0_json["combination"] == "Run0"
     assert run0_json["metric_catalog_a"] == run0_json["metric_catalog_b"]
     assert run0_json["metric_catalog_a"]["monthly_TE"] == pytest.approx(0.005798)
-    assert fleet_events[-1].metric_delta == pytest.approx(0.0)
+    _, run0_line = fleet_path.read_text(encoding="utf-8").splitlines()
+    run0_domain = json.loads(run0_line)["domain"]
+    assert run0_domain["metric_delta"] == 0.0
+    assert isinstance(run0_domain["metric_delta"], float)
+    assert run0_domain["combination"] == "Run0"
 
 
 @pytest.mark.parametrize("mode", ["missing_prior", "ambiguous"])
+@pytest.mark.parametrize("fleet_status", ["withheld", "no_secret"])
 def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta(
-    monkeypatch, tmp_path, mode
+    monkeypatch, tmp_path, mode, fleet_status
 ) -> None:
     from contextlib import nullcontext
 
@@ -581,8 +588,19 @@ def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta
         {"PA_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "synthetic-key"}.get,
     )
     monkeypatch.setattr(backend, "langsmith_tracing_context", lambda **kwargs: nullcontext())
-    fleet_events: list[Any] = []
-    monkeypatch.setattr(backend, "record_fleet_event", fleet_events.append)
+    if fleet_status == "withheld":
+        monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing")
+    else:
+        monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    fleet_path = tmp_path / "fleet.ndjson"
+    fleet_events: list[backend.FleetContext] = []
+    record_fleet_event = backend.record_fleet_event
+
+    def capture_fleet_event(context: backend.FleetContext) -> None:
+        fleet_events.append(context)
+        record_fleet_event(context, path=fleet_path)
+
+    monkeypatch.setattr(backend, "record_fleet_event", capture_fleet_event)
 
     prompts: list[str] = []
     monkeypatch.setattr(
@@ -625,6 +643,10 @@ def test_comparison_panel_withheld_downloads_and_fleet_carry_no_fabricated_delta
     assert json_export["metric_catalog_a"] == {}
     assert json_export["metric_catalog_b"] == {}
     assert json_export["withheld_reason"]
+    record = json.loads(fleet_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["status"] == fleet_status
+    assert record["domain"]["validation_status"] == "withheld"
+    assert record["domain"]["metric_delta"] is None
 
 
 def test_comparison_identity_treats_blank_prior_combination_like_omitted(

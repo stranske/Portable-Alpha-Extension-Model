@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -181,8 +183,9 @@ def test_explain_results_details_binds_combination_invariantly_across_row_orders
     ("combination", "expected_category"),
     [(None, "ambiguous_combination"), ("Run99", "missing_combination")],
 )
+@pytest.mark.parametrize("fleet_status", ["withheld", "no_secret"])
 def test_explain_results_details_withholds_when_combination_ambiguous_or_missing(
-    monkeypatch, combination, expected_category
+    monkeypatch, tmp_path, combination, expected_category, fleet_status
 ):
     from types import SimpleNamespace
 
@@ -190,7 +193,13 @@ def test_explain_results_details_withholds_when_combination_ambiguous_or_missing
     from pa_core.llm.provider import LLMProviderConfig
 
     prompts: list[str] = []
-    fleet_events: list[object] = []
+    fleet_events: list[result_explain.FleetContext] = []
+    fleet_path = tmp_path / "fleet.ndjson"
+    record_fleet_event = result_explain.record_fleet_event
+
+    def capture_fleet_event(context: result_explain.FleetContext) -> None:
+        fleet_events.append(context)
+        record_fleet_event(context, path=fleet_path)
 
     class _RecordingLLM:
         def invoke(self, prompt: str):
@@ -198,7 +207,11 @@ def test_explain_results_details_withholds_when_combination_ambiguous_or_missing
             return SimpleNamespace(content="SHOULD NOT RUN")
 
     monkeypatch.setattr(result_explain, "create_llm", lambda _cfg: _RecordingLLM())
-    monkeypatch.setattr(result_explain, "record_fleet_event", fleet_events.append)
+    monkeypatch.setattr(result_explain, "record_fleet_event", capture_fleet_event)
+    if fleet_status == "withheld":
+        monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing")
+    else:
+        monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
 
     cfg = LLMProviderConfig(
         provider_name="openai",
@@ -227,6 +240,10 @@ def test_explain_results_details_withholds_when_combination_ambiguous_or_missing
     assert fleet_events[0].error_category == expected_category
     assert fleet_events[0].metric_delta is None
     assert fleet_events[0].prompt_hash is None
+    record = json.loads(fleet_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["status"] == fleet_status
+    assert record["domain"]["validation_status"] == "withheld"
+    assert record["domain"]["metric_delta"] is None
 
 
 def test_explain_results_details_metric_catalog_handles_missing_and_null_columns():
