@@ -1359,17 +1359,24 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert os.environ.get("LANGSMITH_API_KEY") == "synthetic-tracing-key"
 
     def assert_notice(provider, model, endpoint):
-        notice = next(item.value for item in app.sidebar.text if "LangSmith tracing:" in item.value)
-        assert "synthetic-" not in notice
-        assert notice.splitlines() == [
+        notice = next(item for item in app.sidebar.text if "LangSmith tracing:" in item.value)
+        warning = next(
+            item
+            for item in app.sidebar.warning
+            if "no-train" in item.value and "redaction" in item.value
+        )
+        preview_button = app.sidebar.button(key="wizard_config_chat_preview_btn")
+        sidebar_order = list(app.sidebar)
+        assert sidebar_order.index(notice) < sidebar_order.index(preview_button)
+        assert sidebar_order.index(warning) < sidebar_order.index(preview_button)
+        assert "synthetic-" not in notice.value
+        assert "synthetic-" not in warning.value
+        assert notice.value.splitlines() == [
             f"Provider: {provider}",
             f"Model: {model}",
             f"Endpoint: {endpoint}",
             "LangSmith tracing: configured",
         ]
-        assert any(
-            "no-train" in item.value and "redaction" in item.value for item in app.sidebar.warning
-        )
 
     assert_notice("openai", "ambient-wizard-model", "https://wizard.example.invalid")
 
@@ -1390,6 +1397,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
         timeout=60
     )
     app = submit_preview()
+    assert_notice("openai", "gpt-4o-mini", "https://wizard.example.invalid")
     assert len(captured_configs) == 1
     assert captured_configs[-1].provider_name == "openai"
     assert captured_configs[-1].model_name == "gpt-4o-mini"
