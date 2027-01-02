@@ -141,6 +141,58 @@ def test_openai_display_endpoint_matches_offline_sdk(
 
 
 @pytest.mark.parametrize(
+    "endpoint_env,expected_endpoint",
+    [
+        (
+            {"ANTHROPIC_BASE_URL": "https://sdk.example.invalid/synthetic-path"},
+            "https://sdk.example.invalid",
+        ),
+        (
+            {
+                "ANTHROPIC_API_URL": (
+                    "https://synthetic-user@langchain.example.invalid:8443/synthetic-path"
+                    "?q=synthetic-query#synthetic-fragment"
+                ),
+                "ANTHROPIC_BASE_URL": "https://sdk.example.invalid",
+                "LANGSMITH_GATEWAY": "true",
+            },
+            "https://langchain.example.invalid:8443",
+        ),
+        (
+            {"LANGSMITH_GATEWAY": "true"},
+            "https://gateway.smith.langchain.com",
+        ),
+        (
+            {"LANGSMITH_GATEWAY": "https://gateway.example.invalid/synthetic-path"},
+            "https://gateway.example.invalid",
+        ),
+        (
+            {
+                "PA_LLM_BASE_URL": "https://dashboard.example.invalid/synthetic-path",
+                "ANTHROPIC_API_URL": "https://langchain.example.invalid",
+                "LANGSMITH_GATEWAY": "true",
+            },
+            "https://dashboard.example.invalid",
+        ),
+        ({"LANGSMITH_GATEWAY": "false"}, "Provider SDK default endpoint"),
+    ],
+)
+def test_anthropic_display_endpoint_uses_sdk_precedence(
+    endpoint_env, expected_endpoint, socket_connect_guard
+):
+    with (
+        mock.patch.dict(sys.modules, {"streamlit": None}),
+        mock.patch.dict(os.environ, endpoint_env, clear=True),
+        mock.patch("pa_core.llm.provider.create_llm") as factory,
+    ):
+        metadata = build_llm_display_metadata(resolve_llm_destination(provider="anthropic"))
+        assert metadata.endpoint == expected_endpoint
+        assert dict(os.environ) == endpoint_env
+        factory.assert_not_called()
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
     "tracing_env,expected",
     [
         ({}, False),

@@ -1406,9 +1406,11 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert len(app.session_state["wizard_config_chat_history"]) == 1
 
     # Switch to Anthropic: OpenAI key must not carry over or reach create_llm.
+    monkeypatch.delenv("ANTHROPIC_API_URL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://anthropic.example.invalid/synthetic-path")
     app = app.selectbox(key="wizard_config_chat_provider").select("anthropic").run(timeout=60)
     assert not app.exception
-    assert_notice("anthropic", "gpt-4o-mini", "Provider SDK default endpoint")
+    assert_notice("anthropic", "gpt-4o-mini", "https://anthropic.example.invalid")
     assert app.text_input(key="wizard_config_chat_api_key::anthropic").value == ""
 
     env_before_preview = dict(os.environ)
@@ -1427,8 +1429,17 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert missing_key_preview["patch"]["set"]["n_simulations"] == 5000
     assert any("API key" in item.value for item in app.info)
 
-    # Enter an Anthropic key through the rendered widget and verify it reaches create_llm.
-    app.text_input(key="wizard_config_chat_api_key::anthropic").input(anthropic_key).run(timeout=60)
+    # Changing the SDK endpoint is visible before the next preview is submitted.
+    monkeypatch.setenv(
+        "ANTHROPIC_BASE_URL", "https://updated-anthropic.example.invalid/synthetic-path"
+    )
+    app = (
+        app.text_input(key="wizard_config_chat_api_key::anthropic")
+        .input(anthropic_key)
+        .run(timeout=60)
+    )
+    assert_notice("anthropic", "gpt-4o-mini", "https://updated-anthropic.example.invalid")
+    assert len(captured_configs) == 1
     app = submit_preview()
     assert len(captured_configs) == 2
     assert captured_configs[-1].provider_name == "anthropic"

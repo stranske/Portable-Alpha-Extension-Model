@@ -288,25 +288,35 @@ def _endpoint_origin(base_url: str) -> str:
     return f"{parts.scheme}://{authority}"
 
 
-def _openai_sdk_base_url() -> str | None:
-    # Match ChatOpenAI's fallback order without importing or constructing the client.
-    if api_base := os.getenv("OPENAI_API_BASE"):
-        return api_base
-
+def _langsmith_gateway_base_url() -> str | None:
     gateway = os.getenv("LANGSMITH_GATEWAY", "")
     if gateway.lower() in {"true", "1", "yes"}:
         return "https://gateway.smith.langchain.com"
     if gateway and gateway.lower() not in {"false", "0", "no"}:
         return gateway
+    return None
 
-    return os.getenv("OPENAI_BASE_URL")
+
+def _provider_sdk_base_url(provider: str) -> str | None:
+    # Match the provider wrappers' endpoint precedence without constructing a client.
+    if provider == "openai":
+        return (
+            os.getenv("OPENAI_API_BASE")
+            or _langsmith_gateway_base_url()
+            or os.getenv("OPENAI_BASE_URL")
+        )
+    if provider == "anthropic":
+        return (
+            os.getenv("ANTHROPIC_API_URL")
+            or os.getenv("ANTHROPIC_BASE_URL")
+            or _langsmith_gateway_base_url()
+        )
+    return None
 
 
 def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDisplayMetadata:
     """Build display metadata without resolving a provider key or starting tracing."""
-    base_url = destination.base_url
-    if base_url is None and destination.provider == "openai":
-        base_url = _openai_sdk_base_url()
+    base_url = destination.base_url or _provider_sdk_base_url(destination.provider)
 
     if base_url:
         endpoint = _endpoint_origin(base_url)
