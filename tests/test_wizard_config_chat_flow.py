@@ -1294,6 +1294,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     events: list[str] = []
     original_text = st.text
     original_warning = st.warning
+    original_button = st.button
 
     def _record_notice(body, *args, **kwargs):
         if "LangSmith tracing:" in body:
@@ -1304,6 +1305,11 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
         if "no-train" in body and "redaction" in body:
             events.append("policy warning")
         return original_warning(body, *args, **kwargs)
+
+    def _record_preview_button(label, *args, **kwargs):
+        if kwargs.get("key") == "wizard_config_chat_preview_btn":
+            events.append("preview button")
+        return original_button(label, *args, **kwargs)
 
     def _recording_create_llm(provider_config: Any) -> Any:
         events.append("client")
@@ -1331,6 +1337,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     monkeypatch.setattr(st, "download_button", _capture_download_button)
     monkeypatch.setattr(st, "text", _record_notice)
     monkeypatch.setattr(st, "warning", _record_policy_warning)
+    monkeypatch.setattr(st, "button", _record_preview_button)
 
     openai_key = "synthetic-wizard-openai-key"
     anthropic_key = "synthetic-wizard-anthropic-key"
@@ -1343,7 +1350,8 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app = app.run(timeout=60)
     assert not app.exception
     notice_events = ["notice", "policy warning"]
-    assert sorted(events) == notice_events
+    assert sorted(events[:-1]) == notice_events
+    assert events[-1] == "preview button"
     assert captured_configs == []
     assert (
         not {"LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING"} & os.environ.keys()
@@ -1371,7 +1379,9 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
         assert not result.exception
         shown, calls = events[: len(notice_events)], events[len(notice_events) :]
         assert sorted(shown) == notice_events
-        assert calls == (["client", "invoke"] if invokes_client else [])
+        assert calls == (
+            ["preview button", "client", "invoke"] if invokes_client else ["preview button"]
+        )
         return result
 
     # Use the ambient key on the first preview and save an explicit key for the round trip.
@@ -1406,6 +1416,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     missing_key_preview = app.session_state["wizard_config_chat_preview"]
     assert "missing_key" in missing_key_preview["risk_flags"]
     assert missing_key_preview["llm_notice"]
+    assert missing_key_preview["patch"]["set"]["n_simulations"] == 5000
     assert any("API key" in item.value for item in app.info)
 
     # Enter an Anthropic key through the rendered widget and verify it reaches create_llm.
@@ -1424,6 +1435,16 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app.text_input(key="wizard_config_chat_base_url").input(azure_endpoint).run(timeout=60)
     app.text_input(key="wizard_config_chat_api_version").input("2025-01-01").run(timeout=60)
     assert_notice("azure_openai", "gpt-4o-mini", "https://wizard-azure.example.invalid")
+    azure_endpoint = (
+        "https://synthetic-user@updated-azure.example.invalid/synthetic-path?q=synthetic-query"
+    )
+    events.clear()
+    app = app.text_input(key="wizard_config_chat_base_url").input(azure_endpoint).run(timeout=60)
+    assert not app.exception
+    assert_notice("azure_openai", "gpt-4o-mini", "https://updated-azure.example.invalid")
+    assert sorted(events[:-1]) == notice_events
+    assert events[-1] == "preview button"
+    assert len(captured_configs) == 2
     app = submit_preview()
     assert len(captured_configs) == 3
     assert captured_configs[-1].provider_name == "azure_openai"

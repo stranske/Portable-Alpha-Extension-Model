@@ -1280,19 +1280,17 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
         )
         button = ("button", "Compare Runs")
         button_index = fake.messages.index(button)
-        notice = "\n".join(
-            message for kind, message in fake.messages[:button_index] if kind in {"text", "warning"}
-        )
-        for expected in (
+        text = [message for kind, message in fake.messages[:button_index] if kind == "text"]
+        assert len(text) == 1
+        assert text[0].splitlines() == [
             f"Provider: {provider}",
             "Model: ambient-model",
             f"Endpoint: {endpoint}",
             "LangSmith tracing: configured",
-            "no-train",
-            "redaction",
-        ):
-            assert expected in notice
-        assert "synthetic-" not in notice
+        ]
+        warnings = [message for kind, message in fake.messages[:button_index] if kind == "warning"]
+        assert any("no-train" in message and "redaction" in message for message in warnings)
+        assert all("synthetic-" not in message for message in text + warnings)
         assert all(os.environ.get(name) == value for name, value in tracing_env.items())
         expected_events = [button]
         if invokes_client:
@@ -1326,6 +1324,10 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
         fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::azure_openai"] = (
             "synthetic-azure"
         )
+        fake.button_value = False
+        render(destination, expected_origin, invokes_client=False)
+        assert len(captured) == 2
+        fake.button_value = True
     render(destination, expected_origin)
     assert captured[-1].provider_name == destination
     assert (

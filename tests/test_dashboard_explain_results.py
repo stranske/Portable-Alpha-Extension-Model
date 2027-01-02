@@ -569,17 +569,20 @@ def test_tracing_only_never_constructs_explanation_client(monkeypatch, socket_co
 
 
 def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_guard):
+    import sys
+
     import pa_core.llm.result_explain as core
-    from dashboard.components import llm_settings
 
     ambient_key = "synthetic-model-key"
-    env = {
-        "PA_LLM_PROVIDER": "openai",
-        "PA_LLM_MODEL": "ambient-model",
-        "PA_STREAMLIT_API_KEY": ambient_key,
-        "PA_LLM_BASE_URL": "https://synthetic-user@ambient.example.invalid/synthetic-path?q=synthetic-query#synthetic-fragment",
-    }
-    monkeypatch.setattr(llm_settings, "read_secret", env.get)
+    ambient_endpoint = (
+        "https://synthetic-user@ambient.example.invalid/synthetic-path"
+        "?q=synthetic-query#synthetic-fragment"
+    )
+    monkeypatch.setitem(sys.modules, "streamlit", SimpleNamespace(secrets={}))
+    monkeypatch.setenv("PA_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("PA_LLM_MODEL", "ambient-model")
+    monkeypatch.setenv("PA_STREAMLIT_API_KEY", ambient_key)
+    monkeypatch.setenv("PA_LLM_BASE_URL", ambient_endpoint)
     monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-trace-key")
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
@@ -616,19 +619,17 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
             xlsx_path="/tmp/results.xlsx",
         )
         button_index = fake.messages.index(("button", "Explain Results"))
-        notice = " ".join(
-            message for kind, message in fake.messages[:button_index] if kind in {"text", "warning"}
-        )
-        for expected in (
-            provider,
-            model,
-            endpoint,
+        text = [message for kind, message in fake.messages[:button_index] if kind == "text"]
+        assert len(text) == 1
+        assert text[0].splitlines() == [
+            f"Provider: {provider}",
+            f"Model: {model}",
+            f"Endpoint: {endpoint}",
             "LangSmith tracing: configured",
-            "no-train",
-            "redaction",
-        ):
-            assert expected in notice
-        assert "synthetic-" not in notice
+        ]
+        warnings = [message for kind, message in fake.messages[:button_index] if kind == "warning"]
+        assert any("no-train" in message and "redaction" in message for message in warnings)
+        assert all("synthetic-" not in message for message in text + warnings)
         changed_vars = [
             name for name in tracing_vars if os.environ.get(name) != tracing_before[name]
         ]
@@ -648,18 +649,24 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
     ]
     assert configs[-1].credentials["api_key"] == ambient_key
     assert configs[-1].model_name == "ambient-model"
-    assert configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
+    assert configs[-1].client_kwargs["base_url"] == ambient_endpoint
+
+    updated_endpoint = "https://updated.example.invalid/synthetic-path"
+    monkeypatch.setenv("PA_LLM_BASE_URL", updated_endpoint)
+    fake.button_value = False
+    assert render("openai", "ambient-model", "https://updated.example.invalid") == [button]
+    assert len(configs) == 1
 
     fake.session_state[explain_module._PROVIDER_KEY] = "anthropic"
     fake.session_state[explain_module._MODEL_KEY] = "selected-model"
-    env["PA_LLM_BASE_URL"] = "https://updated.example.invalid/synthetic-path"
+    fake.button_value = True
     assert render("anthropic", "selected-model", "https://updated.example.invalid") == [
         button,
         ("client", "anthropic"),
         invoke_event,
     ]
     assert configs[-1].model_name == "selected-model"
-    assert configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
+    assert configs[-1].client_kwargs["base_url"] == updated_endpoint
     assert socket_connect_guard[0] == []
 
 
