@@ -573,19 +573,18 @@ def test_compare_runs_reversed_real_sweep_grid_matches_by_parameter_point(
 
 
 @pytest.mark.parametrize(
-    ("current_values", "prior_theta", "expected_match"),
+    ("current_theta", "prior_theta", "expected_match"),
     [
-        pytest.param([2.0], 1.9999999999, False, id="different-effective-shares"),
-        pytest.param([2.0], 0.02, True, id="equivalent-effective-shares"),
-        pytest.param([100.0], 100.00000001, False, id="upper-boundary-different-effective-shares"),
-        pytest.param([100.0], 1.0, True, id="upper-boundary-equivalent-effective-shares"),
-        pytest.param([1.0, 100.0], None, True, id="equivalent-points-in-self-comparison"),
+        pytest.param(2.0, 1.9999999999, False, id="different-effective-shares"),
+        pytest.param(2.0, 0.02, True, id="equivalent-effective-shares"),
+        pytest.param(100.0, 100.00000001, False, id="upper-boundary-different-effective-shares"),
+        pytest.param(100.0, 1.0, True, id="upper-boundary-equivalent-effective-shares"),
     ],
 )
 def test_compare_runs_matches_real_sweeps_by_effective_share(
     monkeypatch: pytest.MonkeyPatch,
-    current_values: list[float],
-    prior_theta: float | None,
+    current_theta: float,
+    prior_theta: float,
     expected_match: bool,
 ) -> None:
     from contextlib import nullcontext
@@ -601,7 +600,7 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
         str(Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv")
     )
 
-    def run_sweep(values: list[float]) -> tuple[pd.DataFrame, dict]:
+    def run_sweep(theta: float) -> tuple[pd.DataFrame, dict]:
         config = ModelConfig(
             N_SIMULATIONS=100,
             N_MONTHS=24,
@@ -609,20 +608,16 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
             external_pa_capital=400.0,
             internal_pa_capital=600.0,
             active_ext_capital=0.0,
-            sweep=SweepConfig(parameters={"theta_extpa": SweepParameter(values=values)}),
+            sweep=SweepConfig(parameters={"theta_extpa": SweepParameter(values=[theta])}),
         )
         summary = consolidate_sweep_summary(SweepRunner(config, index, seed=42).run())
-        assert summary["theta_extpa"].drop_duplicates().tolist() == values
+        assert summary["theta_extpa"].eq(theta).all()
         return summary, {"seed": 42, "config": config.model_dump()}
 
-    current_summary, current_manifest = run_sweep(current_values)
-    if prior_theta is None:
-        prior_summary, prior_manifest = current_summary, current_manifest
-        prior_te = build_metric_catalog(prior_summary, combination="Run1")["monthly_TE"]
-    else:
-        prior_summary, prior_manifest = run_sweep([prior_theta])
-        prior_te = build_metric_catalog(prior_summary, combination="Run0")["monthly_TE"]
+    current_summary, current_manifest = run_sweep(current_theta)
+    prior_summary, prior_manifest = run_sweep(prior_theta)
     current_te = build_metric_catalog(current_summary, combination="Run0")["monthly_TE"]
+    prior_te = build_metric_catalog(prior_summary, combination="Run0")["monthly_TE"]
     assert (current_te == pytest.approx(prior_te)) is expected_match
 
     prompts: list[str] = []
@@ -636,27 +631,73 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
         lambda prompt, **kwargs: prompts.append(prompt) or "Matched share comparison",
     )
 
-    for index in range(len(current_values)):
-        combination = f"Run{index}"
+    _, _, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest=current_manifest,
+        prior_summary=prior_summary,
+        prior_manifest=prior_manifest,
+        combination="Run0",
+        questions="Did tracking error change?",
+    )
+    if expected_match:
+        assert payload.status == "success"
+        assert payload.prior_combination == "Run0"
+        assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
+        assert len(prompts) == 1
+    else:
+        assert payload.status == "withheld"
+        assert payload.error_category == "missing_prior_combination"
+        assert payload.withheld_reason and "matching parameter point" in payload.withheld_reason
+        assert payload.metric_catalog_b == {}
+        assert prompts == []
+
+
+def test_compare_runs_matches_each_raw_share_point_in_self_comparison(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+    from pa_core.config import ModelConfig, SweepConfig, SweepParameter
+    from pa_core.data import load_index_returns
+    from pa_core.reporting.sweep_excel import consolidate_sweep_summary
+    from pa_core.sweep import SweepRunner
+
+    index_path = Path(__file__).resolve().parents[1] / "data" / "sp500tr_fred_divyield.csv"
+    config = ModelConfig(
+        N_SIMULATIONS=100,
+        N_MONTHS=24,
+        financing_mode="broadcast",
+        external_pa_capital=400.0,
+        internal_pa_capital=600.0,
+        active_ext_capital=0.0,
+        sweep=SweepConfig(parameters={"theta_extpa": SweepParameter(values=[1.0, 100.0])}),
+    )
+    summary = consolidate_sweep_summary(
+        SweepRunner(config, load_index_returns(str(index_path)), seed=42).run()
+    )
+    assert summary["theta_extpa"].drop_duplicates().tolist() == [1.0, 100.0]
+    manifest = {"seed": 42, "config": config.model_dump()}
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        compare_runs_module, "_invoke_comparison_llm", lambda *args, **kwargs: "Matched sweep"
+    )
+
+    for combination in ("Run0", "Run1"):
         _, _, payload = compare_runs(
-            current_summary=current_summary,
-            current_manifest=current_manifest,
-            prior_summary=prior_summary,
-            prior_manifest=prior_manifest,
+            current_summary=summary,
+            current_manifest=manifest,
+            prior_summary=summary,
+            prior_manifest=manifest,
             combination=combination,
             questions="Did tracking error change?",
         )
-        if expected_match:
-            assert payload.status == "success"
-            assert payload.prior_combination == combination
-            assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
-            assert len(prompts) == index + 1
-        else:
-            assert payload.status == "withheld"
-            assert payload.error_category == "missing_prior_combination"
-            assert payload.withheld_reason and "matching parameter point" in payload.withheld_reason
-            assert payload.metric_catalog_b == {}
-            assert prompts == []
+        assert payload.status == "success"
+        assert payload.prior_combination == combination
+        assert payload.metric_catalog_a == pytest.approx(payload.metric_catalog_b)
 
 
 @pytest.mark.parametrize(
