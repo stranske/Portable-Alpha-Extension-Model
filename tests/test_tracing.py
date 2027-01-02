@@ -299,6 +299,8 @@ def test_isolate_langsmith_tracing_state_clears_and_restores_for_unmarked_tests(
 
     monkeypatch.setenv("LANGSMITH_API_KEY", "preexisting-key")
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING", "true")
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", False)
@@ -311,6 +313,8 @@ def test_isolate_langsmith_tracing_state_clears_and_restores_for_unmarked_tests(
     with _isolate_langsmith_tracing_state_ctx(unmarked_request):
         assert "LANGSMITH_API_KEY" not in os.environ
         assert "LANGSMITH_TRACING" not in os.environ
+        assert "LANGSMITH_TRACING_V2" not in os.environ
+        assert "LANGCHAIN_TRACING" not in os.environ
         assert "LANGCHAIN_API_KEY" not in os.environ
         assert "LANGCHAIN_TRACING_V2" not in os.environ
 
@@ -322,6 +326,8 @@ def test_isolate_langsmith_tracing_state_clears_and_restores_for_unmarked_tests(
 
     assert os.environ.get("LANGSMITH_API_KEY") == "preexisting-key"
     assert os.environ.get("LANGSMITH_TRACING") == "true"
+    assert os.environ.get("LANGSMITH_TRACING_V2") == "true"
+    assert os.environ.get("LANGCHAIN_TRACING") == "true"
     assert "LANGCHAIN_API_KEY" not in os.environ
     assert "LANGCHAIN_TRACING_V2" not in os.environ
     assert tracing._LANGSMITH_ENABLED is False
@@ -346,6 +352,8 @@ def test_isolate_langsmith_tracing_state_preserves_env_for_live_llm_tests(
 
     monkeypatch.setenv("LANGSMITH_API_KEY", "live-key")
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING", "true")
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
     monkeypatch.setattr(tracing, "_LANGSMITH_ENABLED", False)
@@ -364,6 +372,8 @@ def test_isolate_langsmith_tracing_state_preserves_env_for_live_llm_tests(
     with _isolate_langsmith_tracing_state_ctx(live_request):
         assert os.environ.get("LANGSMITH_API_KEY") == "live-key"
         assert os.environ.get("LANGSMITH_TRACING") == "true"
+        assert os.environ.get("LANGSMITH_TRACING_V2") == "true"
+        assert os.environ.get("LANGCHAIN_TRACING") == "true"
         os.environ["LANGCHAIN_API_KEY"] = "live-session-key"
         tracing._LANGSMITH_ENABLED = True
 
