@@ -87,6 +87,48 @@ def test_display_metadata_matches_provider_destination_without_network(socket_co
 
 
 @pytest.mark.parametrize(
+    "tracing_env,expected",
+    [
+        ({}, False),
+        ({"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "synthetic-legacy"}, False),
+        ({"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "  "}, False),
+        ({"LANGSMITH_API_KEY": "synthetic-tracing"}, True),
+        ({"LANGSMITH_API_KEY": "synthetic-tracing", "LANGCHAIN_TRACING_V2": "false"}, False),
+        (
+            {
+                "LANGSMITH_API_KEY": "synthetic-tracing",
+                "LANGSMITH_TRACING": "false",
+                "LANGCHAIN_TRACING_V2": "true",
+            },
+            False,
+        ),
+        (
+            {
+                "LANGSMITH_API_KEY": "synthetic-tracing",
+                "LANGSMITH_TRACING": " 1 ",
+                "LANGCHAIN_TRACING_V2": "false",
+            },
+            True,
+        ),
+    ],
+)
+def test_display_metadata_reads_tracing_configuration(tracing_env, expected, socket_connect_guard):
+    env = {"OPENAI_API_KEY": "synthetic-provider", **tracing_env}
+    with (
+        mock.patch.dict(os.environ, env, clear=True),
+        mock.patch("pa_core.llm.tracing._LANGSMITH_ENABLED", not expected),
+    ):
+        destination = resolve_llm_destination(
+            provider="openai", model="example-model", base_url="https://example.invalid"
+        )
+        metadata = build_llm_display_metadata(destination)
+        assert metadata.langsmith_tracing_configured is expected
+        assert dict(os.environ) == env
+        assert "synthetic-" not in repr(metadata)
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
     "base_url,expected",
     [
         (None, "Azure endpoint required"),

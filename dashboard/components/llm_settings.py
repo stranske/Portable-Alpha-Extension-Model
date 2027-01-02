@@ -40,6 +40,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pa_core.llm.provider import LLMProviderConfig, effective_model_name
+from pa_core.llm.tracing import langsmith_tracing_configured
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +252,7 @@ class LLMDisplayMetadata:
     provider: str
     model: str
     endpoint: str
+    langsmith_tracing_configured: bool
 
 
 def resolve_llm_destination(
@@ -287,7 +289,7 @@ def _endpoint_origin(base_url: str) -> str:
 
 
 def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDisplayMetadata:
-    """Project resolved settings to display text without reading credentials or changing state."""
+    """Build display metadata without resolving a provider key or starting tracing."""
     if destination.base_url:
         endpoint = _endpoint_origin(destination.base_url)
     elif destination.provider == "azure_openai":
@@ -298,6 +300,7 @@ def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDispla
         provider=destination.provider,
         model=effective_model_name(destination.provider, destination.model),
         endpoint=endpoint,
+        langsmith_tracing_configured=langsmith_tracing_configured(),
     )
 
 
