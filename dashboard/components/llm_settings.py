@@ -288,10 +288,28 @@ def _endpoint_origin(base_url: str) -> str:
     return f"{parts.scheme}://{authority}"
 
 
+def _openai_sdk_base_url() -> str | None:
+    # Match ChatOpenAI's fallback order without importing or constructing the client.
+    if api_base := os.getenv("OPENAI_API_BASE"):
+        return api_base
+
+    gateway = os.getenv("LANGSMITH_GATEWAY", "")
+    if gateway.lower() in {"true", "1", "yes"}:
+        return "https://gateway.smith.langchain.com"
+    if gateway and gateway.lower() not in {"false", "0", "no"}:
+        return gateway
+
+    return os.getenv("OPENAI_BASE_URL")
+
+
 def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDisplayMetadata:
     """Build display metadata without resolving a provider key or starting tracing."""
-    if destination.base_url:
-        endpoint = _endpoint_origin(destination.base_url)
+    base_url = destination.base_url
+    if base_url is None and destination.provider == "openai":
+        base_url = _openai_sdk_base_url()
+
+    if base_url:
+        endpoint = _endpoint_origin(base_url)
     elif destination.provider == "azure_openai":
         endpoint = "Azure endpoint required"
     else:

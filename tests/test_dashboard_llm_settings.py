@@ -87,6 +87,60 @@ def test_display_metadata_matches_provider_destination_without_network(socket_co
 
 
 @pytest.mark.parametrize(
+    "endpoint_env,expected_host",
+    [
+        ({"OPENAI_BASE_URL": "https://sdk.example.invalid/synthetic-path"}, "sdk.example.invalid"),
+        (
+            {
+                "OPENAI_API_BASE": "https://langchain.example.invalid/synthetic-path",
+                "OPENAI_BASE_URL": "https://sdk.example.invalid",
+                "LANGSMITH_GATEWAY": "true",
+            },
+            "langchain.example.invalid",
+        ),
+        (
+            {"LANGSMITH_GATEWAY": "true", "OPENAI_BASE_URL": "https://sdk.example.invalid"},
+            "gateway.smith.langchain.com",
+        ),
+        (
+            {"LANGSMITH_GATEWAY": "https://gateway.example.invalid/synthetic-path"},
+            "gateway.example.invalid",
+        ),
+        (
+            {"LANGSMITH_GATEWAY": "false", "OPENAI_BASE_URL": "https://sdk.example.invalid"},
+            "sdk.example.invalid",
+        ),
+        (
+            {
+                "PA_LLM_BASE_URL": "https://dashboard.example.invalid/synthetic-path",
+                "OPENAI_API_BASE": "https://langchain.example.invalid",
+                "OPENAI_BASE_URL": "https://sdk.example.invalid",
+                "LANGSMITH_GATEWAY": "true",
+            },
+            "dashboard.example.invalid",
+        ),
+    ],
+)
+def test_openai_display_endpoint_matches_offline_sdk(
+    endpoint_env, expected_host, socket_connect_guard
+):
+    pytest.importorskip("langchain_openai")
+    from pa_core.llm.provider import create_llm
+
+    env = {"OPENAI_API_KEY": "synthetic-provider", **endpoint_env}
+    with (
+        mock.patch.dict(sys.modules, {"streamlit": None}),
+        mock.patch.dict(os.environ, env, clear=True),
+    ):
+        metadata = build_llm_display_metadata(resolve_llm_destination(provider="openai"))
+        assert dict(os.environ) == env
+        client = create_llm(resolve_llm_provider_config(provider="openai"))
+        assert client.root_client.base_url.host == expected_host
+        assert metadata.endpoint == f"https://{expected_host}"
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
     "tracing_env,expected",
     [
         ({}, False),
