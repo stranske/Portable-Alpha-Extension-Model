@@ -1262,7 +1262,7 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
 
     monkeypatch.setattr(provider_module, "create_llm", factory)
 
-    def render(provider, endpoint="https://ambient.example.invalid"):
+    def render(provider, endpoint="https://ambient.example.invalid", *, invokes_client=True):
         fake.messages.clear()
         tracing_env = {
             name: os.environ.get(name)
@@ -1278,7 +1278,8 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
             manifest_data={"seed": 1},
             run_key=run_key,
         )
-        button_index = fake.messages.index(("button", "Compare Runs"))
+        button = ("button", "Compare Runs")
+        button_index = fake.messages.index(button)
         notice = "\n".join(
             message for kind, message in fake.messages[:button_index] if kind in {"text", "warning"}
         )
@@ -1293,16 +1294,17 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
             assert expected in notice
         assert "synthetic-" not in notice
         assert all(os.environ.get(name) == value for name, value in tracing_env.items())
+        expected_events = [button]
+        if invokes_client:
+            expected_events.extend([("client", provider), ("invoke", "comparison")])
+        assert [
+            event for event in fake.messages if event[0] in {"button", "client", "invoke"}
+        ] == expected_events
 
-    render("anthropic")
+    render("anthropic", invokes_client=False)
     assert captured == []
     fake.button_value = True
     render("anthropic")
-    assert (
-        fake.messages.index(("button", "Compare Runs"))
-        < fake.messages.index(("client", "anthropic"))
-        < fake.messages.index(("invoke", "comparison"))
-    )
     assert fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] == "anthropic"
     assert captured[-1].credentials["api_key"] == "synthetic-anthropic"
     assert f"{comparison_module._API_KEY_KEY}::{run_key}" not in fake.session_state
@@ -1316,7 +1318,7 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     expected_origin = "https://ambient.example.invalid"
     if destination == "azure_openai":
         # Azure has no automatic provider key in this dashboard's contract.
-        render(destination)
+        render(destination, invokes_client=False)
         assert len(captured) == 2
         azure_endpoint = "https://azure.example.invalid/synthetic-azure-path#synthetic-fragment"
         expected_origin = "https://azure.example.invalid"

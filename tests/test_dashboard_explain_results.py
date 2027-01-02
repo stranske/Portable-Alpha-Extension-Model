@@ -572,10 +572,11 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
     import pa_core.llm.result_explain as core
     from dashboard.components import llm_settings
 
+    ambient_key = "synthetic-model-key"
     env = {
         "PA_LLM_PROVIDER": "openai",
         "PA_LLM_MODEL": "ambient-model",
-        "PA_STREAMLIT_API_KEY": "synthetic-model-key",
+        "PA_STREAMLIT_API_KEY": ambient_key,
         "PA_LLM_BASE_URL": "https://synthetic-user@ambient.example.invalid/synthetic-path?q=synthetic-query#synthetic-fragment",
     }
     monkeypatch.setattr(llm_settings, "read_secret", env.get)
@@ -585,6 +586,7 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
     monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
     fake = FakeStreamlit(button_value=False)
     monkeypatch.setattr(explain_module, "st", fake)
+    configs = []
 
     def invoke(_prompt):
         fake.messages.append(("invoke", "explanation"))
@@ -592,8 +594,7 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
 
     def factory(config):
         fake.messages.append(("client", config.provider_name))
-        assert config.model_name == "selected-model"
-        assert config.client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
+        configs.append(config)
         return SimpleNamespace(invoke=invoke)
 
     monkeypatch.setattr(core, "create_llm", factory)
@@ -602,7 +603,12 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
 
     def render(provider, model, endpoint):
         fake.messages.clear()
-        tracing_vars = ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2")
+        tracing_vars = (
+            "LANGSMITH_API_KEY",
+            "LANGSMITH_TRACING",
+            "LANGCHAIN_API_KEY",
+            "LANGCHAIN_TRACING_V2",
+        )
         tracing_before = {name: os.environ.get(name) for name in tracing_vars}
         explain_module.render_explain_results_panel(
             summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
@@ -627,20 +633,33 @@ def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_
             name for name in tracing_vars if os.environ.get(name) != tracing_before[name]
         ]
         assert not changed_vars
+        return [event for event in fake.messages if event[0] in {"button", "client", "invoke"}]
 
-    render("openai", "ambient-model", "https://ambient.example.invalid")
-    assert all(kind not in {"client", "invoke"} for kind, _ in fake.messages)
+    button = ("button", "Explain Results")
+    invoke_event = ("invoke", "explanation")
+    assert render("openai", "ambient-model", "https://ambient.example.invalid") == [button]
+    assert configs == []
+
+    fake.button_value = True
+    assert render("openai", "ambient-model", "https://ambient.example.invalid") == [
+        button,
+        ("client", "openai"),
+        invoke_event,
+    ]
+    assert configs[-1].credentials["api_key"] == ambient_key
+    assert configs[-1].model_name == "ambient-model"
+    assert configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
 
     fake.session_state[explain_module._PROVIDER_KEY] = "anthropic"
     fake.session_state[explain_module._MODEL_KEY] = "selected-model"
     env["PA_LLM_BASE_URL"] = "https://updated.example.invalid/synthetic-path"
-    fake.button_value = True
-    render("anthropic", "selected-model", "https://updated.example.invalid")
-    assert (
-        fake.messages.index(("button", "Explain Results"))
-        < fake.messages.index(("client", "anthropic"))
-        < fake.messages.index(("invoke", "explanation"))
-    )
+    assert render("anthropic", "selected-model", "https://updated.example.invalid") == [
+        button,
+        ("client", "anthropic"),
+        invoke_event,
+    ]
+    assert configs[-1].model_name == "selected-model"
+    assert configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
     assert socket_connect_guard[0] == []
 
 

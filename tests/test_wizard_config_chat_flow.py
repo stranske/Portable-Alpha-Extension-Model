@@ -1293,11 +1293,17 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     downloads: list[str] = []
     events: list[str] = []
     original_text = st.text
+    original_warning = st.warning
 
     def _record_notice(body, *args, **kwargs):
         if "LangSmith tracing:" in body:
             events.append("notice")
         return original_text(body, *args, **kwargs)
+
+    def _record_policy_warning(body, *args, **kwargs):
+        if "no-train" in body and "redaction" in body:
+            events.append("policy warning")
+        return original_warning(body, *args, **kwargs)
 
     def _recording_create_llm(provider_config: Any) -> Any:
         events.append("client")
@@ -1324,6 +1330,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     monkeypatch.setattr(pa_llm, "create_llm", _recording_create_llm)
     monkeypatch.setattr(st, "download_button", _capture_download_button)
     monkeypatch.setattr(st, "text", _record_notice)
+    monkeypatch.setattr(st, "warning", _record_policy_warning)
 
     openai_key = "synthetic-wizard-openai-key"
     anthropic_key = "synthetic-wizard-anthropic-key"
@@ -1335,7 +1342,8 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app.session_state["wizard_config"] = get_default_config(AnalysisMode.RETURNS)
     app = app.run(timeout=60)
     assert not app.exception
-    assert events == ["notice"]
+    notice_events = ["notice", "policy warning"]
+    assert sorted(events) == notice_events
     assert captured_configs == []
     assert (
         not {"LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2", "LANGSMITH_TRACING"} & os.environ.keys()
@@ -1357,15 +1365,21 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
 
     assert_notice("openai", "ambient-wizard-model", "https://wizard.example.invalid")
 
+    def submit_preview(*, invokes_client=True):
+        events.clear()
+        result = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
+        assert not result.exception
+        shown, calls = events[: len(notice_events)], events[len(notice_events) :]
+        assert sorted(shown) == notice_events
+        assert calls == (["client", "invoke"] if invokes_client else [])
+        return result
+
     # Use the ambient key on the first preview and save an explicit key for the round trip.
     app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
     app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION).run(
         timeout=60
     )
-    events.clear()
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
-    assert events == ["notice", "client", "invoke"]
+    app = submit_preview()
     assert len(captured_configs) == 1
     assert captured_configs[-1].provider_name == "openai"
     assert captured_configs[-1].model_name == "gpt-4o-mini"
@@ -1387,8 +1401,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert_notice("anthropic", "gpt-4o-mini", "Provider SDK default endpoint")
     assert app.text_input(key="wizard_config_chat_api_key::anthropic").value == ""
 
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview(invokes_client=False)
     assert len(captured_configs) == 1
     missing_key_preview = app.session_state["wizard_config_chat_preview"]
     assert "missing_key" in missing_key_preview["risk_flags"]
@@ -1397,8 +1410,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
 
     # Enter an Anthropic key through the rendered widget and verify it reaches create_llm.
     app.text_input(key="wizard_config_chat_api_key::anthropic").input(anthropic_key).run(timeout=60)
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 2
     assert captured_configs[-1].provider_name == "anthropic"
     assert captured_configs[-1].credentials["api_key"] == anthropic_key
@@ -1412,8 +1424,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     app.text_input(key="wizard_config_chat_base_url").input(azure_endpoint).run(timeout=60)
     app.text_input(key="wizard_config_chat_api_version").input("2025-01-01").run(timeout=60)
     assert_notice("azure_openai", "gpt-4o-mini", "https://wizard-azure.example.invalid")
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 3
     assert captured_configs[-1].provider_name == "azure_openai"
     assert captured_configs[-1].credentials["api_key"] == azure_key
@@ -1426,8 +1437,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert app.text_input(key="wizard_config_chat_api_key::openai").value == openai_key
     assert not any(widget.key == "wizard_config_chat_base_url" for widget in app.text_input)
     assert not any(widget.key == "wizard_config_chat_api_version" for widget in app.text_input)
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 4
     assert captured_configs[-1].provider_name == "openai"
     assert captured_configs[-1].credentials["api_key"] == openai_key
@@ -1442,8 +1452,7 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert app.text_input(key="wizard_config_chat_api_key::azure_openai").value == azure_key
     assert app.text_input(key="wizard_config_chat_base_url").value == azure_endpoint
     assert app.text_input(key="wizard_config_chat_api_version").value == "2025-01-01"
-    app = app.button(key="wizard_config_chat_preview_btn").click().run(timeout=60)
-    assert not app.exception
+    app = submit_preview()
     assert len(captured_configs) == 5
     assert captured_configs[-1].provider_name == "azure_openai"
     assert captured_configs[-1].credentials["api_key"] == azure_key
