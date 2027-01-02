@@ -1199,7 +1199,6 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     from types import SimpleNamespace
 
     import pa_core.llm.provider as provider_module
-    from dashboard.components import llm_settings
 
     class Prompt:
         @staticmethod
@@ -1224,7 +1223,10 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
         ),
         "PA_LLM_API_VERSION": "2025-01-01",
     }
-    monkeypatch.setattr(llm_settings, "read_secret", env.get)
+    monkeypatch.setattr(comparison_module.st, "secrets", {})
+    monkeypatch.delenv("PA_STREAMLIT_API_KEY", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing-key")
     for name in ("LANGSMITH_TRACING", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2"):
         monkeypatch.delenv(name, raising=False)
@@ -1302,6 +1304,7 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
 
     render("anthropic", invokes_client=False)
     assert captured == []
+    assert fake.session_state[f"{comparison_module._API_KEY_KEY}::{run_key}::anthropic"] == ""
     fake.button_value = True
     render("anthropic")
     assert fake.session_state[f"{comparison_module._PROVIDER_KEY}::{run_key}"] == "anthropic"

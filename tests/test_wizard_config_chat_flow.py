@@ -1274,13 +1274,18 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     monkeypatch.setenv("PAEM_LANGSMITH_FLEET_PATH", str(fleet_path))
     ambient_key = "synthetic-wizard-ambient-key"
     env = {
+        "PA_LLM_PROVIDER": "openai",
         "OPENAI_API_KEY": ambient_key,
         "PA_LLM_MODEL": "ambient-wizard-model",
         "PA_LLM_BASE_URL": (
             "https://synthetic-user@wizard.example.invalid/synthetic-path?q=synthetic-query"
         ),
     }
-    monkeypatch.setattr(llm_settings, "read_secret", env.get)
+    monkeypatch.setattr(st, "secrets", {})
+    for name in ("PA_STREAMLIT_API_KEY", "CLAUDE_API_STRANSKE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-tracing-key")
     for name in ("LANGSMITH_TRACING", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2"):
         monkeypatch.delenv(name, raising=False)
@@ -1391,21 +1396,23 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
         )
         return result
 
-    # Use the ambient key on the first preview and save an explicit key for the round trip.
-    app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
+    # Submit with the ambient key and model while both widgets are empty.
+    assert app.text_input(key="wizard_config_chat_api_key::openai").value == ""
+    assert app.text_input(key="wizard_config_chat_model").value == ""
     app.text_area(key="wizard_config_chat_instruction").input(_CONFIG_CHAT_INSTRUCTION).run(
         timeout=60
     )
     app = submit_preview()
-    assert_notice("openai", "gpt-4o-mini", "https://wizard.example.invalid")
+    assert_notice("openai", "ambient-wizard-model", "https://wizard.example.invalid")
     assert len(captured_configs) == 1
     assert captured_configs[-1].provider_name == "openai"
-    assert captured_configs[-1].model_name == "gpt-4o-mini"
+    assert captured_configs[-1].model_name == env["PA_LLM_MODEL"]
     assert captured_configs[-1].credentials["api_key"] == ambient_key
     assert captured_configs[-1].client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
-    del env["PA_LLM_BASE_URL"]
+    monkeypatch.delenv("PA_LLM_BASE_URL")
     assert "azure_endpoint" not in captured_configs[-1].credentials
     assert "api_version" not in captured_configs[-1].credentials
+    app.text_input(key="wizard_config_chat_model").input("gpt-4o-mini").run(timeout=60)
     app.text_input(key="wizard_config_chat_api_key::openai").input(openai_key).run(timeout=60)
 
     # Apply preview so a history snapshot is recorded.
