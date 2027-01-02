@@ -178,15 +178,19 @@ def test_langsmith_tracing_env_cache_must_clear_after_monkeypatch(
     pytest.importorskip("langsmith.utils")
     from langsmith import utils as ls_utils
 
-    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
-    assert ls_utils.tracing_is_enabled() is False
-
-    monkeypatch.setenv("LANGSMITH_TRACING", "true")
-    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
-    assert ls_utils.tracing_is_enabled() is False
-
     ls_utils.get_env_var.cache_clear()
-    assert ls_utils.tracing_is_enabled() is True
+    try:
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+        assert ls_utils.tracing_is_enabled() is False
+
+        monkeypatch.setenv("LANGSMITH_TRACING", "true")
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+        assert ls_utils.tracing_is_enabled() is False
+
+        ls_utils.get_env_var.cache_clear()
+        assert ls_utils.tracing_is_enabled() is True
+    finally:
+        ls_utils.get_env_var.cache_clear()
 
 
 def test_flush_langsmith_client_closes_cached_clients_when_fresh_client_fails(
@@ -208,6 +212,30 @@ def test_flush_langsmith_client_closes_cached_clients_when_fresh_client_fails(
 
     flush_langsmith_client()
     assert closed == ["cached"]
+    assert run_trees._CLIENT is None
+    assert _context._GLOBAL_CLIENT is None
+
+
+def test_flush_langsmith_client_does_not_instantiate_fresh_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("langsmith")
+    from langsmith import run_trees
+    from langsmith._internal import _context
+    from langsmith.client import Client
+
+    instantiated: list[bool] = []
+    monkeypatch.setattr(run_trees, "_CLIENT", None)
+    monkeypatch.setattr(_context, "_GLOBAL_CLIENT", None)
+    monkeypatch.setattr(_context, "_CLIENT", SimpleNamespace(get=lambda: None))
+    monkeypatch.setattr(
+        Client,
+        "__init__",
+        lambda self, *args, **kwargs: instantiated.append(True),
+    )
+
+    flush_langsmith_client()
+    assert instantiated == []
 
 
 def test_flush_langsmith_client_warns_on_close_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -484,59 +512,61 @@ def test_offline_synthetic_trace_receipt_on_locked_sdk(
     events: list[Any] = []
     monkeypatch.setattr(result_explain, "record_fleet_event", events.append)
 
-    _, url, payload = result_explain.explain_results_details(
-        pd.DataFrame({"monthly_TE": [0.01]}),
-        llm_config=LLMProviderConfig(
-            provider_name="openai", credentials={"api_key": "unused-synthetic"}
-        ),
-        tracing_enabled=True,
-    )
-    local_reason = _synthetic_trace_receipt_block_reason(
-        captured=captured,
-        remote_id=str(captured.get("id") or ""),
-        events=events,
-        url=url,
-        payload=payload,
-    )
-    assert local_reason is None, local_reason
-    if not captured.get("project_id") and not captured.get("project_name"):
-        pytest.fail("captured run has no project identity")
-    expected = SimpleNamespace(id=captured["id"])
-    client = SimpleNamespace(
-        aread_project=AsyncMock(return_value=SimpleNamespace(id="resolved-project-id")),
-        runs=SimpleNamespace(retrieve=AsyncMock(return_value=expected)),
-    )
-    remote = asyncio.run(_retrieve_captured_run(client, captured))
-    evidence = tmp_path / "trace-offline-locked-sdk-acceptance.json"
-    reason = _synthetic_trace_receipt_block_reason(
-        captured=captured,
-        remote_id=str(remote.id),
-        events=events,
-        url=url,
-        payload=payload,
-    )
-    assert reason is None
-    _write_synthetic_trace_receipt(
-        evidence,
-        verdict="PASS",
-        synthetic=True,
-        sdk_version=installed,
-        invoked_run_id=captured["id"],
-        retrieved_run_id=str(remote.id),
-        trace_url=url,
-        payload_trace_url=payload["trace_url"],
-        fleet_trace_id=events[0].trace_id,
-    )
-    receipt = json.loads(evidence.read_text())
-    assert receipt["verdict"] == "PASS"
-    assert captured["project_name"] == "portable-alpha-explain-results"
-    assert captured["start_time"]
-    client.aread_project.assert_awaited_once_with(project_name="portable-alpha-explain-results")
-    assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
-    assert client.runs.retrieve.await_args.kwargs["run_id"] == captured["id"]
-    assert socket_connect_guard[0] == []
-    disable_langsmith_sdk_tracing(monkeypatch, request)
-    flush_langsmith_client()
+    try:
+        _, url, payload = result_explain.explain_results_details(
+            pd.DataFrame({"monthly_TE": [0.01]}),
+            llm_config=LLMProviderConfig(
+                provider_name="openai", credentials={"api_key": "unused-synthetic"}
+            ),
+            tracing_enabled=True,
+        )
+        local_reason = _synthetic_trace_receipt_block_reason(
+            captured=captured,
+            remote_id=str(captured.get("id") or ""),
+            events=events,
+            url=url,
+            payload=payload,
+        )
+        assert local_reason is None, local_reason
+        if not captured.get("project_id") and not captured.get("project_name"):
+            pytest.fail("captured run has no project identity")
+        expected = SimpleNamespace(id=captured["id"])
+        client = SimpleNamespace(
+            aread_project=AsyncMock(return_value=SimpleNamespace(id="resolved-project-id")),
+            runs=SimpleNamespace(retrieve=AsyncMock(return_value=expected)),
+        )
+        remote = asyncio.run(_retrieve_captured_run(client, captured))
+        evidence = tmp_path / "trace-offline-locked-sdk-acceptance.json"
+        reason = _synthetic_trace_receipt_block_reason(
+            captured=captured,
+            remote_id=str(remote.id),
+            events=events,
+            url=url,
+            payload=payload,
+        )
+        assert reason is None
+        _write_synthetic_trace_receipt(
+            evidence,
+            verdict="PASS",
+            synthetic=True,
+            sdk_version=installed,
+            invoked_run_id=captured["id"],
+            retrieved_run_id=str(remote.id),
+            trace_url=url,
+            payload_trace_url=payload["trace_url"],
+            fleet_trace_id=events[0].trace_id,
+        )
+        receipt = json.loads(evidence.read_text())
+        assert receipt["verdict"] == "PASS"
+        assert captured["project_name"] == "portable-alpha-explain-results"
+        assert captured["start_time"]
+        client.aread_project.assert_awaited_once_with(project_name="portable-alpha-explain-results")
+        assert client.runs.retrieve.await_args.kwargs["start_time"] == captured["start_time"]
+        assert client.runs.retrieve.await_args.kwargs["run_id"] == captured["id"]
+        assert socket_connect_guard[0] == []
+    finally:
+        disable_langsmith_sdk_tracing(monkeypatch, request)
+        flush_langsmith_client()
 
 
 def test_live_trace_writes_unknown_receipt_before_skip_without_sdk(

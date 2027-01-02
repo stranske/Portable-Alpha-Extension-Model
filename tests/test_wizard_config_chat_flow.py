@@ -1527,11 +1527,13 @@ def _install_recording_wizard_client(
 @pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
 def test_wizard_preview_extracts_mixed_thinking_and_text_reply_without_network(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     socket_connect_guard,
     instruction: str,
     response_mode: str,
 ) -> None:
     """Mixed thinking/text replies yield the exact provider patch without mutating live config."""
+    disable_langsmith_sdk_tracing(monkeypatch, request)
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
@@ -1610,12 +1612,14 @@ def test_wizard_preview_extracts_mixed_thinking_and_text_reply_without_network(
 @pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
 def test_wizard_preview_thinking_only_reply_is_not_reported_as_provider_edit(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     socket_connect_guard,
     instruction: str,
     reply_content: Any,
     response_mode: str,
 ) -> None:
     """Thinking-only and empty-text replies must not count as successful provider edits."""
+    disable_langsmith_sdk_tracing(monkeypatch, request)
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)
@@ -1659,10 +1663,12 @@ def test_wizard_preview_thinking_only_reply_is_not_reported_as_provider_edit(
 @pytest.mark.parametrize("response_mode", ["ai_message", "content_blocks_stub"])
 def test_wizard_plain_string_reply_control_matches_mixed_and_preserves_preview_apply_revert(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     socket_connect_guard,
     response_mode: str,
 ) -> None:
     """Plain-string JSON produces the same patch as thinking+text and keeps preview/apply/revert."""
+    disable_langsmith_sdk_tracing(monkeypatch, request)
     monkeypatch.setattr("pa_core.llm.config_patch_chain._langsmith_enabled", lambda: False)
     monkeypatch.setattr("pa_core.llm.config_patch_chain.record_fleet_event", lambda _event: None)
     monkeypatch.setattr(llm_settings, "read_secret", lambda _name: None)

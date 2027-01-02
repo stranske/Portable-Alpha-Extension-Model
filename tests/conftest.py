@@ -137,6 +137,43 @@ def ensure_pa_core_importable() -> None:
 ensure_pa_core_importable()
 
 
+_LANGSMITH_ISOLATED_ENV_VARS = (
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING_V2",
+    "LANGSMITH_API_KEY",
+    "LANGCHAIN_API_KEY",
+)
+
+
+def _clear_langsmith_env_cache() -> None:
+    """Clear LangSmith's cached env lookups when langsmith.utils is loaded."""
+    ls_utils = sys.modules.get("langsmith.utils")
+    get_env_var = getattr(ls_utils, "get_env_var", None)
+    cache_clear = getattr(get_env_var, "cache_clear", None)
+    if callable(cache_clear):
+        cache_clear()
+
+
+def _has_cached_langsmith_client() -> bool:
+    """Return True when loaded LangSmith modules currently hold a cached client."""
+    run_trees = sys.modules.get("langsmith.run_trees")
+    if run_trees is not None and getattr(run_trees, "_CLIENT", None) is not None:
+        return True
+    context = sys.modules.get("langsmith._internal._context")
+    if context is not None:
+        if getattr(context, "_GLOBAL_CLIENT", None) is not None:
+            return True
+        client_var = getattr(context, "_CLIENT", None)
+        getter = getattr(client_var, "get", None)
+        if callable(getter):
+            try:
+                if getter() is not None:
+                    return True
+            except Exception:
+                return False
+    return False
+
+
 def disable_langsmith_sdk_tracing(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
@@ -162,11 +199,10 @@ def disable_langsmith_sdk_tracing(
 
 
 def flush_langsmith_client() -> None:
-    """Drain and stop LangSmith background uploads before network-free tests."""
+    """Drain, stop, and clear cached LangSmith clients before network-free tests."""
     try:
         from langsmith import run_trees
         from langsmith._internal import _context
-        from langsmith.client import Client
     except ImportError:
         return
 
@@ -189,10 +225,6 @@ def flush_langsmith_client() -> None:
             _context._CLIENT.get(),
         ):
             _remember(candidate)
-        try:
-            _remember(Client())
-        except Exception:
-            pass
     except Exception:
         warnings.warn(
             "flush_langsmith_client could not discover LangSmith clients",
@@ -210,6 +242,50 @@ def flush_langsmith_client() -> None:
                 UserWarning,
                 stacklevel=2,
             )
+
+    run_trees._CLIENT = None
+    _context._GLOBAL_CLIENT = None
+    if hasattr(_context._CLIENT, "set"):
+        _context._CLIENT.set(None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_langsmith_tracing_state(request: pytest.FixtureRequest):
+    """Prevent LangSmith env vars, caches, and background clients leaking across tests.
+
+    Tests calling ``maybe_enable_langsmith_tracing()`` write ``LANGCHAIN_API_KEY`` and
+    ``LANGCHAIN_TRACING_V2`` directly into ``os.environ``, which ``monkeypatch.delenv``
+    does not remove on teardown when those variables were initially absent. Similarly,
+    ``langsmith.utils.get_env_var`` caches env lookups across tests. If either leaks into
+    a later test that invokes real ``langchain_core`` runnables, LangChain constructs a
+    cached ``langsmith.Client`` whose background thread attempts outbound HTTPS calls to
+    ``api.smith.langchain.com`` and trips ``socket_connect_guard``.
+    """
+    is_live_llm = request.node.get_closest_marker("live_llm") is not None
+    saved_env = {name: os.environ.get(name) for name in _LANGSMITH_ISOLATED_ENV_VARS}
+    tracing_mod = sys.modules.get("pa_core.llm.tracing")
+    had_tracing_flag = tracing_mod is not None and hasattr(tracing_mod, "_LANGSMITH_ENABLED")
+    saved_tracing_flag = getattr(tracing_mod, "_LANGSMITH_ENABLED", None)
+
+    if not is_live_llm:
+        for name in _LANGSMITH_ISOLATED_ENV_VARS:
+            os.environ.pop(name, None)
+        _clear_langsmith_env_cache()
+
+    try:
+        yield
+    finally:
+        if not is_live_llm and _has_cached_langsmith_client():
+            flush_langsmith_client()
+        for name, value in saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        tracing_mod = sys.modules.get("pa_core.llm.tracing")
+        if tracing_mod is not None and hasattr(tracing_mod, "_LANGSMITH_ENABLED"):
+            tracing_mod._LANGSMITH_ENABLED = saved_tracing_flag if had_tracing_flag else None
+        _clear_langsmith_env_cache()
 
 
 @pytest.fixture
