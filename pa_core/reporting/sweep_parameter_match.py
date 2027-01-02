@@ -162,9 +162,15 @@ def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[
 
     # The CLI records overrides separately from the original config snapshot.
     cli_args = manifest.get("cli_args")
-    analysis_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
-    if not isinstance(analysis_mode, str) or analysis_mode not in _ANALYSIS_MODE_SWEEP_PARAMETERS:
-        analysis_mode = cfg.get("analysis_mode")
+    raw_cli_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
+    cli_mode = raw_cli_mode.strip() if isinstance(raw_cli_mode, str) else None
+    if cli_mode:
+        analysis_mode: Any = cli_mode
+    else:
+        raw_cfg_mode = cfg.get("analysis_mode")
+        if not (isinstance(raw_cfg_mode, str) and raw_cfg_mode.strip()):
+            raw_cfg_mode = cfg.get("Analysis mode")
+        analysis_mode = raw_cfg_mode.strip() if isinstance(raw_cfg_mode, str) else None
     if isinstance(analysis_mode, str) and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
         return tuple(sorted(_ANALYSIS_MODE_SWEEP_PARAMETERS[analysis_mode]))
     return ()

@@ -527,3 +527,65 @@ def test_build_run_diff_handles_numeric_string_config() -> None:
     beta_row = cfg_diff[cfg_diff["Parameter"] == "beta"].iloc[0]
     assert alpha_row["Delta"] == pytest.approx(3.0)
     assert beta_row["Delta"] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize(
+    ("prior_theta", "expect_match"),
+    [(1.9999999999, False), (0.02, True)],
+    ids=["different-effective-shares", "equivalent-effective-shares"],
+)
+def test_build_run_diff_matches_normalized_share_parameters(
+    prior_theta: float, expect_match: bool
+) -> None:
+    current_df = _parameterized_sweep_summary([("Run0", {"theta_extpa": 2.0}, 0.01103, -0.030)])
+    prior_df = _parameterized_sweep_summary(
+        [("Run0", {"theta_extpa": prior_theta}, 0.01922, -0.035)]
+    )
+    current_manifest = {
+        "seed": 42,
+        "config": {"sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [2.0]}}}},
+    }
+    prior_manifest = {
+        "seed": 42,
+        "config": {
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [prior_theta]}}}
+        },
+    }
+
+    _, metric_diff = build_run_diff(current_manifest, prior_manifest, current_df, prior_df)
+
+    if expect_match:
+        total_te = metric_diff[
+            (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+        ]
+        assert len(total_te) == 1
+        assert total_te.iloc[0]["Delta"] == pytest.approx(0.01103 - 0.01922)
+    else:
+        assert metric_diff.empty
+
+
+def test_build_run_diff_uses_cli_mode_override_for_sweep_axes() -> None:
+    current_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.25, "active_share": 0.5}, 0.012, -0.032),
+        ]
+    )
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.0, "active_share": 0.25}, 0.008, -0.025),
+            ("Run1", {"theta_extpa": 0.25, "active_share": 0.5}, 0.010, -0.030),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"analysis_mode": "returns"},
+        "cli_args": {"mode": "alpha_shares"},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.002)

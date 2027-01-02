@@ -788,6 +788,37 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
     ) == (current_combination, expected_prior)
 
 
+@pytest.mark.parametrize(
+    ("manifest", "expected_axes"),
+    [
+        pytest.param(
+            {"config": {"analysis_mode": "returns"}, "cli_args": {"mode": "alpha_shares"}},
+            ("active_share", "theta_extpa"),
+            id="cli-mode-overrides-config",
+        ),
+        pytest.param(
+            {"config": {"Analysis mode": "alpha_shares"}, "cli_args": {"mode": None}},
+            ("active_share", "theta_extpa"),
+            id="yaml-alias-when-cli-mode-unset",
+        ),
+        pytest.param(
+            {
+                "config": {"analysis_mode": "returns"},
+                "cli_args": {"mode": "single_with_sensitivity"},
+            },
+            (),
+            id="non-sweep-cli-mode-does-not-fallback-to-config",
+        ),
+    ],
+)
+def test_manifest_sweep_parameter_keys_handles_cli_override_and_alias(
+    manifest: dict[str, object], expected_axes: tuple[str, ...]
+) -> None:
+    from pa_core.reporting.sweep_parameter_match import _manifest_sweep_parameter_keys
+
+    assert _manifest_sweep_parameter_keys(manifest) == expected_axes
+
+
 def _parameterized_sweep_summary(
     points: list[tuple[str, dict[str, object], float, float]],
     *,
