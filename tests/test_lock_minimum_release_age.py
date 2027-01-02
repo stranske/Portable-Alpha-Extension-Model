@@ -42,7 +42,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -691,8 +691,8 @@ class TestUnder72hRejection(unittest.TestCase):
                 response = {
                     "info": {"version": "1.0.0"},
                     "urls": [
-                        {"upload_time_iso_8601": (now - timedelta(hours=24)).isoformat()},
                         {"upload_time_iso_8601": (now - timedelta(hours=hours)).isoformat()},
+                        {"upload_time_iso_8601": (now - timedelta(days=10)).isoformat()},
                     ],
                 }
                 mock_urlopen.return_value = BytesIO(json.dumps(response).encode())
@@ -863,6 +863,8 @@ class TestFailClosedEdgeCases:
             pytest.param(TimeoutError(), None, id="timeout"),
             pytest.param(URLError(TimeoutError()), None, id="wrapped-timeout"),
             pytest.param(IncompleteRead(b""), None, id="incomplete-response"),
+            pytest.param(ConnectionResetError(), None, id="connection-reset"),
+            pytest.param(RemoteDisconnected(), None, id="remote-disconnected"),
             pytest.param(
                 HTTPError("https://pypi.org", 503, "Unavailable", None, None), None, id="http"
             ),
@@ -921,9 +923,10 @@ class TestFailClosedEdgeCases:
         lookup.assert_called_once()
         assert lookup.call_args.args[0].full_url == "https://pypi.org/pypi/pkg/2.0.0/json"
         assert code == 1
-        errors = capsys.readouterr().err
-        assert "pkg==2.0.0 from uv.lock: release time could not be determined from PyPI" in errors
-        assert "Found 1 package(s)" in errors
+        assert (
+            "pkg==2.0.0 from uv.lock: release time could not be determined"
+            in capsys.readouterr().err
+        )
 
     def test_matching_pins_pass_after_pypi_recovers(self, repo, monkeypatch, capsys):
         old_time = (NOW - timedelta(days=10)).isoformat()
@@ -950,9 +953,10 @@ class TestFailClosedEdgeCases:
 
         assert unavailable_exit == 1
         assert (
-            "pkg==2.0.0 from uv.lock: release time could not be determined"
+            "pkg==2.0.0 from uv.lock: release time could not be determined from PyPI"
             in unavailable_output.err
         )
+        assert "Found 1 package(s)" in unavailable_output.err
         assert recovered_exit == 0
         assert "All packages meet minimum release age requirement" in recovered_output.out
         assert lookup.call_count == 2
@@ -1072,13 +1076,42 @@ class TestFailClosedEdgeCases:
         ) as lookup:
             code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
 
-        assert code == expected_exit
         lookup.assert_called_once()
-        errors = capsys.readouterr().err
         if expected_exit == 1:
-            assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in errors
+            assert code == 1
+            assert f"pkg==2.0.0 from uv.lock: uploaded {locked_time}" in capsys.readouterr().err
         else:
-            assert errors == ""
+            assert code == 0
+            assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("lockfile", ["uv.lock", "requirements.lock"])
+    @pytest.mark.parametrize("newest_first", [False, True])
+    @pytest.mark.parametrize(("newest_hours", "expected_exit"), [(71, 1), (72, 0)])
+    def test_pin_without_locked_timestamp_uses_newest_pypi_distribution(
+        self, repo, monkeypatch, capsys, lockfile, newest_first, newest_hours, expected_exit
+    ):
+        for version in ("1.0.0", "2.0.0"):
+            content = _uv_lock(version, None) if lockfile == "uv.lock" else f"pkg=={version}\n"
+            _commit_files(repo, {lockfile: content}, f"Pin {version}")
+        newest_time = (NOW - timedelta(hours=newest_hours)).isoformat()
+        distributions = [
+            {"upload_time_iso_8601": (NOW - timedelta(days=10)).isoformat()},
+            {"upload_time_iso_8601": newest_time},
+        ]
+        if newest_first:
+            distributions.reverse()
+
+        with patch(
+            "urllib.request.urlopen",
+            return_value=BytesIO(json.dumps({"urls": distributions}).encode()),
+        ):
+            code = _run_main(monkeypatch, "--base-commit", "HEAD^", "--head-commit", "HEAD")
+
+        assert code == expected_exit
+        errors = capsys.readouterr().err
+        assert (f"pkg==2.0.0 from {lockfile}: uploaded {newest_time}" in errors) is bool(
+            expected_exit
+        )
 
     @pytest.mark.parametrize("bad", ["not-a-date", "2026-12-20T10:00:00"])
     def test_invalid_uv_lock_upload_time_is_retained_and_flagged(self, bad):
@@ -1445,7 +1478,7 @@ def test_pr_2659_lockfile_is_rejected_at_merge_time(lockfile, monkeypatch):
     ):
         clock.now.return_value = datetime(2026, 12, 25, 8, 19, 22, tzinfo=timezone.utc)
         timestamps = {pin: datetime.fromisoformat(timestamp) for pin, timestamp in uploads.items()}
-        lookup.side_effect = lambda name, version: timestamps.get((name, version))
+        lookup.side_effect = lambda name, version, **_: timestamps.get((name, version))
         passed, violations = check_minimum_release_age(parent, merge, [lockfile])
 
     assert not passed

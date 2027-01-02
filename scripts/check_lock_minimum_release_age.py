@@ -10,6 +10,8 @@ When both lockfiles bump the same package version, ``get_changed_packages`` keep
 the uv.lock entry (including upload-time) and skips the duplicate requirements.lock
 pin. ``check_minimum_release_age`` requires a usable PyPI release timestamp for
 each changed pin and also checks the newest locked upload timestamp when present.
+Without a locked timestamp, the newest PyPI distribution of the version must meet
+the minimum age, because any of its distributions could be installed.
 
 Exits 0 if all newly bumped packages meet the minimum age.
 Exits 1 if any newly bumped package is under 3 days old or its age cannot be verified.
@@ -21,7 +23,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
-from http.client import IncompleteRead
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -238,9 +240,10 @@ def get_changed_packages(
     return changed_packages
 
 
-def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
-    """Get the earliest distribution upload timestamp for a PyPI release."""
-    import urllib.error
+def get_pypi_release_timestamp(
+    package: str, version: str, *, newest: bool = False
+) -> datetime | None:
+    """Get the earliest (or newest) distribution upload timestamp for a PyPI release."""
     import urllib.request
 
     try:
@@ -250,7 +253,8 @@ def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
 
         with urllib.request.urlopen(req, timeout=10) as response:
             data = json.load(response)
-    except (urllib.error.URLError, TimeoutError, IncompleteRead, ValueError):
+    except (OSError, HTTPException, ValueError):
+        # OSError covers URLError, timeouts and connections reset mid-response.
         return None
 
     if not isinstance(data, dict):
@@ -272,7 +276,7 @@ def get_pypi_release_timestamp(package: str, version: str) -> datetime | None:
             continue
         if timestamp.tzinfo is not None:
             timestamps.append(timestamp)
-    return min(timestamps, default=None)
+    return (max if newest else min)(timestamps, default=None)
 
 
 def check_minimum_release_age(
@@ -304,7 +308,12 @@ def check_minimum_release_age(
             continue
 
         # Prefer PyPI so lockfile upload-time metadata cannot bypass the policy alone.
-        upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
+        locked_upload_time = pkg_info.get("upload_time")
+        if locked_upload_time is None:
+            # Any distribution may be installed, so the newest one sets the age.
+            upload_time = get_pypi_release_timestamp(pkg_name, pkg_version, newest=True)
+        else:
+            upload_time = get_pypi_release_timestamp(pkg_name, pkg_version)
         if upload_time is None:
             violations.append(
                 f"{pkg_key} from {source}: release time could not be determined from PyPI; "
@@ -313,7 +322,6 @@ def check_minimum_release_age(
             continue
 
         # A newer locked distribution must also meet the minimum age.
-        locked_upload_time = pkg_info.get("upload_time")
         if locked_upload_time is not None:
             upload_time = max(upload_time, locked_upload_time)
 
