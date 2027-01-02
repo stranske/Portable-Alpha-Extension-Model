@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import runpy
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,7 @@ class FakeStreamlit:
         return str(self.session_state[key])
 
     def button(self, label: str, key: str | None = None) -> bool:
+        self.messages.append(("button", label))
         return self.button_value
 
     def spinner(self, text: str) -> _FakeContext:
@@ -67,6 +69,9 @@ class FakeStreamlit:
 
     def info(self, message: str) -> None:
         self.messages.append(("info", message))
+
+    def text(self, message: str) -> None:
+        self.messages.append(("text", message))
 
     def warning(self, message: str) -> None:
         self.messages.append(("warning", message))
@@ -560,6 +565,82 @@ def test_tracing_only_never_constructs_explanation_client(monkeypatch, socket_co
     assert calls == []
     assert any("No API key found" in message for _, message in fake.messages)
     assert fake.downloads == []
+    assert socket_connect_guard[0] == []
+
+
+def test_explain_destination_notice_precedes_submit(monkeypatch, socket_connect_guard):
+    import pa_core.llm.result_explain as core
+    from dashboard.components import llm_settings
+
+    env = {
+        "PA_LLM_PROVIDER": "openai",
+        "PA_LLM_MODEL": "ambient-model",
+        "PA_STREAMLIT_API_KEY": "synthetic-model-key",
+        "PA_LLM_BASE_URL": "https://synthetic-user@ambient.example.invalid/synthetic-path?q=synthetic-query#synthetic-fragment",
+    }
+    monkeypatch.setattr(llm_settings, "read_secret", env.get)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "synthetic-trace-key")
+    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    fake = FakeStreamlit(button_value=False)
+    monkeypatch.setattr(explain_module, "st", fake)
+
+    def invoke(_prompt):
+        fake.messages.append(("invoke", "explanation"))
+        return SimpleNamespace(content="Safe explanation")
+
+    def factory(config):
+        fake.messages.append(("client", config.provider_name))
+        assert config.model_name == "selected-model"
+        assert config.client_kwargs["base_url"] == env["PA_LLM_BASE_URL"]
+        return SimpleNamespace(invoke=invoke)
+
+    monkeypatch.setattr(core, "create_llm", factory)
+    monkeypatch.setattr(core, "_is_tracing_enabled", lambda enabled: False)
+    monkeypatch.setattr(core, "record_fleet_event", lambda *args, **kwargs: None)
+
+    def render(provider, model, endpoint):
+        fake.messages.clear()
+        tracing_vars = ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2")
+        tracing_before = {name: os.environ.get(name) for name in tracing_vars}
+        explain_module.render_explain_results_panel(
+            summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+            manifest={"seed": 1},
+            xlsx_path="/tmp/results.xlsx",
+        )
+        button_index = fake.messages.index(("button", "Explain Results"))
+        notice = " ".join(
+            message for kind, message in fake.messages[:button_index] if kind in {"text", "warning"}
+        )
+        for expected in (
+            provider,
+            model,
+            endpoint,
+            "LangSmith tracing: configured",
+            "no-train",
+            "redaction",
+        ):
+            assert expected in notice
+        assert "synthetic-" not in notice
+        changed_vars = [
+            name for name in tracing_vars if os.environ.get(name) != tracing_before[name]
+        ]
+        assert not changed_vars
+
+    render("openai", "ambient-model", "https://ambient.example.invalid")
+    assert all(kind not in {"client", "invoke"} for kind, _ in fake.messages)
+
+    fake.session_state[explain_module._PROVIDER_KEY] = "anthropic"
+    fake.session_state[explain_module._MODEL_KEY] = "selected-model"
+    env["PA_LLM_BASE_URL"] = "https://updated.example.invalid/synthetic-path"
+    fake.button_value = True
+    render("anthropic", "selected-model", "https://updated.example.invalid")
+    assert (
+        fake.messages.index(("button", "Explain Results"))
+        < fake.messages.index(("client", "anthropic"))
+        < fake.messages.index(("invoke", "explanation"))
+    )
     assert socket_connect_guard[0] == []
 
 

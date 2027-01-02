@@ -406,8 +406,33 @@ def resolve_llm_provider_config(
 
 
 # ---------------------------------------------------------------------------
-# Shared Streamlit expander widget helper
+# Shared Streamlit controls
 # ---------------------------------------------------------------------------
+
+
+def render_llm_destination_notice(
+    *,
+    provider: str,
+    model: str | None = None,
+    base_url: str | None = None,
+    st_module: Any,
+) -> None:
+    """Show the effective destination and data-handling requirements before submission."""
+    destination = resolve_llm_destination(provider=provider, model=model, base_url=base_url)
+    metadata = build_llm_display_metadata(destination)
+    tracing = "configured" if metadata.langsmith_tracing_configured else "not configured"
+    st_module.warning(
+        "This action can send data to the configured provider. Before submitting proprietary "
+        "data, verify that the endpoint is authorized for no-train use and that redaction is "
+        "configured."
+    )
+    # Render configured values as plain text so Markdown in a model or hostname is inert.
+    st_module.text(
+        f"Provider: {metadata.provider}\n"
+        f"Model: {metadata.model}\n"
+        f"Endpoint: {metadata.endpoint}\n"
+        f"LangSmith tracing: {tracing}"
+    )
 
 
 def render_llm_settings_expander(
@@ -549,6 +574,7 @@ __all__ = [
     "default_provider",
     "default_streamlit_api_key",
     "read_secret",
+    "render_llm_destination_notice",
     "render_llm_settings_expander",
     "resolve_api_key_input",
     "resolve_llm_destination",

@@ -15,6 +15,7 @@ import streamlit as st
 
 from dashboard.components.llm_settings import (
     default_api_key,
+    render_llm_destination_notice,
     render_llm_settings_expander,
     resolve_api_key_input,
     resolve_llm_provider_config,
@@ -211,6 +212,7 @@ def render_explain_results_panel(
         cache.pop(cache_key, None)
         cached = None
 
+    render_llm_destination_notice(provider=provider, model=model, st_module=st)
     if st.button("Explain Results", key=f"explain_results_btn_{cache_key}"):
         with st.spinner("Generating explanation..."):
             if cached is None:
