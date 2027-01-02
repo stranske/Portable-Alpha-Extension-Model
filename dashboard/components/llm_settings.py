@@ -35,9 +35,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
-from pa_core.llm.provider import LLMProviderConfig
+from pa_core.llm.provider import LLMProviderConfig, effective_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +235,72 @@ def default_api_key(provider: str | None = None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class LLMProviderDestination:
+    """Resolved request settings shared by provider configuration and the dashboard."""
+
+    provider: str
+    model: str | None
+    base_url: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class LLMDisplayMetadata:
+    """Provider destination details suitable for the dashboard notice."""
+
+    provider: str
+    model: str
+    endpoint: str
+
+
+def resolve_llm_destination(
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> LLMProviderDestination:
+    """Apply the dashboard's provider, model, and endpoint defaults."""
+    return LLMProviderDestination(
+        provider=(provider or default_provider()).strip().lower(),
+        model=model or default_model(),
+        base_url=base_url or default_base_url(),
+    )
+
+
+def _endpoint_origin(base_url: str) -> str:
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "Invalid endpoint URL"
+
+    if parts.scheme not in {"http", "https"} or not host or "\\" in parts.netloc:
+        return "Invalid endpoint URL"
+    if any(char.isspace() or not char.isprintable() for char in host):
+        return "Invalid endpoint URL"
+
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority = f"{authority}:{port}"
+    return f"{parts.scheme}://{authority}"
+
+
+def build_llm_display_metadata(destination: LLMProviderDestination) -> LLMDisplayMetadata:
+    """Project resolved settings to display text without reading credentials or changing state."""
+    if destination.base_url:
+        endpoint = _endpoint_origin(destination.base_url)
+    elif destination.provider == "azure_openai":
+        endpoint = "Azure endpoint required"
+    else:
+        endpoint = "Provider SDK default endpoint"
+    return LLMDisplayMetadata(
+        provider=destination.provider,
+        model=effective_model_name(destination.provider, destination.model),
+        endpoint=endpoint,
+    )
+
+
 def resolve_llm_provider_config(
     *,
     provider: str | None = None,
@@ -277,9 +345,8 @@ def resolve_llm_provider_config(
         guidance on which env var to set but **never** includes the key
         value itself.
     """
-    resolved_provider = (provider or default_provider()).strip().lower()
-
-    resolved_model = model or default_model()
+    destination = resolve_llm_destination(provider=provider, model=model, base_url=base_url)
+    resolved_provider = destination.provider
 
     # Key resolution: explicit → resolve input → default
     resolved_key = resolve_api_key_input(api_key) or default_api_key(resolved_provider)
@@ -292,7 +359,7 @@ def resolve_llm_provider_config(
             f"in the dashboard settings."
         )
 
-    resolved_base_url = base_url or default_base_url()
+    resolved_base_url = destination.base_url
     resolved_api_version = api_version or default_api_version()
     resolved_org = org or default_org()
 
@@ -330,7 +397,7 @@ def resolve_llm_provider_config(
     return LLMProviderConfig(
         provider_name=resolved_provider,
         credentials=credentials,
-        model_name=resolved_model,
+        model_name=destination.model,
         client_kwargs=client_kwargs,
     )
 
@@ -468,6 +535,9 @@ __all__ = [
     "ENV_PROVIDER",
     "ENV_STREAMLIT_API_KEY",
     "DEFAULT_PROVIDER",
+    "LLMDisplayMetadata",
+    "LLMProviderDestination",
+    "build_llm_display_metadata",
     "default_api_key",
     "default_api_version",
     "default_base_url",
@@ -478,6 +548,7 @@ __all__ = [
     "read_secret",
     "render_llm_settings_expander",
     "resolve_api_key_input",
+    "resolve_llm_destination",
     "resolve_llm_provider_config",
     "sanitize_api_key",
 ]

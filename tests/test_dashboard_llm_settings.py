@@ -20,6 +20,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from dashboard.components.llm_settings import (  # noqa: E402
+    build_llm_display_metadata,
     default_api_key,
     default_api_version,
     default_base_url,
@@ -29,6 +30,7 @@ from dashboard.components.llm_settings import (  # noqa: E402
     default_streamlit_api_key,
     read_secret,
     resolve_api_key_input,
+    resolve_llm_destination,
     resolve_llm_provider_config,
     sanitize_api_key,
 )
@@ -36,6 +38,73 @@ from dashboard.components.llm_settings import (  # noqa: E402
 # Pattern that matches common API key prefixes – used to verify no secrets
 # leak into captured output.
 _SECRET_PATTERN = re.compile(r"sk-[A-Za-z0-9]{10,}|ghp_[A-Za-z0-9]{10,}")
+
+
+def test_display_metadata_matches_provider_destination_without_network(socket_connect_guard):
+    env = {
+        "PA_LLM_PROVIDER": "  AnThRoPiC  ",
+        "PA_LLM_MODEL": "ambient-model",
+        "PA_LLM_BASE_URL": (
+            "https://userinfo-marker:password-marker@ambient.example.invalid:8443"
+            "/path-marker?query-marker#fragment-marker"
+        ),
+        "PA_STREAMLIT_API_KEY": "synthetic-key-marker",
+        "PA_LLM_API_VERSION": "2025-01-01",
+    }
+    with (
+        mock.patch.dict(sys.modules, {"streamlit": None}),
+        mock.patch.dict(os.environ, env, clear=True),
+        mock.patch("pa_core.llm.provider.create_llm") as factory,
+    ):
+        for overrides, endpoint in (
+            ({}, "https://ambient.example.invalid:8443"),
+            (
+                {
+                    "provider": "azure_openai",
+                    "model": "widget-model",
+                    "base_url": "https://[2001:db8::1]/path-marker?query-marker#fragment-marker",
+                },
+                "https://[2001:db8::1]",
+            ),
+        ):
+            destination = resolve_llm_destination(**overrides)
+            metadata = build_llm_display_metadata(destination)
+            config = resolve_llm_provider_config(**overrides)
+            assert metadata.provider == config.provider_name
+            assert metadata.model == config.model_name
+            assert metadata.endpoint == endpoint
+            request_url = (
+                config.credentials["azure_endpoint"]
+                if config.provider_name == "azure_openai"
+                else config.client_kwargs["base_url"]
+            )
+            assert request_url == overrides.get("base_url", env["PA_LLM_BASE_URL"])
+            assert "marker" not in repr(metadata)
+            assert "marker" not in repr(destination)
+        factory.assert_not_called()
+        assert dict(os.environ) == env
+    assert socket_connect_guard[0] == []
+
+
+@pytest.mark.parametrize(
+    "base_url,expected",
+    [
+        (None, "Azure endpoint required"),
+        ("userinfo-marker@relative/path-marker", "Invalid endpoint URL"),
+        ("https://[path-marker]?query-marker", "Invalid endpoint URL"),
+        ("https://example.invalid:query-marker", "Invalid endpoint URL"),
+    ],
+)
+def test_display_metadata_for_incomplete_azure_settings(base_url, expected):
+    with (
+        mock.patch.dict(sys.modules, {"streamlit": None}),
+        mock.patch.dict(os.environ, {}, clear=True),
+    ):
+        destination = resolve_llm_destination(provider="azure_openai", base_url=base_url)
+        metadata = build_llm_display_metadata(destination)
+    assert metadata.provider == "azure_openai"
+    assert metadata.model == "gpt-5.4-mini"
+    assert metadata.endpoint == expected
 
 
 # ===================================================================
