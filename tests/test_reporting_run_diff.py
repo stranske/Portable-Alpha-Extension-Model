@@ -628,3 +628,60 @@ def test_build_run_diff_allows_single_run_sensitivity_when_config_has_sweep() ->
     ]
     assert len(total_te) == 1
     assert total_te.iloc[0]["Delta"] == pytest.approx(0.003)
+
+
+def test_build_run_diff_allows_cli_single_with_sensitivity_mode_when_config_has_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import yaml
+
+    from pa_core.cli import main
+
+    repo_root = Path(__file__).resolve().parents[1]
+    index_path = repo_root / "data" / "sp500tr_fred_divyield.csv"
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "N_SIMULATIONS": 10,
+                "N_MONTHS": 12,
+                "financing_mode": "broadcast",
+                "analysis_mode": "single_with_sensitivity",
+                "sweep": {
+                    "method": "grid",
+                    "parameters": {"theta_extpa": {"values": [0.25, 0.5]}},
+                },
+            }
+        )
+    )
+    out_path = tmp_path / "single.xlsx"
+    monkeypatch.setattr("pa_core.cli.print_enhanced_summary", lambda *_a, **_k: None)
+    main(
+        [
+            "--config",
+            str(cfg_path),
+            "--index",
+            str(index_path),
+            "--output",
+            str(out_path),
+            "--seed",
+            "42",
+        ],
+        emit_deprecation_warning=False,
+    )
+
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    summary = pd.read_excel(out_path, sheet_name="Summary")
+    assert "Combination" not in summary.columns
+    assert manifest["cli_args"]["mode"] is None
+    assert manifest["cli_args"]["sensitivity"] is False
+
+    _, metric_diff = build_run_diff(manifest, manifest, summary, summary)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.0)

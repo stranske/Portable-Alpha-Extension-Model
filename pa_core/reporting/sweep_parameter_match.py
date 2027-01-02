@@ -149,12 +149,42 @@ def _summary_combination_labels(summary_df: pd.DataFrame) -> pd.Series | None:
     return None
 
 
+def _manifest_effective_analysis_mode(manifest: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(manifest, Mapping):
+        return None
+    cli_args = manifest.get("cli_args")
+    # The CLI records overrides separately from the original config snapshot.
+    raw_cli_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
+    cli_mode = raw_cli_mode.strip() if isinstance(raw_cli_mode, str) else None
+    if cli_mode:
+        return cli_mode
+    config = manifest.get("config")
+    cfg = config if isinstance(config, Mapping) else {}
+    raw_cfg_mode = cfg.get("analysis_mode")
+    if not (isinstance(raw_cfg_mode, str) and raw_cfg_mode.strip()):
+        raw_cfg_mode = cfg.get("Analysis mode")
+    cfg_mode = raw_cfg_mode.strip() if isinstance(raw_cfg_mode, str) else None
+    return cfg_mode or None
+
+
+def _cli_forces_single_run(manifest: Mapping[str, Any] | None) -> bool:
+    """Return whether CLI flags or effective mode routed this run to single-run mode."""
+    if not isinstance(manifest, Mapping):
+        return False
+    cli_args = manifest.get("cli_args")
+    if not isinstance(cli_args, Mapping):
+        return False
+    # `--sensitivity` always routes the CLI through single-run mode, never a sweep.
+    if bool(cli_args.get("sensitivity")):
+        return True
+    effective_mode = _manifest_effective_analysis_mode(manifest)
+    return effective_mode is not None and effective_mode not in _ANALYSIS_MODE_SWEEP_PARAMETERS
+
+
 def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(manifest, Mapping):
         return ()
-    cli_args = manifest.get("cli_args")
-    # `--sensitivity` always routes the CLI through single-run mode, never a sweep.
-    if isinstance(cli_args, Mapping) and bool(cli_args.get("sensitivity")):
+    if _cli_forces_single_run(manifest):
         return ()
     config = manifest.get("config")
     cfg = config if isinstance(config, Mapping) else {}
@@ -164,17 +194,8 @@ def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[
         if isinstance(params, Mapping) and params:
             return tuple(sorted(str(key) for key in params))
 
-    # The CLI records overrides separately from the original config snapshot.
-    raw_cli_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
-    cli_mode = raw_cli_mode.strip() if isinstance(raw_cli_mode, str) else None
-    if cli_mode:
-        analysis_mode: Any = cli_mode
-    else:
-        raw_cfg_mode = cfg.get("analysis_mode")
-        if not (isinstance(raw_cfg_mode, str) and raw_cfg_mode.strip()):
-            raw_cfg_mode = cfg.get("Analysis mode")
-        analysis_mode = raw_cfg_mode.strip() if isinstance(raw_cfg_mode, str) else None
-    if isinstance(analysis_mode, str) and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
+    analysis_mode = _manifest_effective_analysis_mode(manifest)
+    if analysis_mode is not None and analysis_mode in _ANALYSIS_MODE_SWEEP_PARAMETERS:
         return tuple(sorted(_ANALYSIS_MODE_SWEEP_PARAMETERS[analysis_mode]))
     return ()
 
@@ -275,8 +296,7 @@ def _manifest_nonempty_sweep_without_resolved_axes(
 ) -> bool:
     if not isinstance(manifest, Mapping):
         return False
-    cli_args = manifest.get("cli_args")
-    if isinstance(cli_args, Mapping) and bool(cli_args.get("sensitivity")):
+    if _cli_forces_single_run(manifest):
         return False
     cfg = manifest.get("config")
     if not isinstance(cfg, Mapping):

@@ -835,6 +835,28 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
             (),
             id="sensitivity-flag-disables-explicit-sweep-axes",
         ),
+        pytest.param(
+            {
+                "config": {
+                    "analysis_mode": "single_with_sensitivity",
+                    "sweep": {"parameters": {"theta_extpa": {"values": [0.2, 0.5]}}},
+                },
+                "cli_args": {"mode": None, "sensitivity": False},
+            },
+            (),
+            id="cli-single-with-sensitivity-mode-disables-explicit-sweep-axes",
+        ),
+        pytest.param(
+            {
+                "config": {
+                    "analysis_mode": "single_with_sensitivity",
+                    "sweep": {"parameters": {"theta_extpa": {"values": [0.2, 0.5]}}},
+                },
+                "cli_args": {"mode": "alpha_shares", "sensitivity": False},
+            },
+            ("theta_extpa",),
+            id="cli-sweep-mode-override-enables-explicit-sweep-axes",
+        ),
     ],
 )
 def test_manifest_sweep_parameter_keys_handles_cli_override_and_alias(
