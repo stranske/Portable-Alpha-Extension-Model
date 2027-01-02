@@ -1411,7 +1411,15 @@ def test_wizard_config_chat_apptest_provider_isolation_and_secret_free_outputs(
     assert_notice("anthropic", "gpt-4o-mini", "Provider SDK default endpoint")
     assert app.text_input(key="wizard_config_chat_api_key::anthropic").value == ""
 
+    env_before_preview = dict(os.environ)
     app = submit_preview(invokes_client=False)
+    changed_tracing_vars = [
+        name
+        for name in sorted(env_before_preview.keys() | os.environ.keys())
+        if name.startswith(("LANGSMITH_", "LANGCHAIN_"))
+        and env_before_preview.get(name) != os.environ.get(name)
+    ]
+    assert not changed_tracing_vars
     assert len(captured_configs) == 1
     missing_key_preview = app.session_state["wizard_config_chat_preview"]
     assert "missing_key" in missing_key_preview["risk_flags"]

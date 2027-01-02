@@ -117,12 +117,16 @@ def test_display_metadata_reads_tracing_configuration(tracing_env, expected, soc
     with (
         mock.patch.dict(os.environ, env, clear=True),
         mock.patch("pa_core.llm.tracing._LANGSMITH_ENABLED", not expected),
+        mock.patch.object(os, "putenv", wraps=os.putenv) as putenv,
+        mock.patch.object(os, "unsetenv", wraps=os.unsetenv) as unsetenv,
     ):
         destination = resolve_llm_destination(
             provider="openai", model="example-model", base_url="https://example.invalid"
         )
         metadata = build_llm_display_metadata(destination)
         assert metadata.langsmith_tracing_configured is expected
+        putenv.assert_not_called()
+        unsetenv.assert_not_called()
         assert dict(os.environ) == env
         assert "synthetic-" not in repr(metadata)
     assert socket_connect_guard[0] == []

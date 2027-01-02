@@ -6,6 +6,7 @@ import runpy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -1341,11 +1342,14 @@ def test_comparison_provider_defaults_switches_and_secret_free_exports(
     assert socket_connect_guard[0] == []
 
 
-def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_connect_guard):
+@pytest.mark.parametrize("submitted", [False, True])
+def test_tracing_only_never_constructs_comparison_client(
+    monkeypatch, socket_connect_guard, submitted
+):
     from dashboard.components import llm_settings
 
-    monkeypatch.setattr(llm_settings, "read_secret", {"LANGSMITH_API_KEY": "synthetic-tracing"}.get)
-    fake = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(llm_settings, "read_secret", os.environ.get)
+    fake = FakeStreamlit(button_value=submitted)
     monkeypatch.setattr(comparison_module, "st", fake)
     monkeypatch.setattr(comparison_module, "load_prior_manifest", lambda manifest: ({}, None))
     monkeypatch.setattr(
@@ -1355,11 +1359,21 @@ def test_tracing_only_never_constructs_comparison_client(monkeypatch, socket_con
     )
     calls = []
     monkeypatch.setattr(comparison_module, "compare_runs", lambda **kwargs: calls.append(kwargs))
-    comparison_module.render_comparison_llm_panel(
-        summary_df=pd.DataFrame({"monthly_TE": [0.02]}), manifest_data={}, run_key="tracing-only"
+    tracing_env = {"LANGSMITH_API_KEY": "synthetic-tracing"}
+    with patch.dict(os.environ, tracing_env, clear=True):
+        comparison_module.render_comparison_llm_panel(
+            summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+            manifest_data={},
+            run_key="tracing-only",
+        )
+        assert dict(os.environ) == tracing_env
+    button_index = fake.messages.index(("button", "Compare Runs"))
+    assert any(
+        kind == "text" and "LangSmith tracing: configured" in message
+        for kind, message in fake.messages[:button_index]
     )
     assert calls == []
-    assert any("No API key found" in message for _, message in fake.messages)
+    assert any("No API key found" in message for _, message in fake.messages) is submitted
     assert fake.downloads == []
     assert socket_connect_guard[0] == []
 

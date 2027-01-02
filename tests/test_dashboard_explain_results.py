@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -550,20 +551,33 @@ def test_provider_defaults_switches_and_secret_free_exports(
     assert socket_connect_guard[0] == []
 
 
-def test_tracing_only_never_constructs_explanation_client(monkeypatch, socket_connect_guard):
+@pytest.mark.parametrize("submitted", [False, True])
+def test_tracing_only_never_constructs_explanation_client(
+    monkeypatch, socket_connect_guard, submitted
+):
     import pa_core.llm.result_explain as core
     from dashboard.components import llm_settings
 
-    monkeypatch.setattr(llm_settings, "read_secret", {"LANGSMITH_API_KEY": "synthetic-tracing"}.get)
-    fake = FakeStreamlit(button_value=True)
+    monkeypatch.setattr(llm_settings, "read_secret", os.environ.get)
+    fake = FakeStreamlit(button_value=submitted)
     monkeypatch.setattr(explain_module, "st", fake)
     calls = []
     monkeypatch.setattr(core, "create_llm", lambda config: calls.append(config))
-    explain_module.render_explain_results_panel(
-        summary_df=pd.DataFrame({"monthly_TE": [0.02]}), manifest={}, xlsx_path="/tmp/results.xlsx"
+    tracing_env = {"LANGSMITH_API_KEY": "synthetic-tracing"}
+    with patch.dict(os.environ, tracing_env, clear=True):
+        explain_module.render_explain_results_panel(
+            summary_df=pd.DataFrame({"monthly_TE": [0.02]}),
+            manifest={},
+            xlsx_path="/tmp/results.xlsx",
+        )
+        assert dict(os.environ) == tracing_env
+    button_index = fake.messages.index(("button", "Explain Results"))
+    assert any(
+        kind == "text" and "LangSmith tracing: configured" in message
+        for kind, message in fake.messages[:button_index]
     )
     assert calls == []
-    assert any("No API key found" in message for _, message in fake.messages)
+    assert any("No API key found" in message for _, message in fake.messages) is submitted
     assert fake.downloads == []
     assert socket_connect_guard[0] == []
 
