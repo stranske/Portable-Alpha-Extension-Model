@@ -589,3 +589,42 @@ def test_build_run_diff_uses_cli_mode_override_for_sweep_axes() -> None:
     ]
     assert len(total_te) == 1
     assert total_te.iloc[0]["Delta"] == pytest.approx(0.002)
+
+
+def test_build_run_diff_skips_ambiguous_equivalent_normalized_share_points() -> None:
+    current_df = _parameterized_sweep_summary([("Run0", {"theta_extpa": 2.0}, 0.011, -0.030)])
+    prior_df = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.02}, 0.010, -0.029),
+            ("Run1", {"theta_extpa": 2.0}, 0.012, -0.031),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"sweep": {"parameters": {"theta_extpa": {"values": [0.02, 2.0]}}}},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    assert metric_diff.empty
+
+
+def test_build_run_diff_allows_single_run_sensitivity_when_config_has_sweep() -> None:
+    current_df = pd.DataFrame([{"Agent": "Total", "monthly_TE": 0.015, "monthly_CVaR": -0.03}])
+    prior_df = pd.DataFrame([{"Agent": "Total", "monthly_TE": 0.012, "monthly_CVaR": -0.028}])
+    manifest = {
+        "seed": 42,
+        "config": {
+            "analysis_mode": "returns",
+            "sweep": {"method": "grid", "parameters": {"theta_extpa": {"values": [0.25, 0.5]}}},
+        },
+        "cli_args": {"mode": "alpha_shares", "sensitivity": True},
+    }
+
+    _, metric_diff = build_run_diff(manifest, manifest, current_df, prior_df)
+
+    total_te = metric_diff[
+        (metric_diff["Metric"] == "monthly_TE") & (metric_diff["Agent"] == "Total")
+    ]
+    assert len(total_te) == 1
+    assert total_te.iloc[0]["Delta"] == pytest.approx(0.003)

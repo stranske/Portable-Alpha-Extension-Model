@@ -152,6 +152,10 @@ def _summary_combination_labels(summary_df: pd.DataFrame) -> pd.Series | None:
 def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(manifest, Mapping):
         return ()
+    cli_args = manifest.get("cli_args")
+    # `--sensitivity` always routes the CLI through single-run mode, never a sweep.
+    if isinstance(cli_args, Mapping) and bool(cli_args.get("sensitivity")):
+        return ()
     config = manifest.get("config")
     cfg = config if isinstance(config, Mapping) else {}
     sweep_cfg = cfg.get("sweep")
@@ -161,7 +165,6 @@ def _manifest_sweep_parameter_keys(manifest: Mapping[str, Any] | None) -> tuple[
             return tuple(sorted(str(key) for key in params))
 
     # The CLI records overrides separately from the original config snapshot.
-    cli_args = manifest.get("cli_args")
     raw_cli_mode = cli_args.get("mode") if isinstance(cli_args, Mapping) else None
     cli_mode = raw_cli_mode.strip() if isinstance(raw_cli_mode, str) else None
     if cli_mode:
@@ -271,6 +274,9 @@ def _manifest_nonempty_sweep_without_resolved_axes(
     manifest: Mapping[str, Any] | None,
 ) -> bool:
     if not isinstance(manifest, Mapping):
+        return False
+    cli_args = manifest.get("cli_args")
+    if isinstance(cli_args, Mapping) and bool(cli_args.get("sensitivity")):
         return False
     cfg = manifest.get("config")
     if not isinstance(cfg, Mapping):

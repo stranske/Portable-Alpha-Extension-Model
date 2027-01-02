@@ -573,12 +573,19 @@ def test_compare_runs_reversed_real_sweep_grid_matches_by_parameter_point(
 
 
 @pytest.mark.parametrize(
-    ("prior_theta", "expected_match"),
-    [(1.9999999999, False), (0.02, True)],
-    ids=["different-effective-shares", "equivalent-effective-shares"],
+    ("current_theta", "prior_theta", "expected_match"),
+    [
+        pytest.param(2.0, 1.9999999999, False, id="different-effective-shares"),
+        pytest.param(2.0, 0.02, True, id="equivalent-effective-shares"),
+        pytest.param(100.0, 100.00000001, False, id="upper-boundary-different-effective-shares"),
+        pytest.param(100.0, 1.0, True, id="upper-boundary-equivalent-effective-shares"),
+    ],
 )
 def test_compare_runs_matches_real_sweeps_by_effective_share(
-    monkeypatch: pytest.MonkeyPatch, prior_theta: float, expected_match: bool
+    monkeypatch: pytest.MonkeyPatch,
+    current_theta: float,
+    prior_theta: float,
+    expected_match: bool,
 ) -> None:
     from contextlib import nullcontext
     from pathlib import Path
@@ -607,7 +614,7 @@ def test_compare_runs_matches_real_sweeps_by_effective_share(
         assert summary["theta_extpa"].eq(theta).all()
         return summary, {"seed": 42, "config": config.model_dump()}
 
-    current_summary, current_manifest = run_sweep(2.0)
+    current_summary, current_manifest = run_sweep(current_theta)
     prior_summary, prior_manifest = run_sweep(prior_theta)
     current_te = build_metric_catalog(current_summary, combination="Run0")["monthly_TE"]
     prior_te = build_metric_catalog(prior_summary, combination="Run0")["monthly_TE"]
@@ -809,6 +816,25 @@ def test_compare_runs_uses_effective_cli_sweep_axes(
             (),
             id="non-sweep-cli-mode-does-not-fallback-to-config",
         ),
+        pytest.param(
+            {
+                "config": {"analysis_mode": "returns"},
+                "cli_args": {"mode": "alpha_shares", "sensitivity": True},
+            },
+            (),
+            id="sensitivity-flag-disables-cli-mode-sweep-axes",
+        ),
+        pytest.param(
+            {
+                "config": {
+                    "analysis_mode": "returns",
+                    "sweep": {"parameters": {"theta_extpa": {"values": [0.2, 0.5]}}},
+                },
+                "cli_args": {"mode": "alpha_shares", "sensitivity": True},
+            },
+            (),
+            id="sensitivity-flag-disables-explicit-sweep-axes",
+        ),
     ],
 )
 def test_manifest_sweep_parameter_keys_handles_cli_override_and_alias(
@@ -817,6 +843,53 @@ def test_manifest_sweep_parameter_keys_handles_cli_override_and_alias(
     from pa_core.reporting.sweep_parameter_match import _manifest_sweep_parameter_keys
 
     assert _manifest_sweep_parameter_keys(manifest) == expected_axes
+
+
+def test_compare_runs_withholds_when_prior_has_equivalent_normalized_share_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    import pa_core.llm.compare_runs as compare_runs_module
+
+    current_summary = _parameterized_sweep_summary([("Run0", {"theta_extpa": 2.0}, 0.011, -0.030)])
+    prior_summary = _parameterized_sweep_summary(
+        [
+            ("Run0", {"theta_extpa": 0.02}, 0.011, -0.030),
+            ("Run1", {"theta_extpa": 2.0}, 0.012, -0.031),
+        ]
+    )
+    manifest = {
+        "seed": 42,
+        "config": {"sweep": {"parameters": {"theta_extpa": {"values": [0.02, 2.0]}}}},
+    }
+    prompts: list[str] = []
+    monkeypatch.setattr(compare_runs_module, "record_fleet_event", lambda event: None)
+    monkeypatch.setattr(
+        compare_runs_module, "langsmith_tracing_context", lambda **kwargs: nullcontext()
+    )
+    monkeypatch.setattr(
+        compare_runs_module,
+        "_invoke_comparison_llm",
+        lambda prompt, **kwargs: prompts.append(prompt) or "Unexpected comparison",
+    )
+
+    _, _, payload = compare_runs(
+        current_summary=current_summary,
+        current_manifest=manifest,
+        prior_summary=prior_summary,
+        prior_manifest=manifest,
+        combination="Run0",
+        questions="Did tracking error change?",
+    )
+
+    assert payload.status == "withheld"
+    assert payload.error_category == "ambiguous_prior_combination"
+    assert (
+        payload.withheld_reason
+        and "multiple Total rows matching parameter point" in payload.withheld_reason
+    )
+    assert prompts == []
 
 
 def _parameterized_sweep_summary(
